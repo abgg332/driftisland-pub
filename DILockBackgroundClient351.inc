@@ -15,7 +15,14 @@ static BOOL diLockBackgroundScene351(UIScene *scene){
     id fbs=diLockObject349(scene,@"_FBSScene");
     id spec=diLockObject349(fbs,@"specification");
     if(!spec)spec=diLockObject349(diLockObject349(fbs,@"definition"),@"specification");
-    return [NSStringFromClass([spec class]) containsString:@"BackgroundContentSceneSpecification"];
+    if(!spec)return NO;
+    NSString *cn=NSStringFromClass([spec class]);
+    /* iOS16: SBUIBackgroundContentSceneSpecification
+       iOS17: ActivitySystemApertureSceneSpecification / ActivityListItemSceneSpecification
+       两代都匹配，锁屏大专辑遮罩才不丢。 */
+    return [cn containsString:@"BackgroundContentSceneSpecification"]
+        || [cn containsString:@"ActivitySystemApertureSceneSpecification"]
+        || [cn containsString:@"ActivityListItemSceneSpecification"];
 }
 static void diLockBackgroundRestore351(UIImageView *image){
     DILockBackgroundArt351 *st=objc_getAssociatedObject(image,&diLockBackgroundState351);

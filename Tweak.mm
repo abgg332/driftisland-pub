@@ -17263,6 +17263,10 @@ static NSString *diArtPlayerMaskPath(void) {
     for (NSString *p in cands) {
         if ([fm fileExistsAtPath:p]) return p;
     }
+    /* 17 系统下用户未单独设置播放器遮罩素材时，自动回退到岛上的 mask.png，
+       使专辑头像保持与 16 系统一致的圆形遮罩，而不只是内切圆。 */
+    NSString *islandMask = [kMaskDir stringByAppendingPathComponent:@"mask.png"];
+    if ([fm fileExistsAtPath:islandMask]) return islandMask;
     return cands.firstObject;
 }
 static UIImage *diArtMaskImage(void) {

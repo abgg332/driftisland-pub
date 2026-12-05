@@ -85,7 +85,7 @@ static BOOL diW17Read(float *out,float *energy){
  for(int i=0;i<8;i++){uint64_t v=0;notify_get_state(diW17Tokens[i],&v);for(int j=0;j<8;j++)raw[i*8+j]=((v>>(j*8))&255)/255.0f;}
  notify_get_state(diW17Meta,&b);if(a!=b)return NO;
  if(seq!=diW17ReadSeq){diW17ReadSeq=seq;diW17ReadAt=now;}
- if(now-diW17ReadAt>.8)return NO;
+ if(now-diW17ReadAt>3.0)return NO; // iOS17: widen waveform timeout, avoid PCM fallback
  for(int i=0;i<72;i++){
   float pos=i*63.0f/71;int lo=(int)pos,hi=MIN(63,lo+1);float t=pos-lo;
   out[i]=raw[lo]*(1-t)+raw[hi]*t;
