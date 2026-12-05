@@ -21,6 +21,19 @@
 #include "DIVersion.h"   /* 3.0.28: 版本号唯一来源(与 prefs 共用) */
 #include <vector>
 
+/* 3.1.10 compile-order repair: canonical private audio/beat state must precede early helpers. */
+#define DI_AU_BANDS 24
+static float gDIReferenceRaw[72],gDIReferenceCurrent[72];
+static BOOL gDIReferenceSeen=NO;
+static float gDIBandRaw[DI_AU_BANDS],gDIBandSmooth[DI_AU_BANDS];
+static double gDIHuePhase=0.0;
+static float gDIKickTarget=0.0f,gDILowNPrev=0.0f,gDIKickHoldN=1.0f,gDIKickPunchAmp=0.0f;
+static CFTimeInterval gDIKickAtkT=0,gDILastKickT=0,gDIKickPunchT=0.0;
+static BOOL gDIKickArmed=YES;
+static void diRhythmAdvanceSpectrum(BOOL active,BOOL real,float dt);
+static float diKickPunchNow(void);
+
+
 static NSString *const kDomain = @"com.abgg332.driftisland";
 static NSString *const kNotifyStr = @"com.abgg332.driftisland.reload";
 /* 3.0.71: 尺寸代次 —— 设置页改尺寸时 +1, 所有"按尺寸缓存"的读取看到代次变了就重读 */
@@ -42,6 +55,24 @@ static NSArray *diSortedStrs(NSArray *arr) {
 }
 
 static BOOL logEnabled; // 日志开关
+static NSInteger gDIPlayRateState=-1;
+static void diPlayRatePoll(void);
+static void diSpinSync352(void);
+static void diSpinRegister352(CALayer *layer);
+static void diMruSpinRegister355(CALayer *layer);
+static void diMruPlayPoll355(void);
+static void diMruSpinSync355(void);
+static void diLockAvatarRefresh338(void);
+static void diLockAvatarStop338(void);
+static void diLockScreenInstall343(void);
+static void diLockControllerInstall349(void);
+static void diLockBackgroundClientStart351(void);
+static void diLockBackgroundClientTick351(void);
+static void diLockScreenRefresh343(void);
+static BOOL diLockScreenCover343(UIView *host);
+static void diLockScreenApply343(UIView *host);
+static void diLockScreenDiscover347(void);
+static BOOL gScreenOff328=NO; // independent display-power gate, no polling
 static BOOL gLocked = NO; // 锁屏状态: 锁屏期间所有岛视频/帧率动画全停(锁屏界面组件也是岛视图, 不停会一直亮屏)
 /* ===== 2.8.12: 歌词岛已回归(2.8.4/2.8.5 曾下架) —— "音乐岛识别"判据保留,
    遮罩/视频层还要用它排除充电/人脸等系统岛 ===== */
@@ -114,7 +145,8 @@ static double rhythmParticleAlpha = 1.0;       // 3.0.48: 粒子透明度
 static double rhythmRingFollowAlpha = 1.0;     // 3.0.48: 环跟随透明度
 static int  rhythmParticleCount = 12;          // 3.0.47: 参考视频里只有十几颗
 static double rhythmStrength = 0.90;           // 律动强度(刻度最长值的比例)
-static double rhythmBeatScale = 0.70;          // 专辑律动幅度
+static double rhythmBeatScale = 0.70;
+static double diAlbumGroupSize=1.0;          // 专辑律动幅度
 static double rhythmRingWidth = 2.2;           // 3.0.47: 刻度粗细(参考约 2pt)
 static NSString *rhythmColorA = nil;           // 渐变起始色(#E59971)
 static NSString *rhythmColorB = nil;           // 渐变结束色(#948FFF)
@@ -129,7 +161,7 @@ static UIColor *diRhythmHexColor(NSString *hex, UIColor *def);
    岛上那颗专辑是我们自绘的玻璃视图(DIMaskView 小岛态 / MRU 的 glass 展开态)。
    这两个开关只给它们单独开"随节拍缩放"和"外圈粒子", 与播放器那套完全独立:
    开关默认关, 关掉时一个字节的额外行为都没有。 */
-static const BOOL diIslandEffectsAvailable = NO; // source archived; original mask/rotation remain
+static const BOOL diIslandEffectsAvailable = YES; // 3.1.33 restores native island beat/particle bridge
 static BOOL islandFxOn = NO;          // IslandFxOn: 岛专辑特效总开关(3.0.86)
 static BOOL islandBeatOn = NO;        // IslandBeatOn: 岛上专辑随节拍缩放
 static BOOL islandParticlesOn = NO;   // IslandParticlesOn: 岛上专辑外圈粒子
@@ -960,6 +992,12 @@ static id diFxReadSized(NSString *key) {
     NSRange at = [key rangeOfString:@"@" options:NSBackwardsSearch];
     if (at.location != NSNotFound && at.location > 0) {
         NSString *base = [key substringToIndex:at.location];
+        BOOL effect=[base hasPrefix:@"Album"]||[base hasPrefix:@"Rhythm"]||[base hasPrefix:@"Particle"]||[base hasPrefix:@"Ring"];
+        if(effect && ![[key substringFromIndex:at.location+1] hasPrefix:@"3x2"]){
+            NSString *reference=[base stringByAppendingString:@"@3x2"];
+            id same=CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)reference,(__bridge CFStringRef)kDomain));
+            if(same)return same;
+        }
         v = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)base,
                                                        (__bridge CFStringRef)kDomain));
     }
@@ -1044,7 +1082,7 @@ static void diFxLoadPrefs(void) {
     /* 3.0.43/3.0.46/3.0.66: 专辑律动 / 环 / 粒子 —— 全部按当前播放器尺寸读 */
     rhythmFxOn = fxBool(@"AlbumEffectsOn", YES);
     rhythmOn = fxBool(@"AlbumRhythmOn", YES);
-    rhythmRingOn = NO; /* retired at user request */
+    rhythmRingOn = fxBool(@"AlbumRingOn", NO);
     rhythmParticlesOn = fxBool(@"AlbumParticlesOn", YES);
     diParticleExtraBeat=NO; // retired: preserve only common album/particle affine scale
     rhythmStrength = fxDouble(@"AlbumRhythmStrength", 0.90);
@@ -1053,7 +1091,10 @@ static void diFxLoadPrefs(void) {
     if (rhythmStrength > 2.50) rhythmStrength = 2.50;
     rhythmBeatScale = fxDouble(@"AlbumBeatScale", 0.70);
     if (rhythmBeatScale < 0.0) rhythmBeatScale = 0.0;
-    if (rhythmBeatScale > 2.0) rhythmBeatScale = 2.0;
+    if (rhythmBeatScale > 2.5) rhythmBeatScale = 2.5;
+    diAlbumGroupSize = fxDouble(@"AlbumGroupSize", 1.0);
+    if(!isfinite(diAlbumGroupSize))diAlbumGroupSize=1;
+    diAlbumGroupSize=MAX(.65,MIN(1.15,diAlbumGroupSize));
     rhythmRoundCover = YES;   /* 3.0.61: 开关已从律动页移除(与「启用遮罩」重复), 恒为圆形 */
     rhythmBarsOn = fxBool(@"AlbumBarsOn", YES);
     {
@@ -1117,11 +1158,13 @@ static void diFxLoadPrefs(void) {
     /* 3.0.57: 颜色来源(0=跟随封面 1=自定义) + 流光开关 → 内部 0/1/2。
        旧版的 2(流光) 顺手迁移成"自定义 + 流光开关=开", 免得设置页显示和实际不一致。 */
     ringColorMode = diColorModeLoadFx(@"RingColorMode", @"RingFlowOn");
+    { int mode=(int)fxInt(@"AlbumRingDisplayMode", -1);
+      if(mode>=0)ringColorMode=mode==1?0:(mode==2?3:1); }
     particleColorMode = diColorModeLoadFx(@"ParticleColorMode", @"ParticleFlowOn");
     rhythmParticleAlpha = fxDouble(@"RhythmParticleAlpha", 0.74);
     if (rhythmParticleAlpha < 0.1) rhythmParticleAlpha = 0.1;
     if (rhythmParticleAlpha > 1.5) rhythmParticleAlpha = 1.5;
-    rhythmRingFollowAlpha = fxDouble(@"RhythmRingFollowAlpha", 1.0);
+    rhythmRingFollowAlpha = fxDouble(@"RhythmRingFollowAlpha", 0.88);
     if (rhythmRingFollowAlpha < 0.1) rhythmRingFollowAlpha = 0.1;
     if (rhythmRingFollowAlpha > 1.5) rhythmRingFollowAlpha = 1.5;
     /* 3.0.47 换了刻度/粒子的画法, 旧值(4.2 / 25)会让新视觉走形, 改用新键重来 */
@@ -1131,7 +1174,7 @@ static void diFxLoadPrefs(void) {
     {
         int c = (int)fxInt(@"AlbumParticleCount2", 25);
         if (c < 0) c = 0;
-        if (c > 40) c = 40;
+        if (c > 48) c = 48;
         rhythmParticleCount = c;
     }
     rhythmColorA = fxString(@"AlbumColorA");
@@ -1154,6 +1197,16 @@ static void diFxLoadPrefs(void) {
     diProgressRingOn = fxBool(@"ArtworkProgressRingEnabled", NO);
     diProgressRingWidth = fmax(0.5, fmin(10.0, fxDouble(@"ArtworkRingWidth", 3.0)));
     diProgressRingColor = fxString(@"ArtworkRingColor");
+
+    /* 3.1.4 restore complete album/ring/particle configuration. */
+    rhythmOn=fxBool(@"AlbumRhythmOn",YES);
+    rhythmRingOn=fxBool(@"AlbumRingOn",YES);
+    rhythmParticlesOn=fxBool(@"AlbumParticlesOn",YES);
+    rhythmParticleStrength=1.0; // reference has no independent particle beat gain
+    rhythmParticleSize=1.0;
+    { int m=(int)fxInt(@"AlbumRingDisplayMode",2);ringColorMode=m==1?0:(m==2?3:1); }
+    { int m=(int)fxInt(@"AlbumParticleDisplayMode",2);particleColorMode=m==1?0:(m==2?3:1); }
+    diParticleExtraBeat=NO;
 
     /* 粒子颜色/模式变了 → 现有粒子也要立刻换色(以前只影响新生的, 看着像"改了没用") */
     {
@@ -1706,6 +1759,7 @@ static void diDumpWindowsForVolume(void) {
 // 每帧: 帧贴合始终进行(即使本层非当前形态, 切换瞬间 frame 已就位), 显示/播放只属于本形态层
 // 无岛活动时两层连续 20 帧不可见才暂停循环(省电); 岛可见期间循环保持活跃
 - (void)syncFrameToHost {
+    if(gScreenOff328 || gLocked){self.syncLink.paused=YES;[self.player pause];return;}
     UIView *host = self.superview;
     if (!host || host.window == nil) {
         _syncLink.paused = YES;
@@ -2014,15 +2068,17 @@ static void diDumpWindowsForVolume(void) {
     self.layer.cornerRadius = host ? host.layer.cornerRadius : 0;
     self.player.muted = YES; // 永远静音
     if ([self.player respondsToSelector:@selector(setPreventsDisplaySleepDuringVideoPlayback:)]) self.player.preventsDisplaySleepDuringVideoPlayback = NO; // 不阻止自动息屏
-    if (enabled) {
+    if (enabled && !gScreenOff328 && !gLocked) {
         [self.player play];
         float spd0 = (float)(animFPS / 50.0); if (spd0 < 0.1) spd0 = 0.1; if (spd0 > 4) spd0 = 4; // 帧率速度滑杆映射为视频播放速率(50=原速)
         [self.player setRate:spd0];
-        dispatch_async(dispatch_get_main_queue(), ^{ [self.player play]; }); // 下一轮再补一次, 防切换素材后偶发暂停
+        dispatch_async(dispatch_get_main_queue(), ^{ if(enabled && !gScreenOff328 && !gLocked)[self.player play]; }); // 下一轮再补一次, 防切换素材后偶发暂停
     }
 }
 
 @end
+
+#include "DIIslandBackground324.inc"
 
 #pragma mark - 2.7.0 换壁纸视图
 
@@ -3108,6 +3164,7 @@ __attribute__((unused)) static BOOL diMiniMusicActive(UIView *host) {
 
 /* 2.7.26: 小岛专辑/音频位置帧率素材(2.2.45 stepMini 原版, 2.7.0 误删后补回) */
 - (void)stepMini {
+    if(gScreenOff328 || gLocked){self.link.paused=YES;return;}
     @try {
     if (_link.preferredFramesPerSecond > 30) _link.preferredFramesPerSecond = 30;  /* 3.0.25 功耗: 小岛固定 30fps */
     UIView *host = self.superview;
@@ -3196,6 +3253,7 @@ __attribute__((unused)) static BOOL diMiniMusicActive(UIView *host) {
 }
 
 - (void)step {
+    if(gScreenOff328 || gLocked){self.link.paused=YES;return;}
     /* 3.0.25 功耗: 小岛素材链路固定 30fps —— 小岛只有 37pt 高, 序列帧推进靠累加器,
        视觉速度不变, CPU/功耗直接减半(用户反馈"听歌明显发热"的主力之一)。 */
     if (self.miniMode) { [self stepMini]; return; }   /* 2.7.26: 小岛左右两层走独立分支 */
@@ -4629,6 +4687,7 @@ static BOOL diApplyMaskToCover(UIView *cover, UIImage *shape) {
             spin.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
             spin.removedOnCompletion = NO;
             [_artView.layer addAnimation:spin forKey:@"diSpin"];
+            diSpinRegister352(_artView.layer);   /* SB 侧: 复用 352 的播放状态冻结 */
             self.rotInstalled = YES;
             self.rotInstalledSpeed = maskRotateSpeed;
             self.rotInstalledRev = maskRotateReverse;
@@ -4641,6 +4700,7 @@ static BOOL diApplyMaskToCover(UIView *cover, UIImage *shape) {
 }
 
 - (void)step {
+    if(gScreenOff328 || gLocked){[self diTeardown];_link.paused=YES;return;}
     @try {
         UIView *host = self.superview;
         if (!host || host.window == nil) { [self diTeardown]; if (++_miss > 20) _link.paused = YES; return; }
@@ -6179,6 +6239,7 @@ static void diExportMaskForMRU(void) {
                                      /* 3.0.40: 播放器遮罩 —— 开关与素材名都独立一份 */
                                      @"pmOn": @(diPrefBoolNow(@"PlayerMaskOn", playerMaskOn)),
                                      @"pmMask": pmPath.lastPathComponent ?: @"",
+                                     @"lockAvatar": @(diPrefBoolNow(@"LockScreenAvatarOn", NO)),
                                      /* 2.8.85: 展开定义 —— MRU 内的歌词/歌名位置与大小 */
                                      @"etOn": @(expandTextOn), @"etX": @(expandTextX),
                                      @"etY": @(expandTextY), @"etScale": @(expandTextScale),
@@ -6821,6 +6882,7 @@ static void h_glfCSViewWillAppear(UIViewController *self, SEL _cmd, BOOL animate
     if (gGLFOrigCSViewWillAppear)
         ((void(*)(id, SEL, BOOL))gGLFOrigCSViewWillAppear)(self, _cmd, animated);
     diGLFRegisterLockScreenController(self);
+    for(double delay : {0.0,0.4,1.0,2.0})dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delay*NSEC_PER_SEC)),dispatch_get_main_queue(),^{diLockScreenDiscover347();});
 }
 
 static UIView *h_glfMenuViewInit(UIView *self, SEL _cmd, CGRect frame) {
@@ -6912,6 +6974,21 @@ static BOOL viewHasToken(UIView *v, NSString *token) {
 
 // 视频要铺满整颗岛: 向上取"最外层的岛尺寸小视图"(岛胶囊本体), 全屏大视图之前的那一层
 static UIView *islandRoot(UIView *v) {
+    if(!v)return nil;
+    if(diIsIOS17Up()){
+        Class element=NSClassFromString(@"SAUIElementView");
+        Class singleton=NSClassFromString(@"_SBSystemApertureContainerViewContentView");
+        // No geometry-only parent walking on 17: Scaling/RotatingContentView
+        // inherit a singleton content contract, including during capture swaps.
+        if(element && [v isKindOfClass:element] && !(singleton && [v isKindOfClass:singleton]))return v;
+        NSMutableArray<UIView *> *queue=[NSMutableArray arrayWithObject:v];int budget=160;
+        while(queue.count && budget-->0){
+            UIView *node=queue.firstObject;[queue removeObjectAtIndex:0];
+            if(element && [node isKindOfClass:element] && !(singleton && [node isKindOfClass:singleton]))return node;
+            for(UIView *child in node.subviews)[queue addObject:child];
+        }
+        return nil; // never fall back to an arbitrary system layout wrapper
+    }
     UIView *best = v;
     CGFloat winW = v.window ? v.window.bounds.size.width : 0;
     CGFloat winH = v.window ? v.window.bounds.size.height : 0;
@@ -7367,25 +7444,38 @@ static void diPlatterDMWHook(id self, SEL _cmd) {
 static void (*diOrigContLayout)(id, SEL);
 static void (*diOrigContDMW)(id, SEL);
 static void diContMaybeScan(UIView *self) {
-    if (![NSThread isMainThread] || !(enabled && hideBlackPillOn)) return;
-    UIWindow *win = self.window;
-    if (win && diWindowExpanded(win)) { diPlatterRestoreInWindow(win); return; }
-    static CFAbsoluteTime last;
-    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    /* 3.0.20: 2s → 4s。扫描本身已经不再动视图树(只是写 hidden), 但 1500 节点的 BFS
-       在 iOS17 的控制中心里也要几毫秒, 少扫一半是纯赚 —— 新建的黑层有 layoutSubviews/
-       didMoveToWindow 两个钩子兜住, 扫描只是补漏。 */
-    if (now - last < 4.0) return;
-    last = now;
-    diGainScanAperture();
+    if(!NSThread.isMainThread || !(enabled && hideBlackPillOn) || gScreenOff328 || gLocked)return;
+    static char pendingKey;
+    if([objc_getAssociatedObject(self,&pendingKey) boolValue])return;
+    objc_setAssociatedObject(self,&pendingKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak UIView *weak=self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(.8*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+        UIView *host=weak;if(!host)return;
+        objc_setAssociatedObject(host,&pendingKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if(!enabled || gScreenOff328 || gLocked || !host.window)return;
+        CALayer *pl=(CALayer *)host.layer.presentationLayer;
+        if(pl && (fabs(pl.bounds.size.width-host.bounds.size.width)>1 || fabs(pl.bounds.size.height-host.bounds.size.height)>1))return;
+        static CFAbsoluteTime last=0;CFAbsoluteTime now=CFAbsoluteTimeGetCurrent();
+        if(now-last<30)return;last=now;
+        if(diWindowExpanded(host.window))diPlatterRestoreInWindow(host.window);else diGainScanAperture();
+    });
 }
 static void diContLayoutHook(id self, SEL _cmd) {
     if (diOrigContLayout) diOrigContLayout(self, _cmd);
     diContMaybeScan((UIView *)self);
+    diDirectBackgroundHost324((UIView *)self);
+    UIView *host=(UIView *)self;
+    if(diIsIOS17Up() && diContainerVisiblyShown(host) && diIsNowPlayingHostCached(host)){
+        CGSize size=host.bounds.size;BOOL playingPub=mrQueryOK?musicPlaying:AVAudioSession.sharedInstance.isOtherAudioPlaying;
+        BOOL mini=size.height>=24 && size.height<=62 && size.width>=100 && size.width<=(playingPub?208.0:236.0) && size.width>size.height*1.55;
+        BOOL expanded=size.height>=120 && size.height<=300 && size.width>=280 && size.width<=440;
+        diPublishIslandState(size,mini,expanded);
+    }
 }
 static void diContDMWHook(id self, SEL _cmd) {
     if (diOrigContDMW) diOrigContDMW(self, _cmd);
     diContMaybeScan((UIView *)self);
+    diDirectBackgroundHost324((UIView *)self);
 }
 static void diGainInstallHook(void) {
     /* 2.8.33: 两类黑层各自一个 done 标志 —— 私有类加载有先后, 任一类晚到时
@@ -7532,6 +7622,7 @@ static void diRefreshContour(void) {
    好(播放器/循环建好、暂停待命), 岛一出现直接挂上即播, 不需要放歌触发。
    锁屏期间不预载(gLocked=YES 直接返回), 功耗策略不变。 */
 static void diPreloadIslandVideos(void) {
+    if(diDirectBackgroundAvailable324())return;
     if (!enabled || gLocked) return;
     for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
         if (![s isKindOfClass:[UIWindowScene class]]) continue;
@@ -7596,7 +7687,7 @@ static void updateSingleVideo(UIWindow *win) {
         }
         UIView *recHost = enabled ? diRecIslandHost() : nil;
         recHostNow = recHost;
-        if (recHost && recHost.window == win) {
+        if (recHost && recHost.window == win && !diRightSatelliteAncestor335(recHost)) {
             if (recV.superview != recHost) {
                 [recV removeFromSuperview];
                 /* 2.2.56: 垫到指示岛最底层(原生圆点靠"隐藏它的 layer"让位, 不依赖层级) */
@@ -7619,7 +7710,7 @@ static void updateSingleVideo(UIWindow *win) {
 
     if (!enabled) {
         for (DIVideoView *v in diLayers(smallV, expandV)) {
-            if (v && !v.hidden) { v.hidden = YES; if (v.player.timeControlStatus != AVPlayerTimeControlStatusPaused) [v.player pause]; }
+            if (v) { v.hidden=YES; v.syncLink.paused=YES; [v.player pause]; }
         }
         return;
     }
@@ -7673,6 +7764,10 @@ static void updateSingleVideo(UIWindow *win) {
         if (t > newestT) { newestT = t; newestRoot = root; }
         CGFloat a = root.bounds.size.width * root.bounds.size.height;
         if (a > bestA) { bestA = a; bigRoot = root; }
+    }
+    if(diIsIOS17Up()){
+        static BOOL reportedHost=NO;
+        if(musicRoot && !reportedHost){reportedHost=YES;RLog(@"[岛容器322] 素材限于元素 %@，不向系统单内容包装层添加子视图",NSStringFromClass(musicRoot.class));}
     }
     UIView *matRoot = musicRoot;                                    /* 素材: 只跟音乐岛 */
     /* 2.8.39: 音乐岛瞬断/暂停**粘滞**(308: "展开背景有时候暂停, 播放完就黑屏")。
@@ -7772,6 +7867,7 @@ static void updateSingleVideo(UIWindow *win) {
            与 2.8.19 闸门一致, 音乐岛判定用结构特征(左专辑门户+右音频门户),
            来电/充电/通知/音量岛结构完全不符, 一律清场, 100% 原生。 */
     BOOL musicHost = (matRoot != nil);   /* 2.8.22: 素材闸门 = 有没有在放歌的音乐岛 */
+    if(!diDirectBackgroundAvailable324()){
     if (!smallV) {
         smallV = [[DIVideoView alloc] initWithFrame:(bestRoot ?: matRoot).bounds];
         smallV.expandedLayer = NO;
@@ -7812,10 +7908,8 @@ static void updateSingleVideo(UIWindow *win) {
         wakeLayer(v, target);
         if (target.subviews.firstObject != v) [target sendSubviewToBack:v];
     }
-    // 展开态: dump 跨进程 CALayer 层树(频谱动画在这里渲染), 2s 后再抓一次布局稳定版; 30s 窗口后重新计数
-    static int dumpCount; static CFAbsoluteTime dumpStart;
-    CFAbsoluteTime nowT = CFAbsoluteTimeGetCurrent();
-    if (dumpStart == 0 || nowT - dumpStart > 30) { dumpCount = 0; dumpStart = nowT; }
+    }
+    static int dumpCount = 0;
     if (0 && dumpCount < 1 && bestRoot.bounds.size.height > 60) {  /* 2.8.20 功耗: 生产版关闭全层树 dump(每 30s 一次巨量 CPU+日志 IO) */
         dumpCount++;
         __weak UIView *wr = bestRoot;
@@ -8756,6 +8850,92 @@ static BOOL diIsSceneHost(UIView *v) {
     return NO;
 }
 
+/* 3.1.22: Lock-screen permission/action prompts are not player artwork.
+   Preserve their system geometry; CALayer-only remote scene fitting can leave
+   action hit regions out of sync with the visible buttons on both 16 and 17. */
+// 3.1.35: classify native action STRUCTURE, not a particular app or language.
+static BOOL diActionNode335(UIView *node){
+    NSString *name=NSStringFromClass(node.class);
+    for(NSString *token in @[@"Alert",@"Permission",@"Authorization",@"ActionButton",@"ActionList",@"NotificationManagement",@"NotificationOptions"])
+        if([name containsString:token])return YES;
+    return NO;
+}
+static BOOL diHasActionTree335(UIView *root){
+    if(!root)return NO;
+    NSMutableArray<UIView *> *queue=[NSMutableArray arrayWithObject:root];NSUInteger head=0;
+    while(head<queue.count && head<240){
+        UIView *node=queue[head++];
+        // Include a not-yet-visible action: do not shrink its parent before
+        // UIKit completes the button's presentation animation.
+        if(diActionNode335(node))return YES;
+        if([node isKindOfClass:UIButton.class]){
+            NSString *title=[(UIButton *)node currentTitle];
+            if([@[@"保留",@"关闭",@"關閉",@"不允许",@"始终允许",@"允许",@"不允許",@"始終允許",@"Keep",@"Turn Off",@"Close",@"Don't Allow",@"Always Allow",@"Allow"] containsObject:title?:@""])return YES;
+        }
+        for(UIView *child in node.subviews)if(queue.count<240)[queue addObject:child];
+    }
+    return NO;
+}
+static BOOL diNativeActionPrompt(UIView *view){
+    if(!view)return NO;
+    if(diHasActionTree335(view))return YES;
+    // A generic PLPlatter or remote view can sit below a parent which owns
+    // sibling buttons. Protect that card, never scan the entire lock window.
+    for(UIView *node=view;node && node!=view.window;node=node.superview){
+        if(diActionNode335(node))return YES;
+        NSString *name=NSStringFromClass(node.class);
+        BOOL card=[name containsString:@"Platter"] || [name containsString:@"ShortLook"] || [name containsString:@"LongLook"] || [name containsString:@"NotificationViewControllerView"];
+        if(card && diHasActionTree335(node))return YES;
+        if([node isKindOfClass:UIScrollView.class] || [name containsString:@"NotificationListView"] || [name containsString:@"RootView"])break;
+    }
+    return NO;
+}
+
+/* 3.1.23: Fit only a notification's remote content branch. Permission
+   controls remain native siblings. Do not run generic player reflow/height-fit. */
+static BOOL diActionBranch323(UIView *view){return diActionNode335(view);}
+static BOOL diContentHasActions323(UIView *root,int depth){
+    (void)depth;return diHasActionTree335(root);
+}
+static void diFitNoticeContent323(UIView *root,CGFloat available,int depth){
+    if(!root || depth>10 || !root.window || root.hidden || diActionBranch323(root))return;
+    if(depth==0){
+        NSString *entry=NSStringFromClass(root.class);
+        if(![entry containsString:@"Platter"] && ![entry containsString:@"ShortLook"] && ![entry containsString:@"LongLook"] && ![entry containsString:@"NotificationViewControllerView"])return;
+    }
+    if(available<40 || !isfinite(available))return;
+    if(root.bounds.size.width>=80 && root.bounds.size.width<available)available=root.bounds.size.width;
+    NSString *name=NSStringFromClass(root.class);
+    BOOL scene=[name containsString:@"ScenePresentationView"] || [name containsString:@"SceneHost"] || [name containsString:@"RemoteView"];
+    if(scene){
+        // Inspect THIS subtree, not the parent permission card: the graph has
+        // no permission controls, even though its ancestor owns those controls.
+        if(diContentHasActions323(root,0))return;
+        CGSize natural=root.bounds.size;
+        if(natural.width<80 || natural.height<2 || !isfinite(natural.width))return;
+        CGFloat scale=MIN(1.0,available/natural.width);
+        if(scale<.30)return;
+        CGAffineTransform wanted=CGAffineTransformMakeScale(scale,scale);
+        if(!CGAffineTransformEqualToTransform(root.transform,wanted)){
+            // UIView transform (not an orphan CALayer transform), preserving the
+            // branch's layout origin. No parent bounds/height/anchor mutations.
+            CGRect before=root.frame;
+            [CATransaction begin];[CATransaction setDisableActions:YES];
+            root.transform=wanted;
+            CGRect after=root.frame;
+            CGPoint center=root.center;
+            center.x+=CGRectGetMinX(before)-CGRectGetMinX(after);
+            center.y+=CGRectGetMinY(before)-CGRectGetMinY(after);
+            root.center=center;
+            [CATransaction commit];
+            static CFAbsoluteTime last=0;
+            if(CFAbsoluteTimeGetCurrent()-last>2){last=CFAbsoluteTimeGetCurrent();RLog(@"[通知内容323] %@ 原生=%.1fx%.1f 可用=%.1f scale=%.4f 视觉宽=%.1f；权限按钮保持原生",name,natural.width,natural.height,available,scale,root.frame.size.width);}
+        }
+        return; // never scale a nested remote host twice
+    }
+    for(UIView *child in root.subviews)diFitNoticeContent323(child,available,depth+1);
+}
+
 /* 让场景宿主按容器宽等比缩放显示
 
    2.2.40 两处关键修改(2.2.39 一行日志都没打出来, 就是这两处导致的):
@@ -8766,7 +8946,7 @@ static BOOL diIsSceneHost(UIView *v) {
      2) 日志去节流: 每变一次打一条, 同类最多重复 3 次。这样下次日志里一定能看到
         它到底有没有被调用、宿主类名是什么、算出来的缩放比是多少。 */
 static void diFitSceneHost(UIView *host, CGFloat cardW, CGFloat *outVisH) {
-    if (!host) return;
+    if (!host || diNativeActionPrompt(host)) return;
     NSString *hcn = NSStringFromClass(host.class);
     CGFloat bw = host.bounds.size.width;
     CGFloat bh = host.bounds.size.height;
@@ -8885,7 +9065,7 @@ static void diFitSceneHost(UIView *host, CGFloat cardW, CGFloat *outVisH) {
 
 
 static void diReflowChildren(UIView *v, CGFloat oldW, CGFloat newW, int depth) {
-    if (!v || newW < 40 || fabs(oldW - newW) < 1.0) return;
+    if (!v || newW < 40 || fabs(oldW - newW) < 1.0 || diNativeActionPrompt(v)) return;
     if (oldW < 40) oldW = newW;
     for (UIView *sub in v.subviews) {
         if (sub.isHidden || sub.alpha < 0.01) continue;
@@ -8968,6 +9148,10 @@ static CGFloat diReapplySceneFit(UIView *root, CGFloat cardW, int depth) {
 
 static void diRealignPlayerPlatter(UIView *platter) {
     if (!platter || !platter.window) return;
+    if(diNativeActionPrompt(platter)){
+        diFitNoticeContent323(platter,platter.bounds.size.width,0);
+        return;
+    }
 
     /* ===== 2.2.40 关键分叉: 通知卡 vs 播放器卡 =====
 
@@ -8986,18 +9170,15 @@ static void diRealignPlayerPlatter(UIView *platter) {
        唯一要做的是让那个 401 的场景宿主缩到 340。 */
     NSString *pcn = NSStringFromClass(platter.class);
     BOOL isNotificationCard = [pcn containsString:@"Notification"];
+    for(UIView *ancestor=platter.superview;ancestor && !isNotificationCard;ancestor=ancestor.superview){
+        NSString *name=NSStringFromClass(ancestor.class);
+        if([name containsString:@"NotificationShortLook"] || [name containsString:@"NotificationLongLook"] || [name containsString:@"NotificationViewControllerView"])isNotificationCard=YES;
+        if(ancestor==platter.window)break;
+    }
 
     if (isNotificationCard) {
-        /* 通知卡: 内层全部交给 horizontalInsetMargin + 系统布局, 这里只做"场景宿主适配"
-           (个别系统会把通知卡的图标/附件也放到 scene 里), 以及诊断。 */
-        NSNumber *prevN = objc_getAssociatedObject(platter, &kDiAppliedW);
-        CGFloat wN = platter.bounds.size.width;
-        if (prevN == nil || fabs(prevN.doubleValue - wN) >= 1.0) {
-            objc_setAssociatedObject(platter, &kDiAppliedW, @(wN), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            diReflowChildren(platter, (prevN ? prevN.doubleValue : diScreenWidth() - 30.0), wN, 0);
-        }
-        /* 2.2.41: 通知卡里通常没有场景宿主, 但个别系统会把附件放进去; 无条件补一次 */
-        diReapplySceneFit(platter, wN, 0);
+        // Fit only the remote visual branch; no notification/action reflow.
+        diFitNoticeContent323(platter,platter.bounds.size.width,0);
         return;
     }
 
@@ -9180,7 +9361,13 @@ static BOOL diIsSystemStatusUI(UIView *v) {
 static void applyLockWidth(UIView *v) {
     if (!lockWOn || !v.window) return;
     if (!NSThread.isMainThread) return;
-    if (diIsSystemStatusUI(v)) return;   /* 2.6.12: 来电/电池详情等系统界面完全不碰 */
+    if (diIsSystemStatusUI(v)) return;
+    if(diNativeActionPrompt(v)){
+        diFitNoticeContent323(v,v.bounds.size.width,0);
+        static CFAbsoluteTime lastPrompt=0;
+        if(CFAbsoluteTimeGetCurrent()-lastPrompt>5){lastPrompt=CFAbsoluteTimeGetCurrent();RLog(@"[通知交互335] 操作卡与按钮保留原生布局 %@",NSStringFromClass(v.class));}
+        return;
+    }   /* 2.6.12: 来电/电池详情等系统界面完全不碰 */
     NSString *cn = NSStringFromClass(v.class);
 
     static BOOL insetActive = NO;
@@ -11670,35 +11857,18 @@ static NSString *diWallpaperRelAny(NSString *full) {
 }
 
 
-/* ===== 2.7.28 ② 声音开关 =====
-
-   要求: "音频跟视频不要跟其他冲突"。做法是三件事一起做 ——
-     ① 出声时才**不剥音轨**(静音时仍然剥掉, 和岛上视频一样零音频占用);
-     ② AVAudioSession 用 **Ambient + MixWithOthers**: 既不打断正在放的音乐,
-        也不会被音乐/来电打断, 两边叠着放;
-     ③ 控制中心**收起立刻 deactivate** 并带 NotifyOthersOnDeactivation,
-        把音频会话完整还给系统, 不留残余。
-   这样灵动岛视频(剥音轨 + muted, 独立 player)与控制中心声音互不干扰。 */
-static BOOL gCCAudioActive = NO;
-
-static void diCCAudioSession(BOOL on) {
-    @try {
-        AVAudioSession *s = [AVAudioSession sharedInstance];
-        if (on) {
-            if (gCCAudioActive) return;
-            [s setCategory:AVAudioSessionCategoryAmbient
-               withOptions:AVAudioSessionCategoryOptionMixWithOthers
-                     error:NULL];
-            if ([s setActive:YES error:NULL]) {
-                gCCAudioActive = YES;
-                DLog(@"[控制中心] 音频会话已激活(ambient 混入, 不打断其它声音)");
-            }
-        } else {
-            if (!gCCAudioActive) return;
-            [s setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:NULL];
-            gCCAudioActive = NO;
-        }
-    } @catch (__unused NSException *e) {}
+/* AudioSession is process-global. Keep ambient mixing when audio is explicitly requested,
+   but never activate/deactivate the shared session from a wallpaper view lifecycle. */
+static BOOL gCCAudioActive=NO;
+static void diCCAudioSession(BOOL on){
+    if(!on){gCCAudioActive=NO;return;}
+    @try{
+        AVAudioSession *session=AVAudioSession.sharedInstance;
+        BOOL mix=(session.categoryOptions & AVAudioSessionCategoryOptionMixWithOthers)!=0;
+        if(![session.category isEqualToString:AVAudioSessionCategoryAmbient] || !mix)
+            [session setCategory:AVAudioSessionCategoryAmbient withOptions:AVAudioSessionCategoryOptionMixWithOthers error:NULL];
+        gCCAudioActive=YES;
+    }@catch(__unused NSException *e){}
 }
 
 /* ===== 2.7.32 循环播放 / 背景模糊 ===== */
@@ -12987,7 +13157,11 @@ static void diISPublishFxParams(void) {
 }
 
 static void visibilityTick(void) {
+    if(gScreenOff328)return;
     refreshPrefs();
+    diPlayRatePoll();diSpinSync352();
+    diDirectBackgroundTick324();
+    diLockAvatarRefresh338();
     @try { diISPublishFxParams(); } @catch (__unused NSException *e) {}
     static CFAbsoluteTime tMR; // CPU 优化: MediaRemote 查询 1秒一次(检测音乐停止够快)
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
@@ -13128,6 +13302,9 @@ static void visibilityTick(void) {
 static dispatch_source_t gTickTimer; // 0.5s 轮询: 锁屏期间挂起 → 锁屏/后台零 CPU 唤醒
 static BOOL gTickSuspended = NO;
 static void pauseAllUnderWindows(void) { // 立即暂停所有视频层/帧率动画层的 displayLink 与播放器(不等 miss 计数)
+    diLockAvatarStop338();
+    // 324 introduced a distinct UIView/player pair not covered by DIVideoView.
+    for(DIIslandBackground324 *surface in diBackgrounds324.allObjects)[surface stop];
     for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
         if (![s isKindOfClass:[UIWindowScene class]]) continue;
         for (UIWindow *w in ((UIWindowScene *)s).windows) {
@@ -13155,13 +13332,14 @@ extern NSHashTable *gBarPills;
 static void applyLockState(BOOL locked) {
     if (locked == gLocked) return;
     gLocked = locked;
+    dispatch_async(dispatch_get_main_queue(),^{diLockAvatarRefresh338();});
     if (locked) {
         /* 2.3.1/2.3.2: 锁屏不做任何 setActive —— 只暂停我们自己的播放器。
            会话类别保持 Ambient+MixWithOthers 不动, 让系统音频路由完全不受扰动。 */
         pauseAllUnderWindows(); // 立即停掉所有 displayLink/播放器: 锁屏零渲染零解码
         if (gTickTimer && !gTickSuspended) { dispatch_suspend(gTickTimer); gTickSuspended = YES; } // 挂起 0.5s 轮询: 锁屏期间零唤醒
     } else {
-        if (gTickTimer && gTickSuspended) { dispatch_resume(gTickTimer); gTickSuspended = NO; } // 恢复轮询, 内部 wakeLayer 自愈各层
+        if (!gScreenOff328 && gTickTimer && gTickSuspended) { dispatch_resume(gTickTimer); gTickSuspended = NO; } // 恢复轮询, 内部 wakeLayer 自愈各层
         setupAudioSession(); // 2.3.2: 解锁后重申一次类别(dispatch_once 幂等, 只为兜住系统被其他组件改写的极端情况)
     }
     DLog(@"锁屏状态: %@", locked ? @"已锁定 → 全部暂停" : @"已解锁 → 恢复");
@@ -13189,9 +13367,9 @@ static void applyLockState(BOOL locked) {
     for (UIScene *s in UIApplication.sharedApplication.connectedScenes)
         if ([s isKindOfClass:[UIWindowScene class]])
             for (UIWindow *w in ((UIWindowScene *)s).windows) updateSingleVideo(w);
-    if (!locked) refreshAll();
+    if (!locked && !gScreenOff328) refreshAll();
     /* 2.8.48: 解锁即预载两层素材(不需要放歌触发), 锁屏仍全停 */
-    if (!locked) diPreloadIslandVideos();
+    if (!locked && !gScreenOff328) diPreloadIslandVideos();
 }
 static void lockStateChanged(CFNotificationCenterRef, void *, CFStringRef, const void *, CFDictionaryRef) {
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -13204,6 +13382,40 @@ static void lockStateChanged(CFNotificationCenterRef, void *, CFStringRef, const
             if (inst && [inst respondsToSelector:gs]) locked = (((long(*)(id, SEL))objc_msgSend)(inst, gs) != 0);
         }
         applyLockState(locked);
+    });
+}
+
+/* 3.1.28: physical display power, independent of unlocked/locked state.
+   The display Darwin state carries 0=off, 1=on. Lock remains an additional gate.
+   No audio-session changes and no automatic power assertion. */
+static void diSetDisplayOff328(BOOL off){
+    if(off==gScreenOff328)return;
+    gScreenOff328=off;
+    dispatch_async(dispatch_get_main_queue(),^{diLockAvatarRefresh338();});
+    if(!off)dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(.5*NSEC_PER_SEC)),dispatch_get_main_queue(),^{diLockScreenDiscover347();});
+    if(off){
+        pauseAllUnderWindows();
+        if(gTickTimer && !gTickSuspended){dispatch_suspend(gTickTimer);gTickSuspended=YES;}
+        RLog(@"[息屏328] 岛背景/旧视频/序列帧暂停，同步与可见性轮询停止");
+    }else if(!gLocked){
+        if(gTickTimer && gTickSuspended){dispatch_resume(gTickTimer);gTickSuspended=NO;}
+        diDirectBackgroundTick324();
+        RLog(@"[亮屏328] 按宿主可见性恢复；锁定状态仍保持暂停");
+    }
+}
+static void diInstallDisplayPower328(void){
+    static dispatch_once_t once;
+    dispatch_once(&once,^{
+        static int token=-1;
+        uint32_t status=notify_register_dispatch("com.apple.iokit.hid.displayStatus",&token,dispatch_get_main_queue(),^(int t){
+            uint64_t state=2;
+            if(notify_get_state(t,&state)==NOTIFY_STATUS_OK && state<=1)diSetDisplayOff328(state==0);
+        });
+        if(status!=NOTIFY_STATUS_OK)RLog(@"[息屏328] 显示通知注册失败，保留原锁屏暂停逻辑");
+        // If available, establish current state without assuming that an unset
+        // Darwin state means the display is off during initial installation.
+        Class c=NSClassFromString(@"SBBacklightController");SEL shared=NSSelectorFromString(@"sharedInstance"),query=NSSelectorFromString(@"screenIsOn");
+        if(c && [c respondsToSelector:shared]){id ctl=((id(*)(id,SEL))objc_msgSend)(c,shared);if([ctl respondsToSelector:query])diSetDisplayOff328(!((BOOL(*)(id,SEL))objc_msgSend)(ctl,query));}
     });
 }
 
@@ -15561,6 +15773,7 @@ static void diActivityApply(UIView *artwork) {
         a.fillMode = kCAFillModeBoth;
         a.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
         [state.glass.layer addAnimation:a forKey:@"di.spin"];
+        diMruSpinRegister355(state.glass.layer);
         state.spinSpeed = speed; state.spinRev = rev;
         diMruFileLog([NSString stringWithFormat:@"spin 开=%@ 速度=%.0f°/s 反转=%d", rotOn ? @"是" : @"否", speed, rev]);
     }
@@ -16105,6 +16318,7 @@ static void diActivityReload(void) {
         gDIActivityEnabled, gDIActivityShape ? [NSString stringWithFormat:@"%.0fx%.0f",
         gDIActivityShape.size.width, gDIActivityShape.size.height] : @"(无)"]);
     for (UIView *view in gDIActivityArtworks.allObjects) diActivityApply(view);
+    diLockScreenRefresh343();
 }
 static void diActivityNotify(CFNotificationCenterRef c, void *o, CFStringRef n, const void *obj, CFDictionaryRef info) {
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -16187,6 +16401,8 @@ static void diActivitySetImage(id self, SEL cmd, id img) {
 }
 static void diActivityInstall(void) {
     static BOOL installed;
+    diLockControllerInstall349();
+    diLockScreenInstall343();
     /* 2.8.86: 文字 hook 放在最前面且可重试(不受 installed 影响) */
     diActivityInstallTextHook();
     if (installed) return;
@@ -16261,6 +16477,7 @@ static void diActivityScanTree(UIView *root, NSUInteger *nodes, NSUInteger *matc
     }
 }
 static void diActivityScan(void) {
+    @try { diLockScreenInstall343(); } @catch (__unused NSException *e) {}
     /* 2.8.86: 心跳里补装文字 hook —— 展开过一次之后类才注册, 必须能重试 */
     @try { diActivityInstallTextHook(); } @catch (__unused NSException *e) {}
     /* 2.8.81: 心跳不再被开关/素材挡在前面 —— 之前"没遮上"和"根本没跑"在日志里长得一模一样 */
@@ -16338,6 +16555,8 @@ static void diActivityStartScanner(void) {
     started = YES;
     gDIActivityScanTimer = [NSTimer timerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *t) {
         @try { diActivityScan(); } @catch (__unused NSException *e) {}
+        diPlayRatePoll();diSpinSync352();
+        @try { diLockBackgroundClientTick351(); } @catch (__unused NSException *e) {}
         @try { diISMRUEnsure(); } @catch (__unused NSException *e) {}   /* 3.0.85: 岛专辑特效起停巡检 */
     }];
     [NSRunLoop.mainRunLoop addTimer:gDIActivityScanTimer forMode:NSRunLoopCommonModes];
@@ -16383,6 +16602,7 @@ static void diActivityStartFormWatch(void) {
 }
 static void diActivityStart(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
+        diLockBackgroundClientStart351();
         diMruPostPayload(@"start", @"enter");
         @try { diActivityReload(); } @catch (__unused NSException *e) {
             diMruPostPayload(@"err.reload", e.reason ?: e.name);
@@ -17021,6 +17241,7 @@ static const CFTimeInterval kDISpinDur = 10.0;
 /* 3.0.57: 律动接管了哪一层的 transform(旋转+缩放)。这层暂时不挂 di.art.spin ——
    两个写入者抢同一个属性时, 探针里 m11 会间歇变回 1.000, 旋转也会忽快忽慢。 */
 static __weak UIView *gDIArtSpinYield = nil;
+static char diBeatOwnsTransform;
 
 /* ===== 3.0.39: 播放器专辑图重新铺「遮罩素材」 =====
    3.0.24 曾把素材直接铺成封面 contents(把专辑图整个换掉), 3.0.28 删掉了。现在改成
@@ -17042,6 +17263,10 @@ static NSString *diArtPlayerMaskPath(void) {
     for (NSString *p in cands) {
         if ([fm fileExistsAtPath:p]) return p;
     }
+    /* 17 系统下用户未单独设置播放器遮罩素材时，自动回退到岛上的 mask.png，
+       使专辑头像保持与 16 系统一致的圆形遮罩，而不只是内切圆。 */
+    NSString *islandMask = [kMaskDir stringByAppendingPathComponent:@"mask.png"];
+    if ([fm fileExistsAtPath:islandMask]) return islandMask;
     return cands.firstObject;
 }
 static UIImage *diArtMaskImage(void) {
@@ -17090,11 +17315,55 @@ static BOOL diArtMaskWanted(void) {
    3.0.16 及以前每轮布局都重设 mask.frame/path, 3×2 网格里那张图每秒被重建两三次,
    肉眼就是"小专辑头像闪一下"。 */
 
+/* ===== 3.1.54: 只排除"通知"，推荐格恢复 3.1.51 行为 =====
+   3.1.53 做过头了: 用户 666132A4 反馈展开详情页那四格推荐封面在 3.1.51 本来
+   就带默认遮罩+旋转, 3.1.53 把它们一起摘掉了。
+   现在只排除真正的通知(横幅/通知中心/锁屏通知), 它们的头像是本地 UIImageView,
+   不该被套专辑遮罩。推荐格(MRUMediaSuggestionCollectionViewCell)不排除。 */
+static BOOL diArtSkipNotify354(UIView *v) {
+    UIView *p = v;
+    for (int i = 0; i < 9 && p; i++, p = p.superview) {
+        NSString *n = NSStringFromClass(p.class);
+        if ([n containsString:@"Bulletin"]) return YES;
+        if ([n containsString:@"Notification"]) return YES;
+        if ([n containsString:@"NBX"]) return YES;
+    }
+    return NO;
+}
+/* 推荐格: 3.1.51 的默认遮罩/旋转照旧, 只是不进入暂停冻结。 */
+static BOOL diArtSuggestion354(UIView *v) {
+    UIView *p = v;
+    for (int i = 0; i < 9 && p; i++, p = p.superview) {
+        if ([NSStringFromClass(p.class) containsString:@"Suggestion"]) return YES;
+    }
+    return NO;
+}
+static void diArtUndressNotify354(UIView *v) {
+    if (!v || !v.layer) return;
+    DIArtMaskState *st = objc_getAssociatedObject(v, kDIArtStateKey);
+    if (!st) return;
+    CALayer *layer = v.layer;
+    @try {
+        [layer removeAnimationForKey:@"di.art.spin"];
+        if (layer.mask == st.mask) layer.mask = st.origMask;
+        layer.cornerRadius = st.origRadius;
+        layer.masksToBounds = st.origClip;
+        if (fabs(st.origAnchor.x - 0.5) > 0.001 || fabs(st.origAnchor.y - 0.5) > 0.001) {
+            CGRect f = layer.frame;
+            layer.anchorPoint = st.origAnchor;
+            layer.position = CGPointMake(f.origin.x + f.size.width * st.origAnchor.x,
+                                         f.origin.y + f.size.height * st.origAnchor.y);
+        }
+    } @catch (__unused NSException *e) {}
+    objc_setAssociatedObject(v, kDIArtStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
 static void diArtDress(UIView *v) {
     if (!v || !v.layer) return;
     CALayer *layer = v.layer;
     CGRect b = v.bounds;
     if (b.size.width < 8 || b.size.height < 8) return;
+    if (diArtSkipNotify354(v)) { diArtUndressNotify354(v); return; }
     DIArtMaskState *st = objc_getAssociatedObject(v, kDIArtStateKey);
     if (!st) {
         st = [DIArtMaskState new];
@@ -17124,8 +17393,11 @@ static void diArtDress(UIView *v) {
         diNoImplicitActions(st.mask);
     }
     /* 3.0.39: 有遮罩素材就贴素材(alpha 蒙版), 没有就退回内切圆 */
-    UIImage *mk = diArtMaskWanted() ? diArtMaskImage() : nil;
+    BOOL wantedMask=diArtMaskWanted();
+    UIImage *mk = wantedMask ? diArtMaskImage() : nil;
     BOOL wantAsset = (mk.CGImage != NULL);
+    if(wantedMask){layer.cornerRadius=0;layer.masksToBounds=NO;}
+
     /* 只有"尺寸真的变了" / "系统把我们那片 mask 换掉了" / "素材换了或开关变了"才重建 */
     if (layer.mask != st.mask || !CGSizeEqualToSize(st.lastSize, b.size)
         || st.assetOn != wantAsset || (wantAsset && st.assetImg != mk)) {
@@ -17141,7 +17413,7 @@ static void diArtDress(UIView *v) {
             CGFloat side = MIN(b.size.width, b.size.height);
             CGRect circle = CGRectMake((b.size.width - side) / 2.0, (b.size.height - side) / 2.0, side, side);
             st.mask.contents = nil;
-            st.mask.path = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(circle, 0.5, 0.5)].CGPath;
+            st.mask.path=[UIBezierPath bezierPathWithOvalInRect:CGRectInset(circle,.5,.5)].CGPath;
         }
         st.assetOn = wantAsset;
         st.assetImg = wantAsset ? mk : nil;
@@ -17174,6 +17446,7 @@ static void diArtDress(UIView *v) {
         sp.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
         sp.beginTime = tn - fmod(tn - gDISpinEpoch, kDISpinDur);   /* 相位续上 */
         [layer addAnimation:sp forKey:@"di.art.spin"];
+        diSpinRegister352(layer);
     }
 }
 
@@ -17467,6 +17740,16 @@ static void diNPDumpCrashEvidence(void) {
                 if([report isKindOfClass:NSDictionary.class]){
                     RLog(@"[崩溃结构] exception=%@ termination=%@ faultingThread=%@",report[@"exception"],report[@"termination"],report[@"faultingThread"]);
                     NSArray *threads=report[@"threads"],*images=report[@"usedImages"];
+                    for(NSString *field in @[@"asi",@"applicationSpecificInformation",@"exceptionReason"]){
+                        id detail=report[field];if(detail){NSString *text=[detail description];if(text.length>2500)text=[text substringToIndex:2500];RLog(@"[首次异常321] %@=%@",field,text);}
+                    }
+                    NSArray *throwFrames=report[@"lastExceptionBacktrace"];
+                    if([throwFrames isKindOfClass:NSArray.class])for(NSUInteger k=0;k<MIN((NSUInteger)40,throwFrames.count);k++){
+                        NSDictionary *frame=throwFrames[k];NSInteger im=[frame[@"imageIndex"] integerValue];
+                        NSDictionary *image=([images isKindOfClass:NSArray.class]&&im>=0&&im<(NSInteger)images.count)?images[im]:@{};
+                        RLog(@"[首次异常栈321] #%lu %@ symbol=%@ offset=%@ uuid=%@",(unsigned long)k,image[@"name"],frame[@"symbol"],frame[@"imageOffset"],image[@"uuid"]);
+                    }
+
                     NSInteger index=[report[@"faultingThread"] integerValue];
                     if([threads isKindOfClass:NSArray.class]&&index>=0&&index<(NSInteger)threads.count){
                         NSArray *frames=threads[index][@"frames"];
@@ -17874,6 +18157,7 @@ static void diArtPlayerPost(UIView *root) {
     /* 灵动岛那套(MRUActivityNowPlayingView)可能继承自 MRUNowPlayingView, 会顺带命中
        这个 hook —— 岛上的头像是用户自己的遮罩素材在管, 这里绝不能碰。 */
     if ([NSStringFromClass(root.class) containsString:@"Activity"]) return;
+    if(diInLockScreen(root))return;
     if (!gDIArtRoots) gDIArtRoots = [NSHashTable weakObjectsHashTable];
     [gDIArtRoots addObject:root];
     diArtInstallAVHook();   /* 3.0.17: 类晚出现时在这里补装, 幂等 */
@@ -17895,6 +18179,9 @@ static void diArtPostFlush(UIView *root) {
        从休眠里恢复, 不用等 1Hz 巡检(diRhythmEnsure 内部有条件, 没休眠时是空操作)。 */
     @try { diRhythmEnsure(); } @catch (__unused NSException *e) {}
     diPhase("art");
+    static NSString *lastFxLayout347;
+    NSString *fxLayout347=diFxSizeId();
+    if(![lastFxLayout347 isEqualToString:fxLayout347]){lastFxLayout347=[fxLayout347 copy];if(!diArtIs3x2())diFxLoadPrefs();}
     /* 3.0.61: 遮罩(启用遮罩)和旋转(专辑旋转)分开判断 */
     BOOL on = diArtPrefOn() || diArtMaskWanted();
     /* 3.0.15: 专辑背景跟着"播放器视图"走 —— 播放器视图本身就是各尺寸下的可见卡片
@@ -18134,6 +18421,8 @@ static void diNPLoadMediaRemote(void) {
     if (!gMRGetNowPlayingInfo)
         RLog(@"[背景] MediaRemote 取不到 MRMediaRemoteGetNowPlayingInfo, 背景暂不可用");
 }
+
+#include "DISpinIsland355.inc"
 
 static void diNPRefreshBackgrounds(void);
 static void diNPStartBgTimer(void);   /* 3.0.15: 定义在模块容器钩子之后 */
@@ -18693,7 +18982,7 @@ static void diFxTuneChanged(CFNotificationCenterRef c, void *obs, CFStringRef na
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         pending = NO;
-        @try { diFxLoadPrefs(); } @catch (__unused NSException *e) {}
+        @try { diFxLoadPrefs();diLockAvatarRefresh338(); } @catch (__unused NSException *e) {}
         @try { diRhythmEnsure(); } @catch (__unused NSException *e) {}
     });
 }
@@ -19003,8 +19292,18 @@ static BOOL diArtInControlCenter(UIView *v) {
     return NO;
 }
 
+#include "DISpinPlayback352.inc"
+#include "DILockAvatar338.inc"
+#include "DILockScreenMask343.inc"
+#include "DILockBackgroundClient351.inc"
+
 static void diArtAVLayout(id self, SEL cmd) {
     if (gDIOrigAVLayout) gDIOrigAVLayout(self, cmd);
+    @try { diLockScreenApply343((UIView *)self); } @catch (__unused NSException *e) {}
+    if(NSThread.isMainThread && !diArtIs3x2() && diArtInControlCenter((UIView *)self)){
+        if(!gDIArtKnown)gDIArtKnown=[NSHashTable weakObjectsHashTable];
+        [gDIArtKnown addObject:(UIView *)self];
+    }
     @try {
         if (gDIStage < 1) return;
         /* 3.0.19: 去掉 diArtIs3x2() 限制 —— 3×2 只是"要不要动传送栏"的判据, 与封面
@@ -19367,6 +19666,7 @@ __attribute__((constructor)) static void init(void) {
         if (wpOn) diCCInstallOverlayHook();
         dispatch_async(dispatch_get_main_queue(), ^{
             @try {
+                diInstallDisplayPower328();
                 refreshAll(); installKnownHosts();
                 /* 2.9.55: 17 专用形态播报(16 不装) */
                 diHostPubInstall();
@@ -19469,11 +19769,8 @@ static void diSafeSpectrumRoundedRect(CGMutablePathRef path,const CGAffineTransf
     CGPathAddRoundedRect(path,transform,rect,rx,ry);
 }
 #define DI_AU_PORT   41235
-#define DI_AU_BANDS  24
 #define DI_AU_PKT    36          /* v1: 4 头 + 4 fast + 4 slow + 24 bands */
 #define DI_AU_PKT3   120
-static float gDIReferenceRaw[72], gDIReferenceCurrent[72];
-static BOOL gDIReferenceSeen = NO;
 
 #define DI_AU_PKT2   48          /* v2(3.0.71): 再 + 强度/年龄/序号/低频RMS */
 
@@ -19484,8 +19781,6 @@ static float gDIAuFast = 0.0f, gDIAuSlow = 0.0f;
 static CFAbsoluteTime gDIAuStamp = 0;
 static uint8_t gDIAuBuf[512];
 static int gDIAuLen = 0;
-static float gDIBandRaw[DI_AU_BANDS];
-static float gDIBandSmooth[DI_AU_BANDS];
 static BOOL gDIBandSeen = NO;
 static BOOL gDIAuLogged = NO, gDIAuFailLogged = NO;
 
@@ -19550,7 +19845,20 @@ static void diAuParse(void) {
     }
 }
 
+#include "DIWaveform17.h"
+static BOOL diW17Using=NO;
 static void diAuPoll(void) {
+    float wave[72],energy=0;
+    if(diW17Read(wave,&energy)){
+        if(gDIAuFd>=0)diAuClose();
+        memcpy(gDIReferenceRaw,wave,sizeof(wave));gDIReferenceSeen=YES;diW17Energy=energy;
+        gDIAuStamp=CFAbsoluteTimeGetCurrent();gDIBandSeen=YES;
+        for(int i=0;i<DI_AU_BANDS;i++)gDIBandRaw[i]=wave[i*3];
+        if(!diW17Using)RLog(@"[律动输入315] iOS17系统波形适配已接通");
+        diW17Using=YES;return;
+    }
+    if(diW17Using)RLog(@"[律动输入315] 波形过期，降级PCM");
+    diW17Using=NO;
     if (gDIAuFd < 0) {
         int fd = socket(AF_INET, SOCK_STREAM, 0);
         if (fd < 0) return;
@@ -19599,7 +19907,7 @@ static void diAuPoll(void) {
 }
 
 static BOOL diAuAlive(void) {
-    return (gDIAuFd >= 0 && !gDIAuConnecting &&
+    return ((diW17Using || (gDIAuFd >= 0 && !gDIAuConnecting)) &&
             CFAbsoluteTimeGetCurrent() - gDIAuStamp < 1.5);
 }
 
@@ -19613,7 +19921,9 @@ static __weak UIView *gDIRhythmTarget = nil;
 static __weak UIView *gDIRhythmHost = nil;
 static CAShapeLayer *diProgressBack=nil, *diProgressFront=nil;
 static CALayer *gDIRhythmRingBox = nil;
-static CAGradientLayer *gDIRhythmRingGrad = nil;
+static CALayer *gDIRhythmRingGrad = nil; // container of directly colored paths
+static NSArray<CAShapeLayer *> *gDIRingStrokes;
+static UIColor *gDIRingA,*gDIRingB;
 static CAShapeLayer *gDIRhythmRingMask = nil;
 static CAShapeLayer *gDIRhythmRingBack = nil;
 static BOOL gDIBeatStopped = NO;          /* 3.0.79: 暂停/停止后已硬停(粒子清零+层隐藏) */
@@ -19648,7 +19958,6 @@ static float gDIBeatRaw = 0.0f;      /* 起音瞬间的强度, 快速衰减 */
 static float gDIOnsetAvg = 0.0f;     /* 低音滑动均值(自适应阈值) */
 static float gDIOnsetVar = 0.0f;     /* 低音滑动方差 */
 static CFTimeInterval gDILastOnset = 0;
-static double gDIHuePhase = 0.0;     /* 3.0.54: 流光模式的色相相位 */
 static int gDIRingModeUsed = -1;     /* 3.0.54: 上次建环用的颜色模式 */
 static double gDISynPhase = 0.0;
 static CFTimeInterval gDIClock = 0;
@@ -19677,8 +19986,6 @@ static BOOL gDIRhythmDriving = NO;     /* 上一帧我们是否在写 transform(
    → 跳到 0~1 → 170ms 衰减。 */
 static float diSharedVisualPulse=0;
 static float gDIKick = 0.0f;           /* 视觉包络: 3.0.74 起由统一顺滑包络推进(45ms 顶/170ms 落) */
-static float gDIKickTarget = 0.0f;     /* 3.0.74: 本次咚的目标强度 */
-static CFTimeInterval gDIKickAtkT = 0; /* 3.0.74: 起音时刻(45ms 趋近窗口) */
 static float gDILowPrevK = 0.0f;       /* 上一帧低频归一值 */
 /* 3.0.64: 低频绝对值不可用 —— 音乐的低频段长期钉在 0.6~0.94(477 日志), 用固定阈值
    等于每帧都在起音, 于是"一下鼓点头像抖好几下"。改成**自适应归一**:
@@ -19690,16 +19997,12 @@ static float gDILowPrevK = 0.0f;       /* 上一帧低频归一值 */
 static float gDILowFloor = 0.0f;
 static float gDILowPeak = 0.0f;
 static float gDILowN = 0.0f;
-static float gDILowNPrev = 0.0f;
-static BOOL  gDIKickArmed = YES;
-static CFTimeInterval gDILastKickT = 0;
 static float gDILowSm = 0.0f;          /* 12ms 平滑后的低频(压掉逐帧噪声) */
 static float gDILowHist[5];            /* 最近 4 帧(~66ms)的平滑值, 用来量"这一下冲了多高" */
 static int   gDILowHistW = 0;
 /* 3.0.68: "咚"的前沿检测 —— 前两帧(32ms)的最高点 + 低频占比 + 本次触发峰值 */
 static float gDILowP1 = 0.0f, gDILowP2 = 0.0f;
 static float gDILowShare = 0.0f;       /* 0~5 段能量 / 全谱能量(0~1) */
-static float gDIKickHoldN = 1.0f;      /* 本次触发的归一峰值, 掉到 72% 以下才重新上膛 */
 
 /* ===== 3.0.71: 视觉上的"咚" =====
    481 用户: "粒子跟专辑头像的鼓点还是差点意思, 没有视频的效果节点"。
@@ -19710,8 +20013,6 @@ static float gDIKickHoldN = 1.0f;      /* 本次触发的归一峰值, 掉到 72
      · 之后 95ms 指数收回, 到 0.30s 彻底归零;
    时间和触发点由**样本域**(DIAudio 的 AudioUnitRender 钩子)给出, 还带年龄补偿,
    所以鼓点从"大概在这附近"变成"就落在这一下上"。 */
-static float gDIKickPunchAmp = 0.0f;
-static CFTimeInterval gDIKickPunchT = 0.0;
 static uint32_t gDILastPcmSerial = 0;
 
 static void diKickFire(float amp, CFTimeInterval at);
@@ -19770,81 +20071,26 @@ static void diRhythmRememberBase(UIView *v);
 static BOOL diViewIsSuggestions(UIView *v);      /* 3.0.62: 定义在后面, 这里先声明 */
 static BOOL diArtInExpandedPlayer(UIView *v);    /* 3.0.63: 同上 */
 static void diRhythmCollectExtras(UIView *dv) {
-    gDIRhythmExtraN = 0;
-    gDIRhythmSkipDv = NO;
-    for (int i = 0; i < DI_RHYTHM_EXTRA_MAX; i++) gDIRhythmExtras[i] = nil;
-    if (!dv) return;
-    UIView *space = dv.superview ?: dv;
-    NSMutableArray<UIView *> *pool = [NSMutableArray array];
-    if (dv.superview) [pool addObjectsFromArray:dv.superview.subviews];
-    UIView *gp = dv.superview.superview;
-    if (gp) [pool addObjectsFromArray:gp.subviews];
-    /* 3.0.62: 474/475 连着两版都是 图=无 —— 真正的封面内容既不在兄弟层也不在叔伯层,
-       极可能就画在**父容器自己**身上(MRUArtworkView 只是盖在上面的空壳)。
-       把父/祖父自身也放进候选(放最后, 倒序遍历时最先被取到)。 */
-    if (dv.superview) [pool addObject:dv.superview];
-    if (gp) [pool addObject:gp];
-    /* 3.0.62: 控制中心 / 灵动岛 / 锁屏可能各有一份封面视图, 我们无法可靠判断用户
-       此刻看的是哪一个(475 日志: 57x57 与 60x60 交替出现)。把**所有同尺寸的已知
-       封面候选**都加进来一起驱动 —— 屏幕上那个一定在里面。 */
-    if (gDIArtKnown) {
-        for (UIView *v in gDIArtKnown.allObjects) {
-            if (!v || v == dv) continue;
-            if (!v.window || v.hidden || v.alpha < 0.3) continue;
-            if (diViewIsSuggestions(v)) continue;
-            if (diArtInExpandedPlayer(v)) continue;    /* 3.0.63: 展开页不参与 */
-            CGFloat vw = v.bounds.size.width;
-            if (vw < 30 || vw > 260) continue;
-            CGFloat dw = dv.bounds.size.width;
-            if (dw < 1.0f) continue;
-            CGFloat kr = vw / dw;
-            if (kr < 0.70f || kr > 1.35f) continue;      /* 尺寸差太多就不是同一张封面 */
-            [pool addObject:v];
+    gDIRhythmExtraN=0;gDIRhythmSkipDv=NO;
+    for(int i=0;i<DI_RHYTHM_EXTRA_MAX;i++)gDIRhythmExtras[i]=nil;
+    if(!dv || !dv.window)return;
+    UIView *space=dv.window;
+    NSMutableArray *pool=[NSMutableArray array];
+    if(dv.superview)[pool addObjectsFromArray:dv.superview.subviews];
+    if(gDIArtKnown)[pool addObjectsFromArray:gDIArtKnown.allObjects];
+    for(UIView *v in pool){
+        if(v==dv || v.window!=dv.window || v.hidden || v.alpha<.05)continue;
+        if([v isDescendantOfView:dv] || [dv isDescendantOfView:v])continue;
+        if(diViewIsSuggestions(v) || diArtInExpandedPlayer(v))continue;
+        if(!diSameCoverRect(dv,v,space) || !diViewHasArt(v))continue;
+        BOOL nested=NO;
+        for(int i=0;i<gDIRhythmExtraN;i++){
+            UIView *e=gDIRhythmExtras[i];
+            if(e==v || [v isDescendantOfView:e] || [e isDescendantOfView:v]){nested=YES;break;}
         }
-    }
-    /* 后加入的(更上层)优先 —— 用户要的是"最上面那张真的专辑图"。
-       3.0.62: 分两轮。第一轮只收"看得出有画面"的; 一个都没有的话, 第二轮把
-       同区域同尺寸的全部收下(门户层/空壳也算) —— 写 transform 到空壳没有副作用,
-       但漏掉真正那一层就是"专辑一点都不动"。 */
-    for (int pass = 0; pass < 2 && gDIRhythmExtraN == 0; pass++) {
-        BOOL needArt = (pass == 0);
-        for (UIView *s in [pool reverseObjectEnumerator]) {
-            if (gDIRhythmExtraN >= DI_RHYTHM_EXTRA_MAX) break;
-            if (s == dv) continue;
-            BOOL known = (gDIArtKnown && [gDIArtKnown containsObject:s]);
-            if (!known && !diSameCoverRect(dv, s, space)) continue;
-            if (known && s.superview) {
-                /* 跨容器时中心会不同, 只要求尺寸接近 */
-                CGFloat wa = dv.bounds.size.width, wb = s.bounds.size.width;
-                if (wa < 8.0f || wb < 8.0f) continue;
-                CGFloat kk = wa / wb;
-                if (kk < 0.70f || kk > 1.35f) continue;
-            }
-            if (diArtInExpandedPlayer(s)) continue;   /* 3.0.63: 展开页的层一律不写 */
-            if (needArt && !diViewHasArt(s)) continue;
-            /* 已经是某个已选视图的子孙 → 会缩两次, 跳过 */
-            BOOL nested = NO;
-            for (int i = 0; i < gDIRhythmExtraN; i++) {
-                UIView *e = gDIRhythmExtras[i];
-                if (e && ([s isDescendantOfView:e] || [e isDescendantOfView:s])) { nested = YES; break; }
-            }
-            if (nested) continue;
-            /* 3.0.61: 兄弟层里"真的专辑图"如果排在黑壳下面, 提到壳上面 ——
-               用户 474: "专辑头像应该在最上层吧? 你抓到没有?"。
-               只在自己这一层内调整, 绝不动更上层的系统控件。 */
-            if (s.superview == dv.superview) {
-                @try { [s.superview bringSubviewToFront:s]; } @catch (__unused NSException *e) {}
-            }
-            diRhythmRememberBase(s);
-            gDIRhythmExtras[gDIRhythmExtraN++] = s;
-        }
-    }
-    /* 如果选中的 extras 里有 dv 的祖先(父/祖父), 那 dv 会跟着祖先一起被缩放 ——
-       再单独写 dv 就是缩两次。 */
-    gDIRhythmSkipDv = NO;
-    for (int i = 0; i < gDIRhythmExtraN; i++) {
-        UIView *e = gDIRhythmExtras[i];
-        if (e && [dv isDescendantOfView:e]) { gDIRhythmSkipDv = YES; break; }
+        if(nested)continue;
+        diRhythmRememberBase(v);gDIRhythmExtras[gDIRhythmExtraN++]=v;
+        if(gDIRhythmExtraN>=DI_RHYTHM_EXTRA_MAX)break;
     }
 }
 
@@ -19952,33 +20198,34 @@ static void diRhythmRememberBase(UIView *v) {
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-static void diRhythmWriteTransform(UIView *v, CATransform3D tr) {
-    if (!v) return;
-    CALayer *l = v.layer;
-    /* 3.0.62: 475 日志 "缩放=1.180 实=1.000" 交替 —— 写进 model 的缩放会被系统重新布局
-       顶回 identity, 视觉上就是"偶尔抖一下"。
-       3.0.63: 兜底动画从整份 transform 改成 **transform.scale** —— 整份会连旋转一起覆盖,
-       跟 di.art.spin(transform.rotation.z) 打架, 也就是 476 说的"律动和旋转冲突,
-       打开动态就怪怪的"。只动 scale 分量, 旋转留给 spin 动画。 */
-    CGFloat fromS = 1.0, toS = 1.0;
-    CALayer *pl = (CALayer *)l.presentationLayer;
-    if (pl) {
-        CATransform3D pt = pl.transform;
-        CGFloat sx = sqrt(pt.m11 * pt.m11 + pt.m12 * pt.m12);
-        if (sx > 0.01) fromS = sx;
+/* iOS16 reference: the beat envelope is already smoothed. Do not add a second
+   CABasicAnimation interpolation that delays only artwork relative to particles.
+   Retain system view hierarchy; applying the same matrix to separate render branches
+   is the coordinate-equivalent adaptation, not a recovered original container. */
+static void diRhythmRestoreScale(UIView *v,CATransform3D base){
+    if(!v)return;CALayer *layer=v.layer;
+    [layer removeAnimationForKey:@"di.rhythm.scale.hold"];
+    [layer removeAnimationForKey:@"di.rhythm.tf"];
+    objc_setAssociatedObject(layer,&diBeatOwnsTransform,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    layer.transform=base;
+}
+static void diRhythmApplyScale(UIView *v,CGFloat scale,CATransform3D transform){
+    if(!v)return;CALayer *layer=v.layer;
+    if(!isfinite(scale)||scale<=0)return;
+    // No inner image heuristics: animate the complete artwork root, including its mask.
+    // A constant scale component overrides presentation resets without replaying a ramp.
+    [layer removeAnimationForKey:@"di.rhythm.tf"];
+    layer.transform=transform;
+    CGFloat target=sqrt(transform.m11*transform.m11+transform.m12*transform.m12+transform.m13*transform.m13);
+    NSNumber *old=objc_getAssociatedObject(layer,&diBeatOwnsTransform);
+    if(!old || fabs(old.doubleValue-target)>.00001 || ![layer animationForKey:@"di.rhythm.scale.hold"]){
+        CABasicAnimation *hold=[CABasicAnimation animationWithKeyPath:@"transform.scale"];
+        hold.fromValue=@(target);hold.toValue=@(target);hold.duration=1.0;
+        hold.repeatCount=HUGE_VALF;hold.removedOnCompletion=NO;hold.fillMode=kCAFillModeForwards;
+        [layer addAnimation:hold forKey:@"di.rhythm.scale.hold"];
+        objc_setAssociatedObject(layer,&diBeatOwnsTransform,@(target),OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    CGFloat tsx = sqrt(tr.m11 * tr.m11 + tr.m12 * tr.m12);
-    if (tsx > 0.01) toS = tsx;
-    l.transform = tr;
-    if (fabs(toS - fromS) < 0.0005) return;
-    CABasicAnimation *an = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
-    an.fromValue = @(fromS);
-    an.toValue = @(toS);
-    an.duration = 1.0 / 60.0;
-    an.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
-    an.fillMode = kCAFillModeForwards;
-    an.removedOnCompletion = NO;
-    [l addAnimation:an forKey:@"di.rhythm.tf"];
+    // di.art.spin remains on transform.rotation.z and retains its own user switch.
 }
 
 /* 把同一个 tr 写到封面壳 + 所有"有图像内容"的同区域视图上(最多 3 个额外视图) */
@@ -19989,12 +20236,13 @@ static void diRhythmWriteAll(CGFloat s, CGFloat dy, BOOL spin, double ang, BOOL 
     for (int i = 0; i < 1 + gDIRhythmExtraN; i++) {
         UIView *v = (i == 0) ? dv : gDIRhythmExtras[i - 1];
         if (!v) continue;
-        if (i > 0 && !restored) continue;    /* 3.0.62: 由祖先代劳, 避免缩两次 */
-        if (restored) { diRhythmWriteTransform(v, diRhythmBaseOf(v)); continue; }
+        /* Additional roots are co-located, same-window non-ancestors; apply the same scale once. */
+        if (restored) { diRhythmRestoreScale(v, diRhythmBaseOf(v)); continue; }
         CATransform3D tr = diRhythmBaseOf(v);
         if (spin) tr = CATransform3DConcat(tr, CATransform3DMakeRotation((CGFloat)ang, 0, 0, 1));
         tr = CATransform3DConcat(tr, CATransform3DMakeTranslation(0, dy, 0));
-        diRhythmWriteTransform(v, CATransform3DConcat(tr, CATransform3DMakeScale(s, s, 1)));
+        CGFloat total=s*diAlbumGroupSize;
+        diRhythmApplyScale(v,total,CATransform3DScale(tr,total,total,1));
     }
     [CATransaction commit];
 }
@@ -20028,15 +20276,13 @@ static BOOL gDICoverOrigClip = NO;
 #define DI_TICK_GAP    0.045
 
 static UIColor *diRhythmHexColor(NSString *hex, UIColor *def) {
-    if (![hex isKindOfClass:NSString.class]) return def;
-    NSString *s = [hex stringByReplacingOccurrencesOfString:@"#" withString:@""];
-    if (s.length != 6) return def;
-    unsigned int v = 0;
-    NSScanner *sc = [NSScanner scannerWithString:s];
-    if (![sc scanHexInt:&v]) return def;
-    return [UIColor colorWithRed:((v >> 16) & 0xFF) / 255.0
-                           green:((v >> 8) & 0xFF) / 255.0
-                            blue:(v & 0xFF) / 255.0 alpha:1.0];
+    if(![hex isKindOfClass:NSString.class])return def;
+    NSString *v=[hex stringByReplacingOccurrencesOfString:@"#" withString:@""];
+    if(v.length!=6 && v.length!=8)return def;
+    unsigned long long n=0;if(![[NSScanner scannerWithString:v] scanHexLongLong:&n])return def;
+    CGFloat alpha=1;
+    if(v.length==8){alpha=(n&255)/255.0;n>>=8;}
+    return [UIColor colorWithRed:((n>>16)&255)/255.0 green:((n>>8)&255)/255.0 blue:(n&255)/255.0 alpha:alpha];
 }
 
 /* ---------- 粒子池(实心点 + 空心几何) ----------
@@ -20069,7 +20315,7 @@ static float gDICoverScaleNow = 1.0f;     /* 封面当前缩放(遮罩孔跟着�
 static int gDIDotCount = 0;
 static float gDISpawnAcc = 0.0f;
 
-static float diFxRand01(void) { return (float)((double)arc4random() / (double)UINT32_MAX); }
+static float diFxRand01(void) { return (float)arc4random_uniform(10000)/10000.0f; }
 
 /* ===== 3.0.92: 形状换成 FlexMusic 1.1.6 逆向后逐点还原的那四种 =====
    style%4: 0 空心三角 / 1 空心菱形 / 2 实心圆 / 3 空心四角星。
@@ -20191,8 +20437,7 @@ static void diFxUpdateMask(CGRect cover, float coverScale) {
        孔跟着封面一涨一缩, 边缘那圈粒子每一下鼓点被"吃掉"又"吐出来",
        看上去就是粒子在跟着鼓点抽。现在孔不动, 粒子的可见范围就完全由它自己的
        漂移决定; 封面涨到 1.18R 时顶多在边缘盖住几颗粒子(物理上就该被挡住)。 */
-    (void)coverScale;
-    CGFloat r = MAX(4.0, cover.size.width * 0.5 * 1.02);
+    CGFloat r = MAX(4.0, cover.size.width * 0.5 * 1.02 * MAX(0.01f,coverScale));
     CGPoint c = CGPointMake(CGRectGetMidX(cover) - (sup ? sup.bounds.origin.x : 0.0),
                             CGRectGetMidY(cover) - (sup ? sup.bounds.origin.y : 0.0));
     static CGRect lastB; static CGPoint lastC; static CGFloat lastR;
@@ -20231,7 +20476,7 @@ static UIColor *diFxParticleColorBetween(UIColor *a, UIColor *b, float t) {
     return [UIColor colorWithRed:ar + (br - ar) * t
                            green:ag + (bg - ag) * t
                             blue:ab + (bb - ab) * t
-                           alpha:1.0];
+                           alpha:aa + (ba-aa)*t];
 }
 
 /* ===== 3.0.92: 出生参数照 FlexMusic 1.1.6 的 spawn 一比一还原 =====
@@ -20332,7 +20577,12 @@ static void diFxUpdateDots(UIView *host, CGRect cover, float dt,
     if (!host) return;
     (void)energy;
     if (gDICoverScaleNow <= 0.05f) gDICoverScaleNow = 1.0f;
-    diFxUpdateMask(cover, gDICoverScaleNow);
+    diFxUpdateMask(cover,(rhythmOn?gDICoverScaleNow:1.0f)*diAlbumGroupSize);
+    if(gDIDotClipLayer){
+        [CATransaction begin];[CATransaction setDisableActions:YES];
+        gDIDotClipLayer.sublayerTransform=CATransform3DIdentity;
+        [CATransaction commit];
+    }
     if (gDIDotCount == 0) return;
 
     CGFloat cx = CGRectGetMidX(cover) - host.bounds.origin.x;
@@ -20342,7 +20592,7 @@ static void diFxUpdateDots(UIView *host, CGRect cover, float dt,
     if (limit > DI_DOT_CAP) limit = DI_DOT_CAP;
     /* 3.0.95: existing particles follow the measured kick, not just spawn rate.
        Strength affects the transient only; zero preserves natural drift/opacity. */
-    float beat = active && diParticleExtraBeat ? diSharedVisualPulse : 0.0f;
+    float beat = 0.0f; // reference particles have no independent beat pulse
     float strength = fminf(2.0f, fmaxf(0.0f, (float)rhythmParticleStrength));
     float beatTarget = beat * strength;
     float alphaMul = (float)rhythmParticleAlpha;
@@ -20390,7 +20640,7 @@ static void diFxUpdateDots(UIView *host, CGRect cover, float dt,
         float radialPulse = cover.size.width * 0.055f * pulse;
         // Reference artRingContainer scales particle offsets AND glyphs together.
         // Keep the verified visible host; apply the same affine transform numerically.
-        float groupScale = rhythmOn ? gDICoverScaleNow : 1.0f;
+        float groupScale = (rhythmOn?gDICoverScaleNow:1.0f)*diAlbumGroupSize; // offsets and glyphs, fixed center
         layer.position = CGPointMake(cx + cosf(d->ang) * ((d->rad + radialPulse)*groupScale),
                                      cy + sinf(d->ang) * ((d->rad + radialPulse)*groupScale));
         layer.opacity = alpha;
@@ -20540,9 +20790,29 @@ static float diFxAdvanceBeat(BOOL active, float energy, double strengthSlider, f
         /* 滑杆 0~2 → 参考实现的 strength 域(0.3~2.5)。默认 0.70 → 2.1,
            与旧版"0.20×0.70 幅度"在 pulse≈0.7 时正好对上, 老手感不会突变。 */
         float st = (float)strengthSlider;
-        if (st < 0.3f) st = 0.3f;
+        if (st < 0.0f) st = 0.0f;
         if (st > 2.5f) st = 2.5f;
         float amp = gDIFxBeatPulse * 0.095f * st;
+        // Source-specific bridge: the log shows PCM kick=.91 while spectrum pulse~0.
+        // gDIKick is the existing measured/smoothed kick envelope, not a time oscillator.
+        /* 3.1.57: iOS17 修复 —— 原条件 (!diW17Using && gDIPcmKickSeen && diAuAlive())
+           在 17 系统两个状态下都把鼓点桥掐断:
+             · wave17 生效时 diW17Using=YES → 门禁 !diW17Using 恒假 → kick=0;
+             · wave17 超时降级 PCM 时 socket 已被 diAuClose 关掉 → diAuAlive()=NO → kick=0;
+           日志实证: wave17 段 kick峰=1.00 但 scale 只到 1.03; PCM 段 kick峰=0.97 但 scale=1.00000。
+           16 系统 socket 常连、diW17Using 恒 NO, 桥接畅通, 所以一切正常。
+           修复: 只保留"确实拿到过 kick 包"这一条 —— gDIKick 由 45ms 起音/170ms 衰减包络维护,
+           暂停时会自然回到 0, 不会误触发。这样 17 系统的音律/缩放/粒子/专辑环与 16 同源同感。 */
+        /* 3.1.59: 门禁彻底去掉 —— 514 日志钉死: iOS17 wave17 生效后 socket 被
+           diAuClose 关闭, ver2 kick 包永远收不到 → gDIPcmKickSeen=NO(咚采集/串=0
+           在整份日志 0 次出现), 3.1.57 的桥恒 0, gDIKick 白算(kick峰=1.0000 却
+           进不了包络)。而 gDIKick 在 17 上由客户端五条件检测驱动(24 段频谱起音),
+           16 上由样本域咚驱动 —— 两条路都经 45ms 顶/170ms 落的统一包络维护,
+           暂停自然归 0(Tweak.mm 3.1.x: !active 分支直接清零), 无需门禁防误触发。
+           16/17 行为从此同源同感。 */
+        float kick=fminf(1.0f,fmaxf(0.0f,gDIKick));
+        float measuredAmp=kick*0.20f*fminf(2.5f,fmaxf(0.0f,(float)strengthSlider));
+        amp=fmaxf(amp,measuredAmp);
         if (amp > 0.22f) amp = 0.22f;
         desired = 1.0f + amp;
     } else {
@@ -20550,7 +20820,7 @@ static float diFxAdvanceBeat(BOOL active, float energy, double strengthSlider, f
         gDIFxBeatPulse *= powf(0.72f, step);
         /* 3.0.93: 停一会儿之后从干净状态重来 —— 否则再按播放时基线还挂在
            上回的低位, 第一帧 excess 会顶满, 封面"啪"地放大一下。 */
-        if (gDIFxBeatPulse < 0.004f) { gDIFxBeatPulse = 0.0f; gDIFxBeatBase = 0.0f; }
+        /* Reference: retain the decaying baseline and pulse. */
         desired = 1.0f;
     }
     float rate = (desired > gDIFxBeatScale) ? 0.58f : 0.20f;
@@ -20558,8 +20828,7 @@ static float diFxAdvanceBeat(BOOL active, float energy, double strengthSlider, f
     gDIFxBeatScale += (desired - gDIFxBeatScale) * rate;
     /* 拍与拍之间必须严格回到 1.000(3.0.64 用户"静止时必须是 1.000") ——
        指数回落永远差一点, 这里在脉冲已经落干净时直接吸住。 */
-    if (gDIFxBeatPulse < 0.0015f && fabsf(gDIFxBeatScale - 1.0f) < 0.004f)
-        gDIFxBeatScale = 1.0f;
+    /* Reference snaps to identity only when inactive, below 0.0005. */
     if (!active && fabsf(gDIFxBeatScale - 1.0f) < 0.0005f) gDIFxBeatScale = 1.0f;
     return gDIFxBeatScale;
 }
@@ -20641,12 +20910,18 @@ static BOOL diArtInExpandedPlayer(UIView *v) {
     return NO;
 }
 
+static BOOL diFxExpandedOrSuggestion(UIView *v);
 static UIView *diRhythmPickTarget(void) {
     UIView *best = nil;
     CGFloat bestArea = 0;
     if (!gDIArtKnown) return nil;
     for (UIView *v in gDIArtKnown.allObjects) {
         if (!v.window || v.hidden || v.alpha < 0.3) continue;
+        BOOL actuallyVisible=!v.window.hidden;CGFloat inheritedAlpha=1;
+        for(UIView *p=v;p&&actuallyVisible;p=p.superview){inheritedAlpha*=p.alpha;if(p.hidden||inheritedAlpha<.05)actuallyVisible=NO;}
+        CGRect onScreen=[v convertRect:v.bounds toView:v.window];
+        if(!actuallyVisible||CGRectIsEmpty(onScreen)||!CGRectIntersectsRect(onScreen,v.window.bounds))continue;
+        if (diFxExpandedOrSuggestion(v)) continue;
         if (diViewIsSuggestions(v)) continue;          /* 3.0.48: 不认"媒体建议"页 */
         if (diArtInExpandedPlayer(v)) continue;        /* 3.0.63: 展开的播放页不归律动管 */
         /* 3.0.67: 呈现层被系统放大 >1.6 倍 = 展开页复用的这张封面(bounds 不变,
@@ -20660,11 +20935,16 @@ static UIView *diRhythmPickTarget(void) {
             }
         }
         CGSize s = v.bounds.size;
-        if (s.width < 40 || s.width > 220) continue;
+        Class artworkClass=NSClassFromString(@"MRUArtworkView");
+        BOOL systemArtwork=artworkClass && [v isKindOfClass:artworkClass] && diArtInControlCenter(v);
+        if (s.width < (systemArtwork?20.0:40.0) || s.width > 220) continue;
         CGFloat ratio = s.width / MAX(1.0, s.height);
         if (ratio < 0.8 || ratio > 1.25) continue;
         CGFloat area = s.width * s.height;
-        if (area > bestArea) { bestArea = area; best = v; }
+        BOOL cell=NO;
+        for(UIView *p=v.superview;p&&p!=p.window;p=p.superview)if([NSStringFromClass(p.class) containsString:@"NowPlayingCellContent"]){cell=YES;break;}
+        CGFloat score=area*(cell?.01:1.0);
+        if (score > bestArea) { bestArea = score; best = v; }
     }
     return best;
 }
@@ -20732,6 +21012,7 @@ static UIView *diRhythmDriveView(UIView *t) {
 
 static void diCoverRound(UIView *t) {
     if (!t) return;
+    if(diArtMaskWanted())return;
     if (gDICoverRounded != t) {
         if (gDICoverRounded) {
             gDICoverRounded.layer.cornerRadius = gDICoverOrigRadius;
@@ -20782,7 +21063,7 @@ static void diRhythmDetach(void) {
     if (gDIRhythmDrive && gDIRhythmBaseValid && gDIRhythmDrive.window) {
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
-        gDIRhythmDrive.layer.transform = gDIRhythmBase;
+        diRhythmRestoreScale(gDIRhythmDrive, gDIRhythmBase);
         [CATransaction commit];
     }
     if (gDIArtSpinYield) {
@@ -20795,7 +21076,7 @@ static void diRhythmDetach(void) {
         [CATransaction setDisableActions:YES];
         for (int i = 0; i < gDIRhythmExtraN; i++)
             if (gDIRhythmExtras[i])
-                gDIRhythmExtras[i].layer.transform = diRhythmBaseOf(gDIRhythmExtras[i]);
+                { diRhythmRestoreScale(gDIRhythmExtras[i],diRhythmBaseOf(gDIRhythmExtras[i])); }
         [CATransaction commit];
     }
     /* 3.0.67: 摘掉壳和额外视图上遗留的 di.rhythm.tf 兜底动画 —— 它是
@@ -20833,26 +21114,21 @@ static void diRhythmBuildRing(UIView *host, UIColor *ca, UIColor *cb) {
     back.lineCap = kCALineCapRound;
     back.opacity = 0.0f;
     back.shadowColor = ca.CGColor;
-    back.shadowOpacity = 0.5f;
+    back.shadowOpacity = 0.0f;
     back.shadowRadius = 3.0;
     back.shadowOffset = CGSizeZero;
     [box addSublayer:back];
 
-    CAGradientLayer *g = [CAGradientLayer layer];
-    @try { [g setValue:@"conical" forKey:@"type"]; } @catch (__unused NSException *e) {}
-    g.colors = @[ (__bridge id)ca.CGColor,
-                  (__bridge id)cb.CGColor,
-                  (__bridge id)ca.CGColor ];
-    g.locations = @[ @0.0, @0.5, @1.0 ];
-    g.startPoint = CGPointMake(0.5, 0.5);
-    g.endPoint = CGPointMake(0.5, 0.0);
-
-    CAShapeLayer *mask = [CAShapeLayer layer];
-    mask.fillColor = UIColor.clearColor.CGColor;
-    mask.strokeColor = UIColor.whiteColor.CGColor;
-    mask.lineWidth = 2.0;
-    mask.lineCap = kCALineCapRound;
-    g.mask = mask;
+    CALayer *g=[CALayer layer]; diNoImplicitActions(g);
+    NSMutableArray *strokes=[NSMutableArray array];
+    for(int j=0;j<12;j++){
+        CAShapeLayer *stroke=[CAShapeLayer layer];stroke.fillColor=nil;
+        stroke.lineCap=kCALineCapRound;diNoImplicitActions(stroke);
+        [g addSublayer:stroke];[strokes addObject:stroke];
+    }
+    gDIRingStrokes=strokes;
+    gDIRingA=ca;gDIRingB=cb;
+    CAShapeLayer *mask=[CAShapeLayer layer]; // diagnostic path, not a mask
     [box addSublayer:g];
 
     gDIRhythmRingBox = box;
@@ -20867,8 +21143,7 @@ static void diRhythmLayoutRing(CGRect cover, const float *bands, BOOL active) {
     if (!gDIRhythmRingBox) return;
     CGFloat R = cover.size.width * 0.5f;
     CGFloat gap = 1.25 * (cover.size.width / 57.0);
-    CGFloat maxLen = 8.5 * (cover.size.width / 57.0) * MAX(0.3, rhythmStrength);
-    if (maxLen < 2.5) maxLen = 2.5;
+    CGFloat maxLen = MIN(5.2, 4.2 * MAX(0.3, rhythmStrength)) * (cover.size.width / 57.0);
     CGFloat tickW = MAX(1.4, R * DI_TICK_W) * (CGFloat)(rhythmRingWidth / 2.2);
     /* Reference keeps stroke width stable; energy changes length, not thickness. */
     gDIRhythmRingMask.lineWidth = tickW;
@@ -20887,10 +21162,15 @@ static void diRhythmLayoutRing(CGRect cover, const float *bands, BOOL active) {
 
     CGPoint c = CGPointMake(gDIRhythmRingBox.bounds.size.width / 2,
                             gDIRhythmRingBox.bounds.size.height / 2);
-    CGFloat r0 = R - 0.25 * (cover.size.width / 57.0);
+    CGFloat visualScale=(rhythmOn?gDICoverScaleNow:1.0f)*diAlbumGroupSize;
+    tickW*=visualScale;
+    gDIRhythmRingMask.lineWidth=tickW;
+    if(gDIRhythmRingBack)gDIRhythmRingBack.lineWidth=tickW*1.25;
+    CGFloat r0 = (R - 0.25 * (cover.size.width / 57.0))*visualScale;
     /* 3.0.55: 取消 30Hz 降频 —— 120Hz 屏上 30Hz 更新就是"每四帧才动一下"的顿感。
        80 段直线路径的构建开销很小, 每帧重建肉眼才连得上。 */
     CGMutablePathRef tp = CGPathCreateMutable();
+    CGMutablePathRef colored[12];for(int j=0;j<12;j++)colored[j]=CGPathCreateMutable();
     for (int i = 0; i < DI_TICK_N; i++) {
         CGFloat a = (CGFloat)i / (CGFloat)DI_TICK_N * M_PI * 2.0 - M_PI_2;
         /* 3.0.50: 左右对称 —— 以竖轴为镜面, 顶部(中轴)是最低频、最长的刻度,
@@ -20910,9 +21190,21 @@ static void diRhythmLayoutRing(CGRect cover, const float *bands, BOOL active) {
         }
         if (band < 0) band = 0;
         if (band > 1) band = 1;
-        CGFloat len = active ? (gap + 0.25*(cover.size.width/57.0) + maxLen*band) : 0;
+        CGFloat len = active ? (gap + 0.25*(cover.size.width/57.0) + maxLen*band)*visualScale : 0;
+        int bucket=i*12/DI_TICK_N;
+        CGPathMoveToPoint(colored[bucket],NULL,c.x+cos(a)*r0,c.y+sin(a)*r0);
+        CGPathAddLineToPoint(colored[bucket],NULL,c.x+cos(a)*(r0+len),c.y+sin(a)*(r0+len));
         CGPathMoveToPoint(tp, NULL, c.x + cos(a) * r0, c.y + sin(a) * r0);
         CGPathAddLineToPoint(tp, NULL, c.x + cos(a) * (r0 + len), c.y + sin(a) * (r0 + len));
+    }
+    gDIRhythmRingBox.sublayerTransform=CATransform3DIdentity;
+    for(int j=0;j<12;j++){
+        CAShapeLayer *stroke=gDIRingStrokes[j];
+        stroke.frame=gDIRhythmRingGrad.bounds;
+        stroke.lineWidth=tickW;stroke.path=colored[j];
+        UIColor *color=diFxParticleColorBetween(gDIRingA,gDIRingB,1-fabsf(2*(j+.5f)/12-1));
+        stroke.strokeColor=color.CGColor;
+        CGPathRelease(colored[j]);
     }
     gDIRhythmRingMask.path = tp;
     if (gDIRhythmRingBack) gDIRhythmRingBack.path = tp;
@@ -21381,6 +21673,7 @@ static void diColorPalette(int mode, NSString *hexA, NSString *hexB,
     }
     *outA = diRhythmHexColor(hexA, defA);
     *outB = diRhythmHexColor(hexB, defB);
+    if(mode==1)*outB=*outA;
 }
 
 static void diRhythmRebuild(UIView *t) {
@@ -21421,10 +21714,17 @@ static void diRhythmReset(void) {
     diAuClose();
     UIView *t = gDIRhythmTarget;
     UIView *dv = gDIRhythmDrive ?: t;
+    [CATransaction begin];[CATransaction setDisableActions:YES];
+    for(int i=0;i<gDIRhythmExtraN;i++){
+        UIView *v=gDIRhythmExtras[i];if(v)diRhythmRestoreScale(v,diRhythmBaseOf(v));
+    }
+    [CATransaction commit];
+
     if (dv && gDIRhythmBaseValid) {
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
-        dv.layer.transform = gDIRhythmBase;
+        [dv.layer removeAnimationForKey:@"di.rhythm.scale.hold"];
+        diRhythmRestoreScale(dv, gDIRhythmBase);
         [CATransaction commit];
     }
     gDIRhythmDrive = nil;
@@ -21720,7 +22020,8 @@ static void diRhythmAdvanceSpectrum(BOOL active, BOOL real, float dt) {
      ② 就算 active 变 NO, 以前也只是把粒子寿命压到 0.35s、让它们慢慢淡,
         引擎还在 120Hz 空转。现在改成硬停: 粒子瞬间清零、所有特效层 opacity=0、
         displayLink 挂起, 直到真的重新播放才唤醒。 */
-static NSInteger gDIPlayRateState = -1;      /* -1 未知 / 0 暂停或停止 / 1 播放中 */
+// gDIPlayRateState declared before both SB and MRU rotation adapters.
+// static NSInteger gDIPlayRateState = -1;      /* -1 未知 / 0 暂停或停止 / 1 播放中 */
 static CFTimeInterval gDIPlayRateAt = 0;
 
 static void diPlayRatePoll(void) {
@@ -21732,14 +22033,15 @@ static void diPlayRatePoll(void) {
         if (!gMRGetNowPlayingInfo) return;
     }
     gMRGetNowPlayingInfo(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^(CFDictionaryRef info) {
-        /* 取不到信息时保持上一次判断 —— 一次查询失败不该把特效灭掉 */
+        /* 取不到信息时保持上一次判断 —— 一次查询失败不该把特效灭掉,
+           更不能把旋转永久冻住(3.1.53: 之前这里误写成 0, 控制中心专辑因此停转)。 */
         if (!info) return;
         CFStringRef key = (gMRRateKeyPtr && *gMRRateKeyPtr) ? *gMRRateKeyPtr : NULL;
         if (!key) return;
         id rv = (__bridge id)CFDictionaryGetValue(info, key);
         if (![rv isKindOfClass:NSNumber.class]) return;
         NSInteger st = ([rv doubleValue] > 0.01) ? 1 : 0;
-        dispatch_async(dispatch_get_main_queue(), ^{ gDIPlayRateState = st; });
+        dispatch_async(dispatch_get_main_queue(), ^{ gDIPlayRateState = st;diSpinSync352(); });
     });
 }
 
@@ -21851,13 +22153,29 @@ static BOOL diPowerPlayerVisible(UIView *v){
     CGRect r=[v convertRect:v.bounds toView:v.window];
     return !CGRectIsEmpty(r) && CGRectIntersectsRect(r,v.window.bounds);
 }
+static BOOL diFxExpandedOrSuggestion(UIView *v){
+    if(!v)return NO;
+    for(UIView *p=v;p && p!=p.window;p=p.superview){
+        NSString *n=NSStringFromClass(p.class);
+        if([n containsString:@"Suggestion"] || [n containsString:@"Expanded"])return YES;
+        if(([n containsString:@"NowPlaying"] || [n containsString:@"ContentModule"]) && p.bounds.size.height>=420)return YES;
+    }
+    return diTimeExpanded(v);
+}
+static void diFxSuspendVisuals(void){
+    if(gDIRhythmDriving && gDIRhythmBaseValid)diRhythmWriteAll(1,0,NO,0,YES);
+    gDIRhythmDriving=NO;gDICoverScaleNow=1;
+    diFxHardStop();
+    gDIRhythmRingBox.hidden=YES;
+    if(gDIRhythmLink)gDIRhythmLink.paused=YES;
+}
 static void diRhythmTickWithDelta(float dtIn) {
     BOOL anyFx = (rhythmOn || rhythmRingOn || diProgressRingOn || rhythmParticlesOn || rhythmBarsOn);
     /* 3.0.85: 岛专辑特效改走 MRU(真实专辑遮罩)进程, SB 引擎不再为它启动 */
     if (!rhythmFxOn || !anyFx) { diRhythmReset(); return; }
 
     UIView *t = gDIRhythmTarget;
-    BOOL stale = (!t || !t.window || t.hidden || t.alpha < 0.1);
+    BOOL stale = (!t || !t.window || t.hidden || t.alpha < 0.1 || !diPowerPlayerVisible(t) || diFxExpandedOrSuggestion(t));
     if (!stale) {
         UIView *better = nil;
         CFTimeInterval now2 = CACurrentMediaTime();
@@ -21878,9 +22196,9 @@ static void diRhythmTickWithDelta(float dtIn) {
         if (oldDrive && gDIRhythmBaseValid && oldDrive.window) {
             [CATransaction begin];
             [CATransaction setDisableActions:YES];
-            oldDrive.layer.transform = gDIRhythmBase;
+            diRhythmRestoreScale(oldDrive,gDIRhythmBase);
             for (int i = 0; i < gDIRhythmExtraN; i++)
-                if (gDIRhythmExtras[i]) gDIRhythmExtras[i].layer.transform = diRhythmBaseOf(gDIRhythmExtras[i]);
+                if (gDIRhythmExtras[i]) { diRhythmRestoreScale(gDIRhythmExtras[i],diRhythmBaseOf(gDIRhythmExtras[i])); }
             [CATransaction commit];
         }
         for (int i = 0; i < DI_RHYTHM_EXTRA_MAX; i++) gDIRhythmExtras[i] = nil;
@@ -21954,7 +22272,7 @@ static void diRhythmTickWithDelta(float dtIn) {
     UIView *dv = gDIRhythmDrive ?: t;
 
     /* 展开态: 特效整体隐藏(与"特效只在不展开的播放卡显示"一致) */
-    BOOL expanded = diTimeExpanded(t);
+    BOOL expanded = diFxExpandedOrSuggestion(t);
     /* 3.0.61: 尺寸一变(57 ↔ 308 展开/收起、模块缩放), 之前记的 base 立刻作废。
        这时**一个字都不写** —— 展开态那张大图的适配缩放是系统用 transform 做的,
        我们把它按 57pt 时的 base 写回去, 用户看到的就是"关掉旋转后展开全乱了"。 */
@@ -21974,6 +22292,7 @@ static void diRhythmTickWithDelta(float dtIn) {
         gDIRhythmDriving = NO;
     }
     if (expanded) {
+        diFxSuspendVisuals();
         diAuClose();
         if(gDIRhythmLink.preferredFramesPerSecond!=20)gDIRhythmLink.preferredFramesPerSecond=20;
         [CATransaction begin];
@@ -21994,6 +22313,7 @@ static void diRhythmTickWithDelta(float dtIn) {
         return;
     }
 
+    if(gDIPlayRateState==0){diFxSuspendVisuals();return;}
     /* 3.0.97: reconcile the ring independently; do not detach working particles,
        progress ring or artwork transforms when toggling a spectrum preference. */
     if (!rhythmRingOn && gDIRhythmRingBox) {
@@ -22016,8 +22336,14 @@ static void diRhythmTickWithDelta(float dtIn) {
             diRhythmBuildRing(gDIRhythmHost, ringA, ringB);
             RLog(@"[专辑环] 已创建 host=%@ 开关=%d", NSStringFromClass(gDIRhythmHost.class), rhythmRingOn);
         }
-        gDIRhythmRingGrad.colors=@[(__bridge id)ringA.CGColor,
-            (__bridge id)ringB.CGColor,(__bridge id)ringA.CGColor];
+        // Artwork matching may legitimately sample a nearly black jacket. Retain its hue
+        // while imposing a visibility floor, without changing user-selected gradient colors.
+        if(ringColorMode==0){
+            CGFloat h=0, sat=0, value=0, alpha=0;
+            if([ringA getHue:&h saturation:&sat brightness:&value alpha:&alpha] && value<.68)
+                ringA=ringB=[UIColor colorWithHue:h saturation:sat brightness:.68 alpha:alpha];
+        }
+        gDIRingA=ringA;gDIRingB=ringB;
         gDIRhythmRingBack.strokeColor=ringA.CGColor;
         gDIRhythmRingBox.hidden=NO;
         gDIRhythmRingBox.opacity=1;
@@ -22072,10 +22398,27 @@ static void diRhythmTickWithDelta(float dtIn) {
        岛(MRU)那条链路仍然读 gDIKick/beat.bin, 一行没动。 */
     diFxAdvanceEnergy(active, real, dt);
     // Reference detector uses spectrum energy, not the legacy PCM kick detector.
-    float referenceScale=diFxAdvanceBeat(active, gDIFxEnergy, 1.0, dt);
-    diSharedVisualPulse=fminf(1,fmaxf(0,(referenceScale-1)/0.095f));
+    float referenceScale=diFxAdvanceBeat(active, diW17Using?diW17Energy:gDIFxEnergy, rhythmBeatScale, dt);
+    diSharedVisualPulse=gDIFxBeatPulse;
     diISPublishBeat(active);
-    float fxBeatS=1+fminf(0.22f,(float)rhythmBeatScale*0.095f*diSharedVisualPulse);
+    float fxBeatS=referenceScale;
+    static CFTimeInterval verifyAt=0;
+    static float peakKick=0,peakScale=1;
+    peakKick=fmaxf(peakKick,gDIKick);peakScale=fmaxf(peakScale,referenceScale);
+    if(logEnabled && CACurrentMediaTime()-verifyAt>2 && dv.window){
+        verifyAt=CACurrentMediaTime();
+        CGPoint artCenter=CGPointMake(CGRectGetMidX(dv.bounds),CGRectGetMidY(dv.bounds));
+        CALayer *present=(CALayer *)dv.layer.presentationLayer;
+        CALayer *space=(CALayer *)dv.superview.layer.presentationLayer;
+        CGPoint liveCenter=(present&&space)?[present convertPoint:artCenter toLayer:space]:dv.center;
+        RLog(@"[律动校验319] 源=%@ 幅度=%.2f kick峰=%.4f scale峰=%.5f group=%.3f 中心(model)=%.2f,%.2f 中心(present)=%.2f,%.2f anchor=%.3f,%.3f",diW17Using?@"wave17":@"PCM",rhythmBeatScale,peakKick,peakScale,diAlbumGroupSize,dv.center.x,dv.center.y,liveCenter.x,liveCenter.y,dv.layer.anchorPoint.x,dv.layer.anchorPoint.y);
+        peakKick=0;peakScale=1;
+    }
+    static CFTimeInterval outProbe=0;
+    if(logEnabled && CACurrentMediaTime()-outProbe>10){
+      outProbe=CACurrentMediaTime();
+      RLog(@"[律动输出314] 开=%d 幅度=%.2f E=%.4f pulse=%.4f scale=%.5f 粒强=%.2f 环=%d",rhythmOn,rhythmBeatScale,gDIFxEnergy,gDIFxBeatPulse,referenceScale,rhythmParticleStrength,rhythmRingOn);
+    }
 
     if (!gDIFxRealLogged && active && real && gDIBandSeen) {
         gDIFxRealLogged = YES;
@@ -22113,6 +22456,7 @@ static void diRhythmTickWithDelta(float dtIn) {
             RLog(@"[律动] 暂停/停止 → 粒子与频谱已隐藏, 引擎挂起");
         }
         if (gDIRhythmLink && !gDIRhythmLink.paused) gDIRhythmLink.paused = YES;
+        return;
     } else if (rhythmOn) {
         /* 尺寸变了之后(展开→收起)base 已作废, 用系统现在的 transform 重新记一次 */
         if (!gDIRhythmBaseValid && dv) {
@@ -22205,6 +22549,8 @@ static void diRhythmTickWithDelta(float dtIn) {
                  gDIFxEnergy, gDIFxBeatE, gDIFxNormN[0], gDIFxNormN[1],
                  gDIFxBeatBaseSee, gDIFxBeatExcSee, gDIFxBeatDrvSee,
                  gDIFxBeatScale, gDIFxBeatPulse);
+            NSNumber *held=objc_getAssociatedObject(dv.layer,&diBeatOwnsTransform);
+            RLog(@"[律动校验318] group=%.3f beat=%.5f target=%.5f model=%.5f present=%.5f hold=%d spin=%d mask=%d ringScale=%.5f particleScale=%.5f",diAlbumGroupSize,gDICoverScaleNow,held.doubleValue,sReal,sPres,[dv.layer animationForKey:@"di.rhythm.scale.hold"]!=nil,[dv.layer animationForKey:@"di.art.spin"]!=nil,dv.layer.mask!=nil,(rhythmOn?gDICoverScaleNow:1)*diAlbumGroupSize,(rhythmOn?gDICoverScaleNow:1)*diAlbumGroupSize);
             /* 3.0.62: 没找到内容层就定期把视图树打出来(20s 一次), 不用等切歌 */
             if (gDIRhythmExtraN == 0 && nowP - gDIDumpAt > 20.0) {
                 gDIDumpAt = nowP;
@@ -22225,9 +22571,9 @@ static void diRhythmTickWithDelta(float dtIn) {
         diRhythmLayoutRing(cover, gDIBandSmooth, active);
         /* 3.0.79: 暂停时环要**全灭**(以前留 0.12/0.05, 屏幕上一直挂着一圈微亮的环,
            用户说的"还在动"里就有它)。 */
-        float baseA = active ? (0.62f + 0.38f * gDIBeatEnv) : 0.0f;
+        float baseA = active ? 1.0f : 0.0f; // no unrelated legacy beat dimming
         gDIRhythmRingGrad.opacity = baseA * (float)rhythmRingFollowAlpha;
-        if (gDIRhythmRingBack) gDIRhythmRingBack.opacity = active ? 0.18f : 0.0f;
+        if (gDIRhythmRingBack) gDIRhythmRingBack.opacity = 0.0f;
         [CATransaction commit];
         static CFTimeInterval ringProbeAt=0;
         CFTimeInterval ringNow=CACurrentMediaTime();
@@ -22952,6 +23298,11 @@ static void diISMRUFrame(float dtIn) {
 static void diRhythmEnsure(void) {
     /* 3.0.79: 巡检时同步刷新播放状态 —— 引擎挂起后, 这就是唯一的"该不该醒"依据 */
     diPlayRatePoll();
+    if(gDIPlayRateState==0 || diFxExpandedOrSuggestion(gDIRhythmTarget)){
+        diFxSuspendVisuals();
+        if(!diRhythmPickTarget())return;
+        if(gDIPlayRateState==0)return;
+    }
     /* 3.0.49: 与保险档位联动 —— 连续崩两次(档位≤1)时律动整体停, 先保系统能开机。
        用户在设置里拨任意开关会重新拉满档位, 律动随之恢复。 */
     /* 3.0.84: 只开岛特效时也要把引擎拉起来 */

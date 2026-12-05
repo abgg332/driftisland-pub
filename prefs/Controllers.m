@@ -923,12 +923,71 @@ static Class diStepSliderClass(void) {
 @interface DIWidgetHidePage : DIMiniBaseController @end
 @interface DIWidgetAppsPage : DIMiniBaseController @end
 /* 3.0: 播放器入口 —— 组件隐藏下面同级, 开关写 com.local.playerexact(内置原生播放器域) */
+/* The embedded Touch-Viz page must never be registered as the bundle root.
+   Legacy top-level names below render the original home directly. */
+@interface DIRecordingTrailEmbeddedPage314 : PSListController @end
+@implementation DIRecordingTrailEmbeddedPage314
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"录屏轨迹";
+    diStep(@"[设置] 录屏轨迹页 viewDidLoad (导航栈=%lu)",
+           (unsigned long)self.navigationController.viewControllers.count);
+    NSString *root=[[NSBundle bundleForClass:self.class].bundlePath stringByDeletingLastPathComponent];
+    NSArray<NSString *> *paths=@[[root stringByAppendingPathComponent:@"TVZPrefs.bundle"],
+        @"/var/jb/Library/PreferenceBundles/TVZPrefs.bundle",
+        @"/.jbroot/var/jb/Library/PreferenceBundles/TVZPrefs.bundle",
+        @"/Library/PreferenceBundles/TVZPrefs.bundle"];
+    NSBundle *bundle=nil; NSError *error=nil;
+    for(NSString *path in paths){
+        NSBundle *candidate=[NSBundle bundleWithPath:path];
+        if(candidate && [candidate loadAndReturnError:&error]){bundle=candidate;break;}
+    }
+    if(!bundle){
+        UILabel *label=[[UILabel alloc]initWithFrame:self.view.bounds];
+        label.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+        label.numberOfLines=0;label.textAlignment=NSTextAlignmentCenter;
+        label.text=[NSString stringWithFormat:@"录屏轨迹设置加载失败：%@",error.localizedDescription?:@"找不到 TVZPrefs.bundle"];
+        [self.view addSubview:label];return;
+    }
+    Class cls=NSClassFromString(@"DIRecordingTrailSettings314");
+    if(!cls){
+        UILabel *label=[[UILabel alloc]initWithFrame:self.view.bounds];label.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+        label.text=@"录屏轨迹设置加载失败：控制器类未注册";label.textAlignment=NSTextAlignmentCenter;label.numberOfLines=0;[self.view addSubview:label];return;
+    }
+    UIViewController *page=[[cls alloc]init];
+    if(![page isKindOfClass:UIViewController.class])return;
+    [self addChildViewController:page];
+    page.view.translatesAutoresizingMaskIntoConstraints=NO;
+    [self.view addSubview:page.view];
+    [NSLayoutConstraint activateConstraints:@[[page.view.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [page.view.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [page.view.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+        [page.view.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor]]];
+    [page didMoveToParentViewController:self];
+}
+@end
+
+/* Preserve legacy class names used by PreferenceLoader caches, but make every
+   former top-level page render the real home without replacing navigation stacks. */
+@interface DIRecordingTrailPage : DIPrefsController @end
+@implementation DIRecordingTrailPage
+@end
+@interface DITVZPrefsPage : DIPrefsController @end
+@implementation DITVZPrefsPage
+@end
 @interface DIPlayerEntryPage : DIMiniBaseController @end
 /* 3.0.45: 律动特效页 —— 总开关/封面律动/环/粒子/参数/渐变色全在这一页 */
 @interface DIFxPage : DIMiniBaseController
 /* 3.0.57: 颜色行用系统取色盘; 这几个方法在 @implementation 内部前后互相调用, 先声明一遍 */
 - (void)diPickFxColor:(PSSpecifier *)sp;
 - (void)diOpenFxPickerKeyA:(NSString *)a keyB:(NSString *)b title:(NSString *)t;
+- (double)diFXStepForKey:(NSString *)key;
+- (NSArray<NSArray<PSSpecifier *> *> *)diFXSections;
+- (PSSpecifier *)diFXSpecifier:(NSIndexPath *)ip;
+- (PSSpecifier *)diFXHeader:(NSInteger)section;
+- (void)diFXWrite:(id)value specifier:(PSSpecifier *)sp;
+- (void)diFXDrag:(UISlider *)slider;
+- (void)diFXCommit:(UISlider *)slider;
 @end
 /* 3.0.1: 尺寸选择页自建 —— 不再走系统的 PSListItemsController(点进去闪退) */
 @interface DIPlayerSizePage : DIMiniBaseController @end
@@ -990,7 +1049,16 @@ static void diPrefsReloadCB(CFNotificationCenterRef center, void *observer, CFSt
 
 /* 2.7.20: +load 保持极简, 只写一行日志 —— 与 2.7.13 一致(那版无 +load) */
 + (void)load {
-    diStep(@"漂流岛设置 2.7.20 bundle 已加载, DIPrefsController 已注册");
+    /* 3.1.8: 带上版本与包路径 —— 用来确认设备上真正生效的设置包是哪一份 */
+    diStep(@"漂流岛设置 %@ bundle 已加载, DIPrefsController 已注册, 包=%@", DI_VERSION_STR,
+           [[NSBundle bundleForClass:self] bundlePath] ?: @"(未知)");
+}
+
+/* 3.1.8: 根页诊断 —— 进入设置先打一行日志, 区分"根列表没构建"和"根本不是这个类" */
+- (void)viewDidLoad {
+    diStep(@"[设置] DIPrefsController viewDidLoad (类=%@)", NSStringFromClass(self.class));
+    [super viewDidLoad];
+    if (!self.title.length) self.title = @"漂流岛";
 }
 
 - (instancetype)init {
@@ -1423,10 +1491,12 @@ static UIColor *diColorFromHexStr(NSString *hex, UIColor *def) {
     if (!hex.length) return def;
     NSMutableString *s = [NSMutableString stringWithString:hex];
     [s replaceOccurrencesOfString:@"#" withString:@"" options:0 range:NSMakeRange(0, s.length)];
-    if (s.length < 6) return def;
-    unsigned v = 0;
-    if (![[NSScanner scannerWithString:s] scanHexInt:&v]) return def;
-    return [UIColor colorWithRed:((v >> 16) & 0xFF) / 255.0 green:((v >> 8) & 0xFF) / 255.0 blue:(v & 0xFF) / 255.0 alpha:1.0];
+    if (s.length != 6 && s.length != 8) return def;
+    unsigned long long v = 0;
+    if (![[NSScanner scannerWithString:s] scanHexLongLong:&v]) return def;
+    CGFloat alpha=1.0;
+    if(s.length==8){alpha=(v&255)/255.0;v>>=8;}
+    return [UIColor colorWithRed:((v >> 16) & 0xFF) / 255.0 green:((v >> 8) & 0xFF) / 255.0 blue:(v & 0xFF) / 255.0 alpha:alpha];
 }
 /* 默认渐变(白→浅黄→浅粉→浅蓝): 与图二风格一致的柔和色 */
 static NSArray<NSString *> *diDefaultGradient(void) { return @[@"FFEFEA", @"FF9EA8", @"C9E8F7", @"FFF0B1"]; }
@@ -1593,9 +1663,9 @@ static void diWriteColors(NSArray<NSString *> *colors) {
 
         /* ---- 2.9.13: 录屏素材(旧版录屏岛: 加载视频 + 调大小)恢复 ----
            2.9 误删了整块, 用户要的只是删掉"录屏岛左右两格帧率"那个二级页。 */
-        DI_ADD([self groupSpec:@"录屏素材" footer:nil]);
+        DI_ADD([self groupSpec:@"录屏岛素材" footer:@"右侧独立小岛也使用此处选择的素材，不需要开启录屏。"]);
         PSSpecifier *recMat = [self buttonSpec:@"素材选择" action:@selector(openRecGrid:)];
-        DI_ADD([self switchSpec:@"录屏显示素材" key:@"recOn" def:@NO]);
+        DI_ADD([self switchSpec:@"启用录屏岛素材" key:@"recOn" def:@NO]);
         DI_ADD(recMat);
         DI_ADD([self stepSlider:@"素材大小" key:@"recScale" def:100 mn:50 mx:200]);
 
@@ -1614,6 +1684,7 @@ static void diWriteColors(NSArray<NSString *> *colors) {
         DI_ADD([self linkSpec:@"组件隐藏" detail:[DIWidgetHidePage class]]);
         /* 2.9.75: 播放器入口 —— 组件隐藏下面同级(不在里面); 内置原生播放器(控制中心播放器增强) */
         DI_ADD([self linkSpec:@"原生播放" detail:[DIPlayerEntryPage class]]);
+        DI_ADD([self linkSpec:@"录屏轨迹" detail:[DIRecordingTrailEmbeddedPage314 class]]);
 
         _smallRow = _expandRow = -1;
         {
@@ -1638,6 +1709,11 @@ static void diWriteColors(NSArray<NSString *> *colors) {
         {
             PSSpecifier *ver = [PSSpecifier preferenceSpecifierNamed:@"" target:nil
                 set:NULL get:NULL detail:nil cell:PSStaticTextCell edit:nil];
+            PSSpecifier *quote=[PSSpecifier preferenceSpecifierNamed:@"" target:nil set:NULL get:NULL detail:nil cell:PSStaticTextCell edit:nil];
+            [quote setProperty:@"diVersion" forKey:@"diKind"];
+            [quote setProperty:@"敬过往，爱当下，向未来。--By独白" forKey:@"diVerText"];
+            [quote setProperty:@YES forKey:@"diAuthorQuote"];
+            DI_ADD(quote);
             [ver setProperty:@"diVersion" forKey:@"diKind"];
             [ver setProperty:[NSString stringWithFormat:@"漂流岛  v%@", DI_VERSION_STR] forKey:@"diVerText"];
             DI_ADD(ver);
@@ -1674,11 +1750,17 @@ static void diWriteColors(NSArray<NSString *> *colors) {
 
 /* 强制在箭头位置显示当前素材名（valueLabel / detailTextLabel 双保险） */
 - (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)indexPath {
-    /* 仅当父类真的实现了该回调时才转发，避免 unrecognized selector 闪退 */
-    if ([[self superclass] instancesRespondToSelector:@selector(tableView:willDisplayCell:forRowAtIndexPath:)])
+    /* This method belongs to DIPrefsController. Start super lookup from its
+       lexical superclass, not the runtime receiver's superclass: the legacy
+       DIRecordingTrailPage alias inherits this implementation and would otherwise
+       redispatch to this same method until the stack overflows. */
+    Class homeSuper = class_getSuperclass([DIPrefsController class]);
+    SEL callback = @selector(tableView:willDisplayCell:forRowAtIndexPath:);
+    if ([homeSuper instancesRespondToSelector:callback]) {
+        struct objc_super parent = { .receiver = self, .super_class = homeSuper };
         ((void (*)(struct objc_super *, SEL, UITableView *, UITableViewCell *, NSIndexPath *))objc_msgSendSuper)(
-            (struct objc_super *)&(struct objc_super){ .receiver = self, .super_class = class_getSuperclass(object_getClass(self)) },
-            @selector(tableView:willDisplayCell:forRowAtIndexPath:), tableView, cell, indexPath);
+            &parent, callback, tableView, cell, indexPath);
+    }
     /* 注意: PSGroupCell 是 section header 不占行, indexPath.row 是组内行号:
        section1(通知样式): 开关/色块/流光开关/(起始色/结束色)/背景开关 —— 行数随流光开关变化, 故按 specifier 判定;
        section2(小岛) / section3(展开) / section4(帧率) 结构固定 */
@@ -1708,8 +1790,11 @@ static void diWriteColors(NSArray<NSString *> *colors) {
             objc_setAssociatedObject(cell, "diVerLabel", lb, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         CGFloat cw = cell.contentView.bounds.size.width, ch = cell.contentView.bounds.size.height;
+        BOOL quote=[[sp propertyForKey:@"diAuthorQuote"] boolValue];
+        lb.numberOfLines=quote?2:1;
+        lb.font=[UIFont systemFontOfSize:quote?13:15 weight:UIFontWeightMedium];
         lb.text = txt;
-        lb.frame = CGRectMake(0, (ch - 20) / 2, cw, 20);
+        lb.frame = CGRectMake(12, (ch - (quote?40:20)) / 2, cw-24, quote?40:20);
         return;
     }
 
@@ -5169,6 +5254,15 @@ static void diOpenHomeBarPickWindow(void) {
 @implementation DIPlayerMaskPicker
 - (NSString *)maskKey { return kDIPlayerMaskKey; }
 - (NSString *)pickerTitle { return @"播放器遮罩素材"; }
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
+    PSSpecifier *sp=[self specifierAtIndexPath:ip];NSString *asset=[sp propertyForKey:@"diKey"];
+    [super tableView:tv didSelectRowAtIndexPath:ip];
+    if(!asset.length)return;
+    CFPreferencesSetAppValue(CFSTR("PlayerMaskPreset"),(__bridge CFPropertyListRef)@0,(__bridge CFStringRef)kDomain);
+    CFPreferencesSetAppValue((__bridge CFStringRef)kDIPlayerMaskOnKey,[asset isEqualToString:@"__none__"]?kCFBooleanFalse:kCFBooleanTrue,(__bridge CFStringRef)kDomain);
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);postReload();diPostFxTune();
+    diStep(@"[遮罩319] 自定义素材=%@ 开=%d",asset,![asset isEqualToString:@"__none__"]);
+}
 @end
 
 /* 2.7.0: 壁纸素材选择页 —— 与遮罩页同构, 只是扫描目录和写入的键不同 */
@@ -5461,7 +5555,7 @@ static NSString *gDIIslandColorKey = nil;
     if (!gDIIslandColorKey.length) return;
     UIColorPickerViewController *p = [[UIColorPickerViewController alloc] init];
     p.selectedColor = diColorFromHexStr([sp propertyForKey:@"hex"] ?: @"#FFFFFF", UIColor.whiteColor);
-    p.supportsAlpha = NO;
+    p.supportsAlpha = YES;
     p.delegate = self;
     [self presentViewController:p animated:YES completion:nil];
 }
@@ -5469,8 +5563,8 @@ static NSString *gDIIslandColorKey = nil;
     if (!gDIIslandColorKey.length) return;
     CGFloat r = 0, g = 0, b = 0, a = 0;
     if (![vc.selectedColor getRed:&r green:&g blue:&b alpha:&a]) return;
-    NSString *hex = [NSString stringWithFormat:@"#%02X%02X%02X",
-                     (unsigned)lround(r * 255.0), (unsigned)lround(g * 255.0), (unsigned)lround(b * 255.0)];
+    NSString *hex = [NSString stringWithFormat:@"#%02X%02X%02X%02X",
+                     (unsigned)lround(r * 255.0), (unsigned)lround(g * 255.0), (unsigned)lround(b * 255.0), (unsigned)lround(a * 255.0)];
     CFPreferencesSetAppValue((__bridge CFStringRef)gDIIslandColorKey,
                              (__bridge CFPropertyListRef)hex,
                              (__bridge CFStringRef)kDomain);
@@ -6244,8 +6338,6 @@ static void diNPEnsureActivation(void) {
     /* 3.0.24: 「禁止 N95 修改专辑图」删除(用不上); 「隐藏投送图标」改名「隐藏投送」。 */
     [specs addObject:[self npSwitch:@"隐藏投送" key:@"HideRoutingIcon" def:NO]];
     /* 3.0.41: 播放器遮罩 —— 按用户要求就地展开, 开关 + 素材直接排在这一页, 不再进二级页 */
-    [specs addObject:[self switchSpec:@"启用遮罩" key:kDIPlayerMaskOnKey def:@NO]];
-    [specs addObject:[self linkSpec:@"遮罩素材" detail:[DIPlayerMaskPicker class]]];
     /* 3.0.45: 律动特效 —— 设置全部收进一个入口页(用户要求) */
     [specs addObject:[self linkSpec:@"律动特效" detail:[DIFxPage class]]];
 
@@ -6347,8 +6439,8 @@ static id gDIFxColorBridge = nil;
         if (![c getWhite:&r alpha:&a]) return;
         g = b = r;
     }
-    NSString *hex = [NSString stringWithFormat:@"#%02X%02X%02X",
-                     (unsigned)lround(r * 255.0), (unsigned)lround(g * 255.0), (unsigned)lround(b * 255.0)];
+    NSString *hex = [NSString stringWithFormat:@"#%02X%02X%02X%02X",
+                     (unsigned)lround(r * 255.0), (unsigned)lround(g * 255.0), (unsigned)lround(b * 255.0), (unsigned)lround(a * 255.0)];
     if ([hex isEqualToString:_lastHex]) return;
     CFTimeInterval now = CFAbsoluteTimeGetCurrent();
     if (now - _lastAt < 0.05) return;      /* 连续取色时最多 20 次/秒, 别把设置页拖卡 */
@@ -6454,7 +6546,182 @@ static id gDIFxColorBridge = nil;
 
 @end
 
+@interface DIReferenceModeCell : PSTableCell
+@property(nonatomic,strong) UISegmentedControl *modeControl;
+@end
+@implementation DIReferenceModeCell
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)identifier specifier:(PSSpecifier *)specifier {
+ self=[super initWithStyle:style reuseIdentifier:identifier specifier:specifier];
+ if(self){self.modeControl=[[UISegmentedControl alloc]initWithItems:@[@"自定义",@"跟随",@"渐变"]];
+ [self.modeControl addTarget:self action:@selector(modeChanged:) forControlEvents:UIControlEventValueChanged];
+ [self.contentView addSubview:self.modeControl];[self refreshCellContentsWithSpecifier:specifier];}return self;
+}
+- (void)refreshCellContentsWithSpecifier:(PSSpecifier *)sp {
+ [super refreshCellContentsWithSpecifier:sp];self.textLabel.text=@"选择模式";
+ id value=diFxReadSized([sp propertyForKey:@"key"]);self.modeControl.selectedSegmentIndex=value?MAX(0,MIN(2,[value integerValue])):2;
+}
+- (void)modeChanged:(UISegmentedControl *)c {
+ NSString *key=[self.specifier propertyForKey:@"key"];
+ if(!key.length)return;
+ CFPreferencesSetAppValue((__bridge CFStringRef)key,(__bridge CFPropertyListRef)@(c.selectedSegmentIndex),(__bridge CFStringRef)kDomain);
+ CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);diPostFxTune();
+}
+- (void)layoutSubviews {
+ [super layoutSubviews];CGFloat w=self.contentView.bounds.size.width,h=self.contentView.bounds.size.height;
+ CGFloat width=MIN(250,w*.59);self.modeControl.frame=CGRectMake(w-width-16,(h-32)/2,width,32);
+ self.textLabel.frame=CGRectMake(16,0,MAX(0,w-width-40),h);
+}
+@end
+
 @implementation DIFxPage
+/* Scoped to DIFxPage: native UIKit controls avoid private PSTableCell subclasses.
+   Existing specifiers remain the configuration schema and all keys stay intact. */
+- (NSArray<NSArray<PSSpecifier *> *> *)diFXSections {
+    NSMutableArray *sections=[NSMutableArray array];
+    NSMutableArray *rows=nil;
+    for(id obj in self.specifiers){
+        if(![obj isKindOfClass:PSSpecifier.class])continue;
+        PSSpecifier *sp=obj;
+        if(sp.cellType==PSGroupCell){rows=[NSMutableArray array];[sections addObject:rows];}
+        else{if(!rows){rows=[NSMutableArray array];[sections addObject:rows];}[rows addObject:sp];}
+    }
+    return sections;
+}
+- (PSSpecifier *)diFXSpecifier:(NSIndexPath *)ip {
+    NSArray *sections=[self diFXSections];
+    if(ip.section>=sections.count)return nil;
+    NSArray *rows=sections[ip.section];return ip.row<rows.count?rows[ip.row]:nil;
+}
+- (PSSpecifier *)diFXHeader:(NSInteger)section {
+    NSInteger i=-1;
+    for(PSSpecifier *sp in self.specifiers)if(sp.cellType==PSGroupCell && ++i==section)return sp;
+    return nil;
+}
+- (void)viewDidLoad {
+    diStep(@"[律动设置315] viewDidLoad begin class=%@",NSStringFromClass(self.class));
+    [super viewDidLoad];self.title=@"律动特效";
+    diStep(@"[律动设置315] viewDidLoad complete rows=%lu",(unsigned long)self.specifiers.count);
+}
+- (NSArray *)specifiers {
+    if(!_specifiers){
+        @try{
+            diStep(@"[律动设置315] build begin");
+            _specifiers=[[self buildSpecifiers] mutableCopy];
+            diStep(@"[律动设置315] build complete rows=%lu",(unsigned long)_specifiers.count);
+        }@catch(NSException *e){
+            diStep(@"[律动设置315] build exception %@: %@",e.name,e.reason?:@"");
+            PSSpecifier *g=[PSSpecifier groupSpecifierWithName:@"律动特效"];
+            [g setProperty:[NSString stringWithFormat:@"设置构建失败：%@",e.reason?:e.name] forKey:@"footerText"];
+            _specifiers=[NSMutableArray arrayWithObject:g];
+        }
+    }
+    return _specifiers;
+}
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv {return [self diFXSections].count;}
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
+    NSArray *groups=[self diFXSections];return section<groups.count?[groups[section] count]:0;
+}
+- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)section {return [self diFXHeader:section].name;}
+- (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)section {return [[self diFXHeader:section] propertyForKey:@"footerText"];}
+- (CGFloat)tableView:(UITableView *)tv heightForRowAtIndexPath:(NSIndexPath *)ip {
+    return [[self diFXSpecifier:ip] propertyForKey:@"range"]?62:54;
+}
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    PSSpecifier *sp=[self diFXSpecifier:ip];
+    UITableViewCell *cell=[[UITableViewCell alloc]initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+    if(!sp)return cell;
+    cell.textLabel.text=sp.name;cell.textLabel.textColor=UIColor.labelColor;
+    cell.textLabel.font=[UIFont systemFontOfSize:16];cell.selectionStyle=UITableViewCellSelectionStyleNone;
+    NSString *key=[sp propertyForKey:@"key"];
+    @try{
+        if([sp propertyForKey:@"diMode315"]){
+            UISegmentedControl *control=[[UISegmentedControl alloc]initWithItems:@[@"自定义",@"跟随",@"渐变"]];
+            id value=diFxReadSized(key);NSInteger mode=[value respondsToSelector:@selector(integerValue)]?[value integerValue]:2;
+            control.selectedSegmentIndex=MAX(0,MIN(2,mode));
+            control.frame=CGRectMake(0,0,MIN(250,tv.bounds.size.width*.57),32);
+            objc_setAssociatedObject(control,"diFXSp",sp,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [control addTarget:self action:@selector(diFXMode:) forControlEvents:UIControlEventValueChanged];cell.accessoryView=control;
+        }else if(sp.cellType==PSSwitchCell){
+            UISwitch *control=[UISwitch new];id value=diFxReadSized(key)?:[sp propertyForKey:@"default"];
+            control.on=[value respondsToSelector:@selector(boolValue)]?[value boolValue]:NO;
+            objc_setAssociatedObject(control,"diFXSp",sp,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [control addTarget:self action:@selector(diFXSwitch:) forControlEvents:UIControlEventValueChanged];cell.accessoryView=control;
+        }else if([sp propertyForKey:@"range"]){
+            NSDictionary *range=[sp propertyForKey:@"range"];
+            UIView *box=[[UIView alloc]initWithFrame:CGRectMake(0,0,MAX(280,tv.bounds.size.width-40),62)];
+            box.autoresizingMask=UIViewAutoresizingFlexibleWidth;
+            CGFloat width=box.bounds.size.width;
+            UILabel *title=[[UILabel alloc]initWithFrame:CGRectMake(8,0,135,62)];title.font=[UIFont systemFontOfSize:14];title.text=sp.name;
+            UISlider *slider=[[UISlider alloc]initWithFrame:CGRectMake(168,12,MAX(40,width-248),38)];slider.tag=1;
+            slider.minimumValue=[range[@"min"] floatValue];slider.maximumValue=[range[@"max"] floatValue];
+            id value=diFxReadSized(key)?:[sp propertyForKey:@"default"];slider.value=[value respondsToSelector:@selector(floatValue)]?[value floatValue]:slider.minimumValue;
+            UILabel *number=[[UILabel alloc]initWithFrame:CGRectMake(width-52,0,48,62)];number.tag=2;number.font=[UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightRegular];number.textAlignment=NSTextAlignmentRight;
+            double step=[self diFXStepForKey:key];number.text=[NSString stringWithFormat:step>=1?@"%.0f":@"%.2f",slider.value];
+            for(NSNumber *sign in @[@(-1),@1]){
+                UIButton *button=[UIButton buttonWithType:UIButtonTypeSystem];button.tag=sign.integerValue<0?3:4;
+                button.frame=CGRectMake(sign.integerValue<0?140:width-78,12,28,38);
+                [button setTitle:sign.integerValue<0?@"−":@"+" forState:UIControlStateNormal];button.titleLabel.font=[UIFont systemFontOfSize:23];
+                objc_setAssociatedObject(button,"diFXSp",sp,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                [button addTarget:self action:@selector(diFXStep:) forControlEvents:UIControlEventTouchUpInside];[box addSubview:button];
+            }
+            objc_setAssociatedObject(slider,"diFXSp",sp,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [slider addTarget:self action:@selector(diFXDrag:) forControlEvents:UIControlEventValueChanged];
+            [slider addTarget:self action:@selector(diFXCommit:) forControlEvents:UIControlEventTouchUpInside|UIControlEventTouchUpOutside|UIControlEventTouchCancel];
+            [box addSubview:title];[box addSubview:slider];[box addSubview:number];[cell.contentView addSubview:box];cell.textLabel.text=nil;
+        }else if([sp propertyForKey:@"diColorKey"]){
+            NSString *hex=[sp propertyForKey:@"diColorHex"];UIColor *color=diColorFromHexStr(hex,UIColor.whiteColor);
+            UIView *chip=[[UIView alloc]initWithFrame:CGRectMake(0,0,28,28)];chip.backgroundColor=color;chip.layer.cornerRadius=14;chip.layer.borderWidth=.5;chip.layer.borderColor=UIColor.separatorColor.CGColor;cell.accessoryView=chip;
+            cell.textLabel.text=[sp propertyForKey:@"diColorTitle315"]?:sp.name;cell.textLabel.textColor=UIColor.systemBlueColor;
+            CGFloat a=CGColorGetAlpha(color.CGColor);cell.detailTextLabel.text=[NSString stringWithFormat:@"%@ · %.0f%%",hex?:@"",a*100];cell.detailTextLabel.font=[UIFont systemFontOfSize:12];cell.selectionStyle=UITableViewCellSelectionStyleDefault;
+        }else{cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;cell.textLabel.textColor=UIColor.systemBlueColor;cell.selectionStyle=UITableViewCellSelectionStyleDefault;}
+    }@catch(NSException *e){diStep(@"[律动设置315] cell exception row=%ld section=%ld %@ %@",(long)ip.row,(long)ip.section,e.name,e.reason?:@"");cell.detailTextLabel.text=@"加载失败";}
+    return cell;
+}
+- (void)tableView:(UITableView *)tv willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)ip {
+    // This page uses its own native controls. Do not run the legacy slider-cell renderer.
+}
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
+    PSSpecifier *sp=[self diFXSpecifier:ip];[tv deselectRowAtIndexPath:ip animated:YES];
+    if([sp propertyForKey:@"diColorKey"]){[self diPickFxColor:sp];return;}
+    SEL action=sp.buttonAction;
+    if(action && [self respondsToSelector:action])((void(*)(id,SEL,id))objc_msgSend)(self,action,sp);
+}
+- (void)diFXOpenCustomMask:(PSSpecifier *)sp {
+    DIPlayerMaskPicker *picker=[DIPlayerMaskPicker new];
+    diStep(@"[遮罩319] 打开自定义素材列表");
+    [self.navigationController pushViewController:picker animated:YES];
+}
+- (double)diFXStepForKey:(NSString *)key {
+    if([key containsString:@"Count"])return 1;
+    if([key hasPrefix:@"RhythmParticleAlpha"])return .01;
+    return .05;
+}
+- (void)diFXWrite:(id)value specifier:(PSSpecifier *)sp {
+    NSString *key=[sp propertyForKey:@"key"];if(![key isKindOfClass:NSString.class]||!key.length)return;
+    CFPreferencesSetAppValue((__bridge CFStringRef)key,(__bridge CFPropertyListRef)value,(__bridge CFStringRef)kDomain);
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
+    if([key hasPrefix:@"PlayerMask"] || [key isEqualToString:@"LockScreenAvatarOn"])postReload();
+    diPostFxTune();
+    diStep(@"[律动设置319] 写入 %@=%@",key,value);
+}
+- (void)diFXSwitch:(UISwitch *)control {[self diFXWrite:@(control.on) specifier:objc_getAssociatedObject(control,"diFXSp")];}
+- (void)diFXMode:(UISegmentedControl *)control {[self diFXWrite:@(control.selectedSegmentIndex) specifier:objc_getAssociatedObject(control,"diFXSp")];}
+- (void)diFXDrag:(UISlider *)slider {
+    PSSpecifier *sp=objc_getAssociatedObject(slider,"diFXSp");double step=[self diFXStepForKey:[sp propertyForKey:@"key"]];
+    double value=MAX(slider.minimumValue,MIN(slider.maximumValue,round(slider.value/step)*step));
+    ((UILabel *)[slider.superview viewWithTag:2]).text=[NSString stringWithFormat:step>=1?@"%.0f":@"%.2f",value];
+}
+- (void)diFXCommit:(UISlider *)slider {
+    PSSpecifier *sp=objc_getAssociatedObject(slider,"diFXSp");double step=[self diFXStepForKey:[sp propertyForKey:@"key"]];
+    double value=MAX(slider.minimumValue,MIN(slider.maximumValue,round(slider.value/step)*step));slider.value=value;
+    [self diFXWrite:@(value) specifier:sp];[self diFXDrag:slider];
+}
+- (void)diFXStep:(UIButton *)button {
+    UISlider *slider=[button.superview viewWithTag:1];if(![slider isKindOfClass:UISlider.class])return;
+    PSSpecifier *sp=objc_getAssociatedObject(button,"diFXSp");double step=[self diFXStepForKey:[sp propertyForKey:@"key"]];
+    slider.value=MAX(slider.minimumValue,MIN(slider.maximumValue,slider.value+(button.tag==3?-step:step)));[self diFXCommit:slider];
+}
+
 
 /* 3.0.57: 颜色不再"三态循环锁死"。
    只有两个来源: 跟随封面 / 自定义颜色; 「流光」是独立开关。
@@ -6553,9 +6820,9 @@ static BOOL diBarStyleOK(int s) {
     PSSpecifier *sp = [PSSpecifier preferenceSpecifierNamed:[NSString stringWithFormat:@"%@   %@", title, upper]
                                                      target:self set:NULL get:NULL detail:nil cell:PSButtonCell edit:nil];
     [sp setProperty:key forKey:@"diColorKey"];
-    [sp setProperty:mk forKey:@"diColorModeKey"];
+    if ([mk isKindOfClass:NSString.class] && mk.length) [sp setProperty:mk forKey:@"diColorModeKey"];
     [sp setProperty:upper forKey:@"diColorHex"];    /* 3.0.58: 行尾色块用 */
-    [sp setProperty:NSClassFromString(@"DIFxColorCell") forKey:@"cellClass"];
+    [sp setProperty:title forKey:@"diColorTitle315"];
     sp.buttonAction = @selector(diPickFxColor:);
     return sp;
 }
@@ -6567,7 +6834,7 @@ static BOOL diBarStyleOK(int s) {
     if (@available(iOS 14.0, *)) {
         UIColorPickerViewController *p = [[UIColorPickerViewController alloc] init];
         p.selectedColor = diColorFromHexStr([self fxHexForKey:key def:@"#FFFFFF"], UIColor.whiteColor);
-        p.supportsAlpha = NO;
+        p.supportsAlpha = YES;
         p.title = key;
         /* delegate 必须强持有到面板关掉为止, 否则回调直接丢 */
         DIFxColorBridge *b = [DIFxColorBridge new];
@@ -6611,8 +6878,8 @@ static BOOL diBarStyleOK(int s) {
     PSSpecifier *sp = [PSSpecifier preferenceSpecifierNamed:label target:self
         set:@selector(npSetValue:specifier:) get:@selector(npReadValue:)
         detail:nil cell:PSSliderCell edit:nil];
-    Class sc = diStepSliderClass();
-    if (sc) [sp setProperty:[sc description] forKey:@"cellClass"];
+    Class sc = Nil;
+    (void)sc; // native UIKit controls on this page
     [sp setProperty:self forKey:@"diTarget"];
     [sp setProperty:label forKey:@"diLabel"];
     [sp setProperty:key forKey:@"key"];
@@ -6731,38 +6998,60 @@ static BOOL diBarStyleOK(int s) {
     [self diOpenFxPickerKeyA:@"SpectrumColorA" keyB:@"SpectrumColorB" title:@"频谱条颜色"];
 }
 
+- (PSSpecifier *)referenceModeSpec:(NSString *)title key:(NSString *)key {
+    PSSpecifier *sp=[PSSpecifier preferenceSpecifierNamed:title target:self set:@selector(setRingMode:specifier:) get:@selector(readRingMode:) detail:nil cell:PSStaticTextCell edit:nil];
+    [sp setProperty:diFxSizedKey(key) forKey:@"key"];
+    [sp setProperty:@YES forKey:@"diMode315"];
+    [sp setProperty:@[@0,@1,@2] forKey:@"values"];
+    [sp setProperty:@[@"自定义",@"跟随",@"渐变"] forKey:@"titlesValues"];
+    return sp;
+}
+- (id)readRingMode:(PSSpecifier *)sp {
+    id v=diFxReadSized([sp propertyForKey:@"key"]);return [v respondsToSelector:@selector(integerValue)]?@(MAX(0,MIN(2,[v integerValue]))):@2;
+}
+- (void)setRingMode:(id)value specifier:(PSSpecifier *)sp {
+    NSString *key=[sp propertyForKey:@"key"];
+    CFPreferencesSetAppValue((__bridge CFStringRef)key,(__bridge CFPropertyListRef)value,(__bridge CFStringRef)kDomain);
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);diPostFxTune();
+}
+- (PSSpecifier *)ringModeSpec {
+    PSSpecifier *sp=[PSSpecifier preferenceSpecifierNamed:@"选择模式" target:self set:@selector(setRingMode:specifier:) get:@selector(readRingMode:) detail:nil cell:PSSegmentCell edit:nil];
+    [sp setProperty:diFxSizedKey(@"AlbumRingDisplayMode") forKey:@"key"];
+    [sp setProperty:@[@0,@1,@2] forKey:@"values"];
+    [sp setProperty:@[@"自定义",@"跟随",@"渐变"] forKey:@"titlesValues"];
+    return sp;
+}
 - (NSArray *)buildSpecifiers {
     /* 3.0.66: 所有键都按当前播放器尺寸落键(AlbumBeatScale@3x2 这种形态) ——
        "应用那个尺寸设置的就当前尺寸保存"。读端(Tweak)对没写过的尺寸键会回落原键。 */
     NSMutableArray *specs = [NSMutableArray array];
-    [specs addObject:[self groupSpec:@"专辑律动" footer:nil]];
+    [specs addObject:[self groupSpec:@"专辑律动" footer:@"专辑律动幅度可自由调节，建议 1.0 左右；与粒子共享同一鼓点缩放，不额外叠加粒子弹跳。"]];
     [specs addObject:[self switchSpec:@"启用律动特效" key:diFxSizedKey(@"AlbumEffectsOn") def:@YES]];
-    /* 3.0.61: 删掉「圆形封面」—— 它和「原生播放 → 启用遮罩」抢同一件事(封面的形状),
-       用户 474 原话"功能里有个旋转、律动里又有个圆形封面, 专辑都冲突了"。
-       专辑形状统一由「启用遮罩」管; 这里恒为圆形(与历史默认一致, 不改观感)。 */
-
+    [specs addObject:[self switchSpec:@"启用律动专辑环" key:diFxSizedKey(@"AlbumRingOn") def:@YES]];
+    [specs addObject:[self referenceModeSpec:@"选择模式" key:@"AlbumRingDisplayMode"]];
+    [specs addObject:[self npSlider:@"律动强度" key:diFxSizedKey(@"AlbumRhythmStrength") def:0.90 mn:0.3 mx:2.5]];
+    [specs addObject:[self fxColorSpec:@"渐变起始色" key:diFxSizedKey(@"AlbumColorA") def:@"#E59971" modeKey:nil]];
+    [specs addObject:[self fxColorSpec:@"渐变结束色" key:diFxSizedKey(@"AlbumColorB") def:@"#948FFF" modeKey:nil]];
     [specs addObject:[self switchSpec:@"专辑跟随律动" key:diFxSizedKey(@"AlbumRhythmOn") def:@YES]];
-    [specs addObject:[self npSlider:@"专辑律动幅度" key:diFxSizedKey(@"AlbumBeatScale") def:0.70 mn:0.00 mx:2.00]];
+    [specs addObject:[self npSlider:@"专辑律动幅度" key:diFxSizedKey(@"AlbumBeatScale") def:0.70 mn:0.3 mx:2.5]];
+    [specs addObject:[self groupSpec:@"律动粒子" footer:@"不建议使用太多粒子，可能会影响流畅度。"]];
+    [specs addObject:[self switchSpec:@"启用律动粒子" key:diFxSizedKey(@"AlbumParticlesOn") def:@YES]];
+    [specs addObject:[self referenceModeSpec:@"选择模式" key:@"AlbumParticleDisplayMode"]];
+    [specs addObject:[self npSlider:@"粒子数量" key:diFxSizedKey(@"AlbumParticleCount2") def:25 mn:4 mx:48]];
+    [specs addObject:[self npSlider:@"粒子透明" key:diFxSizedKey(@"RhythmParticleAlpha") def:0.74 mn:0.1 mx:1.0]];
+    [specs addObject:[self fxColorSpec:@"渐变起始色" key:diFxSizedKey(@"ParticleColorA") def:@"#FFFFBC" modeKey:nil]];
+    [specs addObject:[self fxColorSpec:@"渐变结束色" key:diFxSizedKey(@"ParticleColorB") def:@"#BFCDF8" modeKey:nil]];
 
+    [specs addObject:[self groupSpec:@"专辑头像遮罩" footer:nil]];
+    [specs addObject:[self switchSpec:@"启用头像遮罩" key:kDIPlayerMaskOnKey def:@NO]];
+    [specs addObject:[self switchSpec:@"启用锁屏头像" key:@"LockScreenAvatarOn" def:@NO]];
+    {PSSpecifier *custom=[PSSpecifier preferenceSpecifierNamed:@"自定义遮罩素材" target:self set:NULL get:NULL detail:nil cell:PSButtonCell edit:nil];
+    custom.buttonAction=@selector(diFXOpenCustomMask:);[specs addObject:custom];}
+    [specs addObject:[self npSlider:@"头像大小" key:diFxSizedKey(@"AlbumGroupSize") def:1.0 mn:0.65 mx:1.15]];
     [specs addObject:[self groupSpec:@"专辑进度环" footer:@"根据歌曲实际播放进度绘制，暂停保留位置；没有时长的直播不显示。"]];
     [specs addObject:[self switchSpec:@"启用专辑进度环" key:diFxSizedKey(@"ArtworkProgressRingEnabled") def:@NO]];
     [specs addObject:[self npSlider:@"进度环宽度" key:diFxSizedKey(@"ArtworkRingWidth") def:3.0 mn:0.5 mx:10.0]];
     [specs addObject:[self fxColorSpec:@"进度环颜色" key:diFxSizedKey(@"ArtworkRingColor") def:@"#BFCDBA" modeKey:diFxSizedKey(@"ProgressRingColorMode")]];
-
-    [specs addObject:[self groupSpec:@"律动粒子" footer:nil]];
-    [specs addObject:[self switchSpec:@"启用律动粒子" key:diFxSizedKey(@"AlbumParticlesOn") def:@YES]];
-
-    [specs addObject:[self npSlider:@"粒子数量" key:diFxSizedKey(@"AlbumParticleCount2") def:25 mn:0 mx:40]];
-    [specs addObject:[self npSlider:@"粒子透明" key:diFxSizedKey(@"RhythmParticleAlpha") def:0.74 mn:0.10 mx:1.50]];
-    /* 3.0.61: 粒子大小/强度都走 0.1 步进, 由 numStepForKey: 决定, 这里不再挂 diStep
-       (挂了会让另一套两行渲染器再画一遍, 出现两条滑杆)。 */
-    [specs addObject:[self npSlider:@"粒子大小" key:diFxSizedKey(@"AlbumParticleSize") def:1.0 mn:0.1 mx:2.0]];
-    /* 3.0.61: 粒子自己的强度 —— 和专辑律动完全无关的一个独立参数 */
-    [specs addObject:[self npSlider:@"粒子强度" key:diFxSizedKey(@"AlbumParticleStrength") def:1.0 mn:0.0 mx:2.0]];
-    [specs addObject:[self modeSpec:@"颜色来源" key:diFxSizedKey(@"ParticleColorMode")]];
-    [specs addObject:[self fxColorSpec:@"起始颜色" key:diFxSizedKey(@"ParticleColorA") def:@"#FFFFBC" modeKey:diFxSizedKey(@"ParticleColorMode")]];
-    [specs addObject:[self fxColorSpec:@"结束颜色" key:diFxSizedKey(@"ParticleColorB") def:@"#BFCDF8" modeKey:diFxSizedKey(@"ParticleColorMode")]];
-    [specs addObject:[self fxFlowSpec:@"流光(颜色缓慢流动)" key:diFxSizedKey(@"ParticleFlowOn")]];
 
     [specs addObject:[self groupSpec:@"频谱条" footer:nil]];
     [specs addObject:[self switchSpec:@"启用频谱条" key:diFxSizedKey(@"AlbumBarsOn") def:@YES]];

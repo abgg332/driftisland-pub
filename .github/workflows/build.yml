@@ -2,7 +2,7 @@ name: Build DriftIsland
 
 on:
   push:
-    branches: [main, master]
+    branches: [fix/3.1.56-ios17-fix]
   workflow_dispatch:
 
 permissions:
@@ -12,13 +12,15 @@ permissions:
 # 注意 cancel-in-progress 必须为 false —— 设 true 时每个新 run 都会掐掉上一个,
 # 结果是"全都 cancelled, 一个产物都没有"(2.6.10 踩过的坑)。
 concurrency:
-  group: driftisland-build
+  group: driftisland-3155-island-spin
   cancel-in-progress: false
 
 jobs:
   build:
     # 2026-11-02 macOS 14 runner 退役, 期间处于 brownout(任务在启动前被撤销);
     # 换 macos-15, 构建工具链(brew/theos/ldid)完全一致。
+    # macos-15 ARM64 capacity has repeatedly failed to acquire a hosted runner.
+    # The Intel macOS 15 label is an official GitHub-hosted runner.
     runs-on: macos-15
     steps:
       - name: Checkout
@@ -59,8 +61,27 @@ jobs:
           if [ "$ok" != "1" ]; then echo "SDK 下载失败, 稍后重跑"; exit 1; fi
           tar -xJf /tmp/sdk.tar.xz -C "$THEOS/sdks"
           ls "$THEOS/sdks"
+      # Swift 目标(TVZPrefs/TouchViz)需要与 runner 工具链匹配的 SDK:
+      # iOS16.5 SDK 的 SwiftUI.swiftinterface 由 Swift 5.8 生成, Swift 6.x 解析不了;
+      # 软链 Xcode 自带 SDK 并通过 TVZ_SDK 变量让 touchviz 子项目使用它。
+      - name: Use Xcode iOS SDK for Swift targets
+        run: |
+          SDKPATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          SDKVER="$(xcrun --sdk iphoneos --show-sdk-version)"
+          ln -sfn "$SDKPATH" "$THEOS/sdks/iPhoneOS$SDKVER.sdk"
+          echo "TVZ_SDK=$SDKVER" >> "$GITHUB_ENV"
+          ls -l "$THEOS/sdks"
 
       # 无根 rootless：arm64 + arm64e（多巴胺等无根越狱，装 /var/jb）
+      - name: Fetch Touch-Viz pinned framework
+        run: |
+          DEST="touchviz/TVZPrefs/Frameworks/SwiftUIIntrospect.xcframework/ios-arm64_arm64e/SwiftUIIntrospect.framework/SwiftUIIntrospect"
+          curl -fL --retry 5 --connect-timeout 30 --max-time 300 "https://raw.githubusercontent.com/owngoal-dev/Touch-Viz/435876b232bf2584d5d2535ffa22e94b736cf32d/TVZPrefs/Frameworks/SwiftUIIntrospect.xcframework/ios-arm64_arm64e/SwiftUIIntrospect.framework/SwiftUIIntrospect" -o "$DEST" || true
+          if [ "$(wc -c < "$DEST" 2>/dev/null | tr -d ' ')" != 8074856 ]; then
+            curl -fL --retry 5 --max-time 300 "https://raw.githubusercontent.com/owngoal-dev/Touch-Viz/435876b232bf2584d5d2535ffa22e94b736cf32d/TVZPrefs/Frameworks/SwiftUIIntrospect.xcframework/ios-arm64_arm64e/SwiftUIIntrospect.framework/SwiftUIIntrospect" -o "$DEST"
+          fi
+          test "$(wc -c < "$DEST" | tr -d ' ')" = 8074856
+
       - name: Build rootless package
         run: |
           rm -rf .theos obj packages prefs/.theos helper/.theos
@@ -103,6 +124,9 @@ jobs:
             [ "$ok" = "1" ] || { echo "roothide SDK 补齐失败"; exit 1; }
             tar -xJf /tmp/sdk2.tar.xz -C "$HOME/theos/sdks"
           fi
+          SDKPATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          SDKVER="$(xcrun --sdk iphoneos --show-sdk-version)"
+          ln -sfn "$SDKPATH" "$HOME/theos/sdks/iPhoneOS$SDKVER.sdk"
           ls "$HOME/theos/sdks"
 
       - name: Build roothide package
