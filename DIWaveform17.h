@@ -3,6 +3,7 @@
    0x51c8 (NSArray amplitudes). Normalization/remap below is an adaptation,
    NOT a byte-for-byte reconstruction of reference 0x5440 or 0x2f3cc. */
 #import <os/lock.h>
+#include <math.h>
 static os_unfair_lock diW17Lock=OS_UNFAIR_LOCK_INIT;
 static float diW17Peak[64],diW17Previous=0;
 static int diW17Tokens[8],diW17Meta=-1,diW17Demand=-1;
@@ -20,6 +21,31 @@ static BOOL diW17InitChannel(void){
   diW17Ready=ok;
  });return diW17Ready;
 }
+/* ===== 3.1.58: 从 16 系统 DIReferenceSpectrum.h 移植的动态范围增强 =====
+   iOS16 下 gDIReferenceRaw 走 512FFT + AGC(0.985/0.015) + pow(v/denom,1.35)
+   + 0.72main/0.20secondary/0.08nearby 重映射, 72 段摆动在 0.2~1.0,
+   于是 diFxAdvanceBeat 的 excess=E-(base*1.08+0.025) 能顶出瞬态 -> 缩放/粒子跟随。
+   iOS17 的 wave17 原来只做线性 pk/peak, 动态被压平, energy 恒定 0.82 -> excess=0
+   -> 效果"不跟随"。这里把 16 系统的 pow 拉伸 + 频谱重映射补回来, 让两条路同源同感。 */
+static void diW17Shape16(float bands[64]){
+    float norm[64];
+    // pow 1.35 拉伸: 压低的中段被进一步压低, 突出的瞬态保持高位 -> 拉开动态
+    for(int b=0;b<64;b++){
+        float v=bands[b]; if(v<0)v=0; if(v>1)v=1;
+        norm[b]=powf(v,1.35f);
+    }
+    // 0.72 main + 0.20 secondary + 0.08 nearby 重映射(与 16 系统 shaped 同构)
+    for(int b=0;b<64;b++){
+        float t=b/63.0f;
+        int j=(int)floorf(t*63.0f); if(j>63)j=63;
+        float main=norm[j];
+        int k=(int)(fmodf(0.11f+0.47f*t,0.52f)*63.0f); if(k<0)k=0; if(k>63)k=63;
+        float secondary=norm[k];
+        float nearby=norm[j>0?j-1:0]; if(j<63) nearby=fmaxf(nearby,norm[j+1]);
+        float shaped=0.72f*main+0.20f*secondary+0.08f*nearby;
+        bands[b]=fminf(1.0f,fmaxf(secondary*0.16f,shaped));
+    }
+}
 static void diW17Publish(const float *samples,NSUInteger count){
  if(!samples || count<2 || !diW17InitChannel())return;
  uint64_t demand=0;notify_get_state(diW17Demand,&demand);
@@ -35,8 +61,10 @@ static void diW17Publish(const float *samples,NSUInteger count){
   float pk=0;
   for(NSUInteger j=lo;j<hi;j++){float v=samples[j];if(isfinite(v))pk=fmaxf(pk,fabsf(v));}
   diW17Peak[b]=fmaxf(pk,diW17Peak[b]*0.985f);
-  bands[b]=fminf(1,pk/fmaxf(.001f,diW17Peak[b]));sum+=bands[b];
+  bands[b]=fminf(1,pk/fmaxf(.001f,diW17Peak[b]));
  }
+ diW17Shape16(bands); // 3.1.58: 16 系统同款动态增强, 恢复 energy 瞬态
+ for(int b=0;b<64;b++) sum+=bands[b];
  // Separate source energy: maintain its own envelope; not the rendered 72-band mean.
  float e=sum/64;diW17Previous+= (e-diW17Previous)*(e>diW17Previous?.72f:.20f);
  for(int b=0;b<8;b++){
