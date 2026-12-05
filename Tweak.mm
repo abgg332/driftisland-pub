@@ -20795,7 +20795,15 @@ static float diFxAdvanceBeat(BOOL active, float energy, double strengthSlider, f
         float amp = gDIFxBeatPulse * 0.095f * st;
         // Source-specific bridge: the log shows PCM kick=.91 while spectrum pulse~0.
         // gDIKick is the existing measured/smoothed kick envelope, not a time oscillator.
-        float kick=(!diW17Using && gDIPcmKickSeen && diAuAlive())?fminf(1.0f,fmaxf(0.0f,gDIKick)):0;
+        /* 3.1.57: iOS17 修复 —— 原条件 (!diW17Using && gDIPcmKickSeen && diAuAlive())
+           在 17 系统两个状态下都把鼓点桥掐断:
+             · wave17 生效时 diW17Using=YES → 门禁 !diW17Using 恒假 → kick=0;
+             · wave17 超时降级 PCM 时 socket 已被 diAuClose 关掉 → diAuAlive()=NO → kick=0;
+           日志实证: wave17 段 kick峰=1.00 但 scale 只到 1.03; PCM 段 kick峰=0.97 但 scale=1.00000。
+           16 系统 socket 常连、diW17Using 恒 NO, 桥接畅通, 所以一切正常。
+           修复: 只保留"确实拿到过 kick 包"这一条 —— gDIKick 由 45ms 起音/170ms 衰减包络维护,
+           暂停时会自然回到 0, 不会误触发。这样 17 系统的音律/缩放/粒子/专辑环与 16 同源同感。 */
+        float kick=gDIPcmKickSeen?fminf(1.0f,fmaxf(0.0f,gDIKick)):0;
         float measuredAmp=kick*0.20f*fminf(2.5f,fmaxf(0.0f,(float)strengthSlider));
         amp=fmaxf(amp,measuredAmp);
         if (amp > 0.22f) amp = 0.22f;

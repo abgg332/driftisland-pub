@@ -2,7 +2,7 @@ name: Build DriftIsland
 
 on:
   push:
-    branches: [fix/3.1.55-island-spin]
+    branches: [fix/3.1.56-ios17-fix]
   workflow_dispatch:
 
 permissions:
