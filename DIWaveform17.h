@@ -63,10 +63,19 @@ static void diW17Publish(const float *samples,NSUInteger count){
   diW17Peak[b]=fmaxf(pk,diW17Peak[b]*0.985f);
   bands[b]=fminf(1,pk/fmaxf(.001f,diW17Peak[b]));
  }
- diW17Shape16(bands); // 3.1.58: 16 系统同款动态增强, 恢复 energy 瞬态
+ /* 3.1.59: 独立能量改 FM sourceBeatEnergy 语义 —— 峰值, 不是均值。
+    FM Runtime 写端(0x5848 fmax 累积)对独立能量取"全带最大带幅度", 对瞬态极敏感;
+    旧版 e=sum/64 把 64 段平均, 瞬态抹平 → E 钉 0.6~0.8, beat 包络里
+    excess=E-(base*1.08+0.025) 恒 0, drive 只剩 (E-0.58)*0.55≈0.03,
+    pulse≈0.03 → 缩放 1.003 / 粒子弹跳≈0 —— 514 日志实证(驱=0.04 律缩=1.002 脉=0.05)。
+    这里在 shape(0.72/0.20/0.08 混合)之前, 取低频 16 段(≈60~300Hz 底鼓区)的 AGC
+    归一值 max: 底鼓起音直接顶满 1.0, 间歇回落到 0.2~0.4, 摆动量与 16 系统同源。 */
+ float emax=0;
+ for(int b=0;b<16;b++){if(bands[b]>emax)emax=bands[b];}
+ diW17Shape16(bands); // 3.1.58: 16 系统同款动态增强
  for(int b=0;b<64;b++) sum+=bands[b];
- // Separate source energy: maintain its own envelope; not the rendered 72-band mean.
- float e=sum/64;diW17Previous+= (e-diW17Previous)*(e>diW17Previous?.72f:.20f);
+ (void)sum;
+ diW17Previous+=(emax-diW17Previous)*(emax>diW17Previous?.72f:.20f);
  for(int b=0;b<8;b++){
   uint64_t value=0;for(int j=0;j<8;j++)value|=(uint64_t)lrintf(bands[b*8+j]*255)<<(8*j);
   notify_set_state(diW17Tokens[b],value);

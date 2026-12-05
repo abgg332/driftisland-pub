@@ -20803,7 +20803,14 @@ static float diFxAdvanceBeat(BOOL active, float energy, double strengthSlider, f
            16 系统 socket 常连、diW17Using 恒 NO, 桥接畅通, 所以一切正常。
            修复: 只保留"确实拿到过 kick 包"这一条 —— gDIKick 由 45ms 起音/170ms 衰减包络维护,
            暂停时会自然回到 0, 不会误触发。这样 17 系统的音律/缩放/粒子/专辑环与 16 同源同感。 */
-        float kick=gDIPcmKickSeen?fminf(1.0f,fmaxf(0.0f,gDIKick)):0;
+        /* 3.1.59: 门禁彻底去掉 —— 514 日志钉死: iOS17 wave17 生效后 socket 被
+           diAuClose 关闭, ver2 kick 包永远收不到 → gDIPcmKickSeen=NO(咚采集/串=0
+           在整份日志 0 次出现), 3.1.57 的桥恒 0, gDIKick 白算(kick峰=1.0000 却
+           进不了包络)。而 gDIKick 在 17 上由客户端五条件检测驱动(24 段频谱起音),
+           16 上由样本域咚驱动 —— 两条路都经 45ms 顶/170ms 落的统一包络维护,
+           暂停自然归 0(Tweak.mm 3.1.x: !active 分支直接清零), 无需门禁防误触发。
+           16/17 行为从此同源同感。 */
+        float kick=fminf(1.0f,fmaxf(0.0f,gDIKick));
         float measuredAmp=kick*0.20f*fminf(2.5f,fmaxf(0.0f,(float)strengthSlider));
         amp=fmaxf(amp,measuredAmp);
         if (amp > 0.22f) amp = 0.22f;
