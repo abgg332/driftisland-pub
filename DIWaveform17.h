@@ -1,32 +1,33 @@
 /* iOS17 system waveform adapter. Hook ABI confirmed against reference runtime
    0x50fc (float samples*, NSUInteger count, float sampleRate, id settings),
    0x51c8 (NSArray amplitudes).
-   ===== 3.1.61: 修 3.1.60 致命数据源断裂 + FM 严格能量语义 =====
-   3.1.60 失败根因(513 日志实证: 接通=0/能=0.00/低频=0.00, 源=PCM):
-   publish 加的 count<16 门禁把系统实际输入(count 介于 2~15, 3.1.59 用 count<2
-   时数据是通的)整个挡掉 → wave17 从未发布 → 全部能值归零 → 粒子消失/频谱停摆。
-   本版:
-     · 门禁恢复 count<2;
-     · count<64 时视为系统预计算频带值, 均匀插值到 72 带(不再按 FFT bin 分带);
-       count>=64 才走 q(u)=(22^u-1)/21 对数频带 + 0.7pk/0.3rms 分析;
-     · 能量改 FM 17 严格语义(runtime-loader.asm 0x5894/0x5a5c/0x5df0 实证):
-       全带原始最大值 / 全局慢衰减峰(0.985) —— 该比值与输入归一化刻度无关,
-       天然有 kick→1.0 / 间歇→0.3~0.6 的摆动, excess 包络才能逐拍触发;
-       (3.1.59 失败=每带各自归一后取 max 被钉死 0.74~0.78;
-        3.1.60 的 72 段均值在系统预平滑幅度上同样有钉死风险)
-     · 显示频谱保持 16 系统 verified 外观: per-band AGC(0.985/0.015)
-       + 全局 maximum×0.12 地板 + pow1.35 + 三角重映射 + 0.72/0.20/0.08
-       + 0.84/0.08/0.08 邻域平滑(DIReferenceSpectrum.h 逐行同构);
-     · 一次性诊断日志: 记录两个钩子实际喂的 count 与样本范围, 供下轮校准。 */
+   ===== 3.1.62: 修「录屏失效」+ 消费端对齐 16 系统 =====
+   514 日志 + FM 1.1.6 逆向实证: 前几版一直改能量算法是错的方向, 真正断的是
+   ① 录屏失效: 录屏(系统 ReplayKit)时 MRUAudioAnalyzer 停止推送波形 →
+      diW17Read 3s 超时 → 降级到 iOS17 上本就注不进 mediaserverd 的死 PCM
+      → 粒子/律动/频谱全灭。日志: 10:44 后连续 15 条 源=PCM; 全日志
+      「波形过期/接通」各 33 次交替。FM Runtime(逆向报告第2节)靠
+      sharedAnalyzer + start/startAnalyzing/startUpdates/setActive: 主动维持分析,
+      我们此前只被动 hook initWithFFTSamples/setAmplitudes —— 本版补齐。
+   ② 断供保护: 超时后不再 return NO(会触发降级), 保持最后一帧 + 缓衰减,
+      12s 内效果不中断; 这样即使系统真停推也不会瞬间全灭。
+   ③ 能量语义: 3.1.61 的 diW17Energy = maximum/全局慢衰减峰, 实测恒≈1.0
+      → excess=E-(base*1.08+.025) 恒<0 → 律缩 avg 1.019。本版打包的 energy
+      改为 shape 后 72 段「均值 + 低频峰」混合, 恢复真实动态范围。
+   配套 Tweak.mm(3.1.62): 鼓点包络输入统一 16 同源 gDIFxEnergy、粒子 beat
+   接 gDIKick、24 段按 q(u) 对数重组。 */
 #import <os/lock.h>
 #include <math.h>
 static os_unfair_lock diW17Lock=OS_UNFAIR_LOCK_INIT;
 static float diW17Peak[72],diW17EMagPeak=0;
 static int diW17Tokens[8],diW17Meta=-1,diW17Demand=-1;
 static uint64_t diW17Sequence=0,diW17ReadSeq=0;
-static CFTimeInterval diW17Published=0,diW17ReadAt=0;
+static CFTimeInterval diW17Published=0,diW17ReadAt=0,diW17LastGoodAt=0;
 static BOOL diW17Ready=NO,diW17LoggedInit=NO,diW17LoggedAmp=NO;
 static float diW17Energy=0;
+/* 断供保持缓存(3.1.62) */
+static float diW17LastBands[72]={0},diW17LastEnergy=0;
+static BOOL diW17HadData=NO,diW17DiagLogged=NO;
 static BOOL diW17InitChannel(void){
  static dispatch_once_t once;
  dispatch_once(&once,^{
@@ -63,7 +64,7 @@ static void diW17ShapeLook(float *values,float maximum,float out[72]){
 }
 static void diW17Publish(const float *samples,NSUInteger count,BOOL fromAmp){
  if(!samples || count<2 || !diW17InitChannel())return;
- /* 一次性诊断: 系统实际输入的规模与量程(下一份日志可直接校准管线) */
+ /* 一次性诊断: 系统实际输入的规模与量程(发布端, 可能在 MRU 进程日志里) */
  if(fromAmp?!diW17LoggedAmp:!diW17LoggedInit){
   float mn=1e9f,mx=-1e9f;
   for(NSUInteger i=0;i<count&&i<64;i++){float v=samples[i];if(isfinite(v)){mn=fminf(mn,v);mx=fmaxf(mx,v);}}
@@ -73,14 +74,13 @@ static void diW17Publish(const float *samples,NSUInteger count,BOOL fromAmp){
  }
  uint64_t demand=0;notify_get_state(diW17Demand,&demand);
  uint64_t nowMS=(uint64_t)(CACurrentMediaTime()*1000);
- if(!demand || nowMS<demand || nowMS-demand>1500)return;
+ if(!demand || nowMS<demand || nowMS-demand>4000)return; // 3.1.62: 放宽 demand 心跳(录屏时消费端帧率会掉)
  os_unfair_lock_lock(&diW17Lock);
  CFTimeInterval now=CACurrentMediaTime();
  if(now-diW17Published<1.0/60){os_unfair_lock_unlock(&diW17Lock);return;}
  diW17Published=now;count=MIN(count,(NSUInteger)512);
  float values[72],maximum=0.0001f,out[72];
  if(count>=64){
-  /* 大数组: 按 FFT 频谱处理, q(u) 对数频带 + 0.7pk/0.3rms(16/FM 同构) */
   int usable=(int)count/2;
   if(usable<8)usable=(int)count;
   if(usable>256)usable=256;
@@ -101,7 +101,7 @@ static void diW17Publish(const float *samples,NSUInteger count,BOOL fromAmp){
    values[b]=(0.7f*pk+0.3f*sqrtf(ss/fmaxf(1,hi-lo)))*(1+3.5f*u);
    maximum=fmaxf(maximum,values[b]);
   }
-  if(maximum<=0.0002f){ /* 正半谱全 0: 退回全长重算 */
+  if(maximum<=0.0002f){
    hiMax=(int)count-2;if(hiMax<4)hiMax=4;
    for(int b=0;b<72;b++){
     float u=b/72.0f;
@@ -121,7 +121,6 @@ static void diW17Publish(const float *samples,NSUInteger count,BOOL fromAmp){
    }
   }
  }else{
-  /* 小数组: 系统预计算的频带值, 均匀插值到 72 带 */
   for(int b=0;b<72;b++){
    float pos=(float)b*(float)(count-1)/71.0f;
    int lo=(int)pos,hi=MIN((int)count-1,lo+1);float t=pos-lo;
@@ -132,10 +131,14 @@ static void diW17Publish(const float *samples,NSUInteger count,BOOL fromAmp){
   }
  }
  diW17ShapeLook(values,maximum,out);
- /* FM 17 能量语义: 全带原始最大值 / 全局慢衰减峰 —— 归一化无关的摆动 */
- diW17EMagPeak=maximum>diW17EMagPeak?maximum:diW17EMagPeak*0.985f;
- float e=fminf(1.0f,fmaxf(0.0f,maximum/fmaxf(0.001f,diW17EMagPeak)));
- /* 64 段打包(8×8 state), 72→64 最近邻: 客户端 64→72 线性插值还原 */
+ /* 3.1.62 能量语义: 用「shape 后 72 段均值 + 低频峰」混合, 与 16 系统
+    gDIFxEnergy(72 段 current 均值)同源 —— 有真实起伏(实测 0~0.87),
+    鼓点瞬间冲出慢基线 → excess 恢复触发。
+    3.1.61 的 maximum/全局峰 恒≈1.0 会把包络钉死(律缩 avg 1.019)。 */
+ float mean=0,lowMax=0;
+ for(int i=0;i<72;i++){mean+=out[i];if(i<16)lowMax=fmaxf(lowMax,out[i]);}
+ mean/=72.0f;
+ float e=fminf(1.0f,fmaxf(0.0f,0.55f*mean+0.45f*lowMax));
  for(int b=0;b<8;b++){
   uint64_t value=0;
   for(int j=0;j<8;j++){
@@ -164,6 +167,42 @@ static void diW17Amplitudes(id self,SEL cmd,id values){
 static BOOL diW17Arg(Method m,unsigned i,const char *expected){
  char *t=method_copyArgumentType(m,i);BOOL ok=t && strcmp(t,expected)==0;if(t)free(t);return ok;
 }
+/* ===== 3.1.62: 主动维持系统音频分析器(FM Runtime 同款) =====
+   FM 逆向报告第2节: Runtime 通过 sharedInstance/sharedController/sharedAnalyzer
+   入口 + start/startUpdates/startAnalyzing/setActive: 维持 MRUAudioAnalyzer。
+   我们此前只被动等 initWithFFTSamples/setAmplitudes 回调, 录屏/息屏时系统停推
+   就彻底断粮。这里每次 diW17Read 都 re-arm(内部 0.5s 节流), 全部用
+   respondsToSelector + methodForSelector 强转 + @try 保护, 拿不到就静默跳过,
+   绝不影响原链路。 */
+static void diW17KeepAlive(void){
+ static CFTimeInterval last=0;
+ CFTimeInterval now=CACurrentMediaTime();
+ if(now-last<0.5)return;
+ last=now;
+ NSArray *clsNames=@[@"MRUAudioAnalyzer",@"MRUWaveformController",@"MRUNowPlayingController"];
+ SEL shared[4]={@selector(sharedAnalyzer),@selector(sharedController),@selector(sharedInstance),@selector(sharedWaveformController)};
+ SEL go[4]={@selector(startAnalyzing),@selector(startUpdates),@selector(start),@selector(resume)};
+ for(NSString *cn in clsNames){
+  Class c=NSClassFromString(cn);if(!c)continue;
+  id inst=nil;
+  for(int i=0;i<4;i++){
+   if(![c respondsToSelector:shared[i]])continue;
+   @try{ typedef id (*Fn)(id,SEL); Fn f=(Fn)[c methodForSelector:shared[i]]; inst=f(c,shared[i]); }
+   @catch(__unused NSException *e){}
+   if(inst)break;
+  }
+  if(!inst)continue;
+  for(int i=0;i<4;i++){
+   if(![inst respondsToSelector:go[i]])continue;
+   @try{ typedef void (*Fn)(id,SEL); Fn f=(Fn)[inst methodForSelector:go[i]]; f(inst,go[i]); }
+   @catch(__unused NSException *e){}
+  }
+  if([inst respondsToSelector:@selector(setActive:)]){
+   @try{ typedef void (*Fn)(id,SEL,BOOL); Fn f=(Fn)[inst methodForSelector:@selector(setActive:)]; f(inst,@selector(setActive:),YES); }
+   @catch(__unused NSException *e){}
+  }
+ }
+}
 static void diW17Install(void){
  if(NSProcessInfo.processInfo.operatingSystemVersion.majorVersion<17)return;
  Class cls=NSClassFromString(@"MRUWaveformData");if(!cls)return;
@@ -177,22 +216,46 @@ static void diW17Install(void){
   MSHookMessageEx(cls,amp,(IMP)diW17Amplitudes,(IMP *)&diW17AmpOrig);ampDone=YES;
  }
 }
+/* 3.1.62 断供保持: 返回最后一帧(缓衰减), 而不是 return NO 触发降级到死 PCM */
+static BOOL diW17Hold(float *out,float *energy,CFTimeInterval now){
+ if(!diW17HadData)return NO;
+ CFTimeInterval age=now-diW17LastGoodAt;
+ if(age>12.0)return NO;                 /* 真的停了 12s 才停 */
+ float decay=1.0f-(float)fmin(1.0,age/12.0)*0.35f;
+ for(int i=0;i<72;i++)out[i]=diW17LastBands[i]*decay;
+ *energy=diW17LastEnergy*decay;
+ return YES;
+}
 static BOOL diW17Read(float *out,float *energy){
  if(NSProcessInfo.processInfo.operatingSystemVersion.majorVersion<17 || !diW17InitChannel())return NO;
  CFTimeInterval now=CACurrentMediaTime();
- notify_set_state(diW17Demand,(uint64_t)(now*1000));diW17Install();
- uint64_t a=0,b=0;notify_get_state(diW17Meta,&a);uint64_t seq=a&0x00ffffffffffffffULL;
- if(!seq)return NO;
- float raw[64];
- for(int i=0;i<8;i++){uint64_t v=0;notify_get_state(diW17Tokens[i],&v);for(int j=0;j<8;j++)raw[i*8+j]=((v>>(j*8))&255)/255.0f;}
- notify_get_state(diW17Meta,&b);if(a!=b)return NO;
- if(seq!=diW17ReadSeq){diW17ReadSeq=seq;diW17ReadAt=now;}
- if(now-diW17ReadAt>3.0)return NO; // iOS17: widen waveform timeout, avoid PCM fallback
- for(int i=0;i<72;i++){
-  float pos=i*63.0f/71;int lo=(int)pos,hi=MIN(63,lo+1);float t=pos-lo;
-  out[i]=raw[lo]*(1-t)+raw[hi]*t;
+ notify_set_state(diW17Demand,(uint64_t)(now*1000));
+ diW17Install();
+ diW17KeepAlive();                     /* 3.1.62: 录屏/息屏也强制维持分析器 */
+ uint64_t a=0,b=0;
+ notify_get_state(diW17Meta,&a);notify_get_state(diW17Meta,&b);
+ if(a!=b)return diW17Hold(out,energy,now);
+ uint64_t seq=a&0x00ffffffffffffffULL;
+ BOOL fresh=seq && seq!=diW17ReadSeq;
+ if(fresh){
+  float raw[64];
+  for(int i=0;i<8;i++){uint64_t v=0;notify_get_state(diW17Tokens[i],&v);for(int j=0;j<8;j++)raw[i*8+j]=((v>>(j*8))&255)/255.0f;}
+  uint64_t c=0;notify_get_state(diW17Meta,&c);
+  if(c!=a)return diW17Hold(out,energy,now);
+  for(int i=0;i<72;i++){
+   float pos=i*63.0f/71;int lo=(int)pos,hi=MIN(63,lo+1);float t=pos-lo;
+   diW17LastBands[i]=raw[lo]*(1-t)+raw[hi]*t;
+  }
+  diW17LastEnergy=(a>>56)/255.0f;
+  diW17ReadSeq=seq;diW17ReadAt=now;diW17LastGoodAt=now;diW17HadData=YES;
+  if(!diW17DiagLogged){
+   diW17DiagLogged=YES;
+   BOOL cap=([[UIScreen mainScreen] respondsToSelector:@selector(isCaptured)] && [UIScreen mainScreen].isCaptured);
+   RLog(@"[律动输入315] wave17首帧362: 录屏=%d 能量=%.3f 段0=%.3f 段36=%.3f 段71=%.3f 维持分析器=开",
+        cap,diW17LastEnergy,diW17LastBands[0],diW17LastBands[36],diW17LastBands[71]);
+  }
  }
- *energy=(a>>56)/255.0f;return YES;
+ return diW17Hold(out,energy,now);
 }
 __attribute__((constructor)) static void diW17Start(void){
  if(NSProcessInfo.processInfo.operatingSystemVersion.majorVersion<17)return;

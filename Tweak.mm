@@ -19853,7 +19853,18 @@ static void diAuPoll(void) {
         if(gDIAuFd>=0)diAuClose();
         memcpy(gDIReferenceRaw,wave,sizeof(wave));gDIReferenceSeen=YES;diW17Energy=energy;
         gDIAuStamp=CFAbsoluteTimeGetCurrent();gDIBandSeen=YES;
-        for(int i=0;i<DI_AU_BANDS;i++)gDIBandRaw[i]=wave[i*3];
+        /* 3.1.62: 72 段 → 24 段改 q(u)=(22^u-1)/21 对数频带重组, 与 16 系统
+           mediaserverd 512FFT/24段 分布一致; 带内 0.7peak+0.3mean(FM 单带同款)。
+           此前 wave[i*3] 等间隔抽样让低频/高频形态与 16 完全不同(用户: 频谱不一样)。*/
+        for(int i=0;i<DI_AU_BANDS;i++){
+            float u0=(powf(22.0f,(float)i/DI_AU_BANDS)-1.0f)/21.0f;
+            float u1=(powf(22.0f,(float)(i+1)/DI_AU_BANDS)-1.0f)/21.0f;
+            int lo=(int)floorf(u0*71.0f),hi=(int)ceilf(u1*71.0f);
+            if(lo<0)lo=0;if(lo>71)lo=71;if(hi<lo)hi=lo;if(hi>71)hi=71;
+            float pk=0,sum=0;int n=0;
+            for(int j=lo;j<=hi;j++){pk=fmaxf(pk,wave[j]);sum+=wave[j];n++;}
+            gDIBandRaw[i]=0.70f*pk+0.30f*(sum/(float)fmaxf(1,n));
+        }
         if(!diW17Using)RLog(@"[律动输入315] iOS17系统波形适配已接通");
         diW17Using=YES;return;
     }
@@ -20590,9 +20601,13 @@ static void diFxUpdateDots(UIView *host, CGRect cover, float dt,
     int limit = rhythmParticleCount;
     if (limit < 0) limit = 0;
     if (limit > DI_DOT_CAP) limit = DI_DOT_CAP;
-    /* 3.0.95: existing particles follow the measured kick, not just spawn rate.
-       Strength affects the transient only; zero preserves natural drift/opacity. */
-    float beat = 0.0f; // reference particles have no independent beat pulse
+    /* 3.1.62: 接回 16 系统同源的客户端鼓点 gDIKick(45ms 顶/170ms 落的平滑包络)。
+       3.0.95~3.1.61 这里被写成 float beat = 0.0f, 于是 pulse/径向增益/
+       0.60 缩放/0.22 alpha 全被掐死 → 514 日志「粒子鼓点 两秒峰值=0.000」恒 0,
+       粒子只剩出生率+自然漂移, 用户反馈「粒子律动不明显、震动幅度不大」。
+       gDIKick 在 17 上由客户端五条件检测驱动(日志 kick峰=1.0000 满幅工作),
+       与 16 完全同源; 暂停时包络自然归 0 不会误触发。 */
+    float beat = fminf(1.0f, fmaxf(0.0f, gDIKick));
     float strength = fminf(2.0f, fmaxf(0.0f, (float)rhythmParticleStrength));
     float beatTarget = beat * strength;
     float alphaMul = (float)rhythmParticleAlpha;
@@ -22397,8 +22412,12 @@ static void diRhythmTickWithDelta(float dtIn) {
        鼓点: E 的相对基线瞬态(baseline/excess) → pulse → 1+min(0.22, pulse·0.095·强度)。
        岛(MRU)那条链路仍然读 gDIKick/beat.bin, 一行没动。 */
     diFxAdvanceEnergy(active, real, dt);
-    // Reference detector uses spectrum energy, not the legacy PCM kick detector.
-    float referenceScale=diFxAdvanceBeat(active, diW17Using?diW17Energy:gDIFxEnergy, rhythmBeatScale, dt);
+    /* 3.1.62: 鼓点包络输入统一回 16 系统同源的 gDIFxEnergy(72 段 current 均值)。
+       514 日志: 3.1.61 在 wave17 分支喂 diW17Energy = maximum/全局慢衰减峰,
+       实测恒≈1.0 → baseline 紧跟 → excess=E-(base*1.08+0.025) 恒<0,
+       pulse 只剩静态项 → 律缩 avg 1.019(几乎不动)。而 gDIFxEnergy 探针实测
+       0~0.87 起伏(能 avg 0.53), 16 系统走的正是它。统一后 16/17 完全同源同感。*/
+    float referenceScale=diFxAdvanceBeat(active, gDIFxEnergy, rhythmBeatScale, dt);
     diSharedVisualPulse=gDIFxBeatPulse;
     diISPublishBeat(active);
     float fxBeatS=referenceScale;
@@ -22417,7 +22436,14 @@ static void diRhythmTickWithDelta(float dtIn) {
     static CFTimeInterval outProbe=0;
     if(logEnabled && CACurrentMediaTime()-outProbe>10){
       outProbe=CACurrentMediaTime();
-      RLog(@"[律动输出314] 开=%d 幅度=%.2f E=%.4f pulse=%.4f scale=%.5f 粒强=%.2f 环=%d",rhythmOn,rhythmBeatScale,gDIFxEnergy,gDIFxBeatPulse,referenceScale,rhythmParticleStrength,rhythmRingOn);
+      BOOL cap=([[UIScreen mainScreen] respondsToSelector:@selector(isCaptured)] && [UIScreen mainScreen].isCaptured);
+      /* 3.1.62 诊断: 源/kick/粒子beat/录屏 一起打, 下一份日志可直接验证
+         ① 录屏时 源 是否仍为 wave17(不再降级 PCM); ② 粒beat 是否非 0;
+         ③ E 是否起伏; ④ scale 是否随鼓点冲高。 */
+      RLog(@"[律动输出362] 开=%d 幅度=%.2f E=%.4f 独立E=%.4f pulse=%.4f scale=%.5f kick=%.2f 粒beat=%.2f 粒强=%.2f 环=%d 源=%@ 录屏=%d real=%d",
+           rhythmOn,rhythmBeatScale,gDIFxEnergy,diW17Energy,gDIFxBeatPulse,referenceScale,
+           gDIKick,fminf(1.0f,fmaxf(0.0f,gDIKick)),rhythmParticleStrength,rhythmRingOn,
+           diW17Using?@"wave17":@"PCM",cap,(int)real);
     }
 
     if (!gDIFxRealLogged && active && real && gDIBandSeen) {
