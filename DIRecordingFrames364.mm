@@ -148,7 +148,9 @@ static void DIRecNotifyVendor(void) {
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
         CFSTR("com.wkk.recordeyex.preferences.changed"), NULL, NULL, YES);
 }
-#include "DIRecordingTrailing366.inc"
+extern void DIRecordingLog367(NSString *message);
+#include "DIRecordingRight367.inc"
+#include "DIRecordingNative367.inc"
 static void DIRecPublish(void) {
     if (DIRecFrames.count > 1)
         DIRecImage = [UIImage animatedImageWithImages:DIRecFrames duration:DIRecFrames.count / DIRecFPS];
@@ -244,7 +246,7 @@ static void DIRecReload(BOOL force) {
 
 static void DIRecChanged(CFNotificationCenterRef center, void *observer, CFStringRef name,
                          const void *object, CFDictionaryRef info) {
-    dispatch_async(dispatch_get_main_queue(), ^{ DIRecReload(NO); });
+    dispatch_async(dispatch_get_main_queue(), ^{ DIRecReload(NO); DIRecRightReload367(NO); DIRecNativeRefresh367(); });
 }
 static void DIRecInstall(void) {
     if (DIRecHooked) return;
@@ -264,8 +266,10 @@ static void DIRecInstall(void) {
     MSHookMessageEx(UIImageView.class, @selector(setImage:), (IMP)DIRecSetImage, (IMP *)&DIRecOrigImage);
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, DIRecChanged,
         CFSTR("com.abgg332.driftisland.reload"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
-    DIRecInstallTrailing366();
+    DIRecInstallNative367();
+    DIRecRightChanged367 = DIRecNativeRefresh367;
     DIRecReload(YES);
+    DIRecRightReload367(YES);
 }
 
 #import <mach-o/dyld.h>

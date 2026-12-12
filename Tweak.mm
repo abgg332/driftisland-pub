@@ -345,6 +345,8 @@ static void RLog(NSString *fmt, ...) {
     NSString *out = [NSString stringWithFormat:@"[%@] [现场] %@\n", [diLogDF() stringFromDate:[NSDate date]], line];
     diLogWrite(out);
 }
+/* Shared source adapter diagnostics must enter the exported DriftIsland log. */
+void DIRecordingLog367(NSString *message) { RLog(@"[录屏右侧367] %@", message); }
 #define DI_STEP(fmt, ...) RLog(fmt, ##__VA_ARGS__)
 
 /* ===== 3.0.21: 主线程停摆看门狗 + 阶段面包屑 =====
