@@ -26,7 +26,19 @@ static UIImage *DIRecImage;
 static NSUInteger DIRecGeneration;
 BOOL DIRecordingFramesReady364(void) { return DIRecOn && DIRecImage != nil; }
 static NSHashTable<UIImageView *> *DIRecViews;
-static char DIRecTag, DIRecBaseBounds, DIRecBaseCenter;
+static char DIRecTag, DIRecBaseBounds, DIRecBaseCenter, DIRecPlaybackToken;
+static void DIRecPlayback(UIImageView *view) {
+    if (objc_getAssociatedObject(view, &DIRecPlaybackToken) == DIRecImage) return;
+    [view stopAnimating];
+    view.animationImages = nil;
+    if (DIRecOn && DIRecFrames.count > 1 && DIRecImage) {
+        view.animationImages = DIRecFrames;
+        view.animationDuration = DIRecFrames.count / DIRecFPS;
+        view.animationRepeatCount = 0;
+        [view startAnimating];
+    }
+    objc_setAssociatedObject(view, &DIRecPlaybackToken, DIRecImage, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
 static id DIRecPref(NSString *key) {
     return CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key,
         (__bridge CFStringRef)DIRecDomain));
@@ -80,9 +92,13 @@ static void DIRecSetImage(UIImageView *view, SEL cmd, UIImage *image) {
         NSValue *c = objc_getAssociatedObject(view, &DIRecBaseCenter);
         if (b) DIRecOrigBounds(view, @selector(setBounds:), b.CGRectValue);
         if (c) DIRecOrigCenter(view, @selector(setCenter:), c.CGPointValue);
+        [view stopAnimating]; view.animationImages = nil;
+        objc_setAssociatedObject(view, &DIRecPlaybackToken, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [DIRecViews removeObject:view];
     }
-    DIRecOrigImage(view, cmd, image);
+    BOOL ours = image && image == DIRecImage;
+    DIRecOrigImage(view, cmd, ours ? DIRecFrames.firstObject : image);
+    if (ours) DIRecPlayback(view);
 }
 
 /* Change only the vendor's on-disk preference read result, never its file.
@@ -91,7 +107,12 @@ static void DIRecSetImage(UIImageView *view, SEL cmd, UIImage *image) {
 static id (*DIRecOrigDictionary)(id, SEL, NSString *);
 static id DIRecDictionary(id cls, SEL cmd, NSString *path) {
     NSDictionary *original = DIRecOrigDictionary(cls, cmd, path);
-    if (![path isEqualToString:DIRecVendor]) return original;
+    /* libroot_jbrootpath prefixes the exact same preferences file on RootHide.
+     * Match the complete canonical suffix, not only the rootful path. */
+    if (![path isKindOfClass:NSString.class] || ![path hasSuffix:DIRecVendor]) return original;
+    if (!original && ![path isEqualToString:DIRecVendor]) original = DIRecOrigDictionary(cls, cmd, DIRecVendor);
+    static BOOL logged = NO;
+    if (!logged) { logged = YES; NSLog(@"[录屏帧365] 原显示层偏好已接入 path=%@", path); }
     NSMutableDictionary *d = [original mutableCopy] ?: [NSMutableDictionary dictionary];
     d[@"sequenceEnabled"] = @(DIRecOn);
     d[@"photoEnabled"] = @NO;
@@ -125,7 +146,8 @@ static void DIRecPublish(void) {
         DIRecImage = [UIImage animatedImageWithImages:DIRecFrames duration:DIRecFrames.count / DIRecFPS];
     else DIRecImage = DIRecFrames.firstObject;
     for (UIImageView *v in DIRecViews.allObjects) {
-        if (DIRecOn && DIRecImage) DIRecOrigImage(v, @selector(setImage:), DIRecImage);
+        if (DIRecOn && DIRecImage) DIRecSetImage(v, @selector(setImage:), DIRecImage);
+        else { [v stopAnimating]; v.animationImages = nil; objc_setAssociatedObject(v, &DIRecPlaybackToken, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
         DIRecGeometry(v);
     }
     DIRecNotifyVendor();
@@ -204,6 +226,7 @@ static void DIRecReload(BOOL force) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (generation != DIRecGeneration || !DIRecOn) return;
                 DIRecFrames = frames;
+                NSLog(@"[录屏帧365] directory=%@ frames=%lu FPS=%.0f", dir, (unsigned long)frames.count, DIRecFPS);
                 if (!frames.count) NSLog(@"[漂流岛录屏] 无可用PNG/JPG帧: %@", dir);
                 DIRecPublish();
             });
@@ -222,6 +245,7 @@ static void DIRecInstall(void) {
         !class_getInstanceMethod(player, @selector(replacementImage)) ||
         !class_getInstanceMethod(player, @selector(isActive))) return;
     DIRecHooked = YES;
+    NSLog(@"[录屏帧365] 原序列取图与UIImageView连续帧播放已安装");
     DIRecViews = [NSHashTable weakObjectsHashTable];
     MSHookMessageEx(player, @selector(configureWithIdentifier:enabled:speed:),
         (IMP)DIRecConfigure, (IMP *)&DIRecOrigConfigure);
