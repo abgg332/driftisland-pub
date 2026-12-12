@@ -661,8 +661,8 @@ static NSString *diHexFromUIColor(UIColor *c) {
             (int)lround(r * 255), (int)lround(g * 255), (int)lround(b * 255)];
 }
 static BOOL hideNoMusic; // 无音乐时隐藏小岛视频(开关控制)
-/* ===== 2.8.31: 隐藏药丸(rascalblackpill 移植, 总开关下方独立开关) ===== */
-static BOOL hideBlackPillOn = NO; // 开=摘除灵动岛两类黑层: HDR 增益图(_SBGainMapView) + 展开态 platter(MTMaterialView)
+/* 3.1.70: 药丸黑底默认隐藏，独立于总开关，不读取旧 hideBlackPill 偏好。 */
+static const BOOL hideBlackPillOn = YES; // 保留原有 gain/platter 范围与展开态保护
 void diGainRestoreAll(void);
 static void diGainInstallHook(void);
 static void diGainTriggerVisible(void);
@@ -1492,17 +1492,11 @@ static void refreshPrefs(void) {
         /* 刚关掉: 让所有已挂的流光层在下一次 walk 时被摘掉 */
         DLog(@"边框流光: 关闭");
     }
-    /* 2.8.31: 隐藏药丸 —— 总开关下方独立开关(默认关)。
-       开: 装 _SBGainMapView hook、主动扫一遍在屏黑块、再触发一次布局;
-       关(或总开关关): 把所有摘除的黑块原位插回, 恢复系统原样。
-       注意: refreshPrefs 被 0.5s tick 反复调用, 所以只在开关状态**变化时**
-       触发一次( hook 自身会在系统每次布局时补摘新出现的黑块)。
-       2.8.32: 补「主动扫描」—— 2.8.31 只靠 layoutIfNeeded, 而视图没有待重排
-       需求时它是 no-op(301 实测: 静态音乐岛下开关开了黑块不动)。 */
-    hideBlackPillOn = pBool(@"hideBlackPill", NO);
+    /* 3.1.70: 默认隐藏独立于 enabled 与旧偏好，关闭总开关不会恢复黑底。
+       初始化只触发一次强制扫描；后续保留原有节流与展开态保护。 */
     {
         static BOOL pillWantLast = NO, pillHasLast = NO;
-        BOOL wantPill = enabled && hideBlackPillOn;
+        BOOL wantPill = hideBlackPillOn;
         if (!pillHasLast || wantPill != pillWantLast) {
             pillHasLast = YES; pillWantLast = wantPill;
             /* 这条不受日志开关控制: 开关每次变化都留痕, 现场一眼确认有没有生效 */
@@ -7269,10 +7263,12 @@ static void diPlatterRestoreInWindow(UIWindow *win) {
 /* rbp 的 applyToView:enabled —— enabled = hideBlackPillOn(隐藏药丸开关) */
 static void diGainApply(UIView *view) {
     if (![NSThread isMainThread] || gGainBusy || !diGainIsSB()) return;
-    if (!(enabled && hideBlackPillOn)) return;
+    if (!(hideBlackPillOn)) return;
     if (!diGainIsExact(view)) return;
     /* ---- ① 增益图: 照旧"记账 + 摘除"(它是被 HDR 链路单独采样的层, hidden 无效) ---- */
     if (diIsGainView(view)) {
+        /* 3.1.70: 默认常开只针对灵动岛增益图，不扩大到其它 HDR 宿主。 */
+        if (!diGainInAperture(view)) return;
         for (DIGainMapState *s in gGainRemoved()) if (s.view == view) return;
         UIView *parent = view.superview;
         if (!parent || !view.window) return;
@@ -7368,7 +7364,7 @@ static void diGainScanAperture(void) {
     if(scanning)return;
     struct DIScanScope {BOOL *flag;DIScanScope(BOOL *f):flag(f){*flag=YES;}~DIScanScope(){*flag=NO;}} scope(&scanning);
     diPhase("scan");
-    if (![NSThread isMainThread] || !(enabled && hideBlackPillOn)) return;
+    if (![NSThread isMainThread] || !(hideBlackPillOn)) return;
     /* 3.0.25(iOS17 首开卡死): 439 日志里首开那一串 [卡死] 阶段=scan, 一次扫描
        1205~1287 个节点, 而且同一秒里扫了好几遍(hook 装上一次、容器布局节流到了
        但别的路径还会直接调)。BFS 本身不贵, 但 24 个 platter 的 hidden 写回会逼
@@ -7448,7 +7444,7 @@ static void diPlatterDMWHook(id self, SEL _cmd) {
 static void (*diOrigContLayout)(id, SEL);
 static void (*diOrigContDMW)(id, SEL);
 static void diContMaybeScan(UIView *self) {
-    if(!NSThread.isMainThread || !(enabled && hideBlackPillOn) || gScreenOff328 || gLocked)return;
+    if(!NSThread.isMainThread || !(hideBlackPillOn) || gScreenOff328 || gLocked)return;
     static char pendingKey;
     if([objc_getAssociatedObject(self,&pendingKey) boolValue])return;
     objc_setAssociatedObject(self,&pendingKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -7456,7 +7452,7 @@ static void diContMaybeScan(UIView *self) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(.8*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
         UIView *host=weak;if(!host)return;
         objc_setAssociatedObject(host,&pendingKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        if(!enabled || gScreenOff328 || gLocked || !host.window)return;
+        if(!hideBlackPillOn || gScreenOff328 || gLocked || !host.window)return;
         CALayer *pl=(CALayer *)host.layer.presentationLayer;
         if(pl && (fabs(pl.bounds.size.width-host.bounds.size.width)>1 || fabs(pl.bounds.size.height-host.bounds.size.height)>1))return;
         static CFAbsoluteTime last=0;CFAbsoluteTime now=CFAbsoluteTimeGetCurrent();
@@ -7513,7 +7509,7 @@ static void diGainInstallHook(void) {
         DLog(@"隐藏药丸: hook 就位 _SBGainMapView (layoutSubviews=%@ didMoveToWindow=%@)",
              oL ? @"是" : @"否", own ? @"是" : @"否(本类未覆写, 跳过)");
         /* 私有类可能到这时才加载(已有岛在屏): 装上立刻补扫一次, 不等下一次布局 */
-        if (enabled && hideBlackPillOn) diGainScanAperture();
+        if (hideBlackPillOn) diGainScanAperture();
         }
     }
 
