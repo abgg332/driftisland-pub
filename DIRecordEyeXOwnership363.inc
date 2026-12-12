@@ -9,9 +9,10 @@ static BOOL diRecordEyeXOwnsIndicator363(void) {
     checked = now;
     NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/Preferences/com.wkk.recordeyex.plist"];
     BOOL on = d[@"enabled"] ? [d[@"enabled"] boolValue] : YES;
-    BOOL seq = [d[@"sequenceEnabled"] boolValue] && [d[@"selectedSequence"] length] > 0;
-    BOOL photo = ![d[@"sequenceEnabled"] boolValue] &&
-        (d[@"photoEnabled"] ? [d[@"photoEnabled"] boolValue] : YES) && [d[@"selectedPhoto"] length] > 0;
-    owns = on && (seq || photo);
+    /* 3.1.64: the source adapter controls the vendor's sequence mode in memory.
+     * Query actual readiness, not the removed photo/ZIP preference switches. */
+    extern BOOL DIRecordingFramesReady364(void);
+    BOOL seq = DIRecordingFramesReady364();
+    owns = on && seq;
     return owns;
 }

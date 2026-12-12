@@ -1,38 +1,73 @@
-/* RecordEyeX 1.1-0 integration: use the original preference controllers and
- * runtime so photo/GIF/PNG sequence import and native hook geometry are preserved.
- * The returned controller owns its original NSBundle resources and navigation.
- */
-@interface DIRecordEyeXPage : PSListController @end
+/* 3.1.64: DriftIsland material controls, with original RecordEyeX feature targets.
+ * Never instantiate the vendor root view: its installRootHeader owns the banner.
+ * Keep the original bundle and all its subpage classes/resources unchanged. */
+@interface DIFrameFoldersRecording : DIFrameFolders
+@end
+@implementation DIFrameFoldersRecording
+- (NSString *)prefKey { return @"recordAnimFolder"; }
+@end
+
+@interface DIMiniBaseController (DIRecordingFolderName)
+- (NSString *)folderNameForKey:(NSString *)key;
+@end
+
+@interface DIRecordEyeXPage : DIMiniBaseController
+@property(nonatomic, strong) PSListController *recordEyeXRoot;
+@end
 @implementation DIRecordEyeXPage
 - (id)init {
+    self = [super init];
+    if (!self) return nil;
+    self.title = @"录屏功能";
     NSString *parent = [[NSBundle bundleForClass:[DIRecordEyeXPage class]].bundlePath stringByDeletingLastPathComponent];
-    NSArray<NSString *> *paths = @[[parent stringByAppendingPathComponent:@"RecordEyeXPrefs.bundle"],
+    NSArray *paths = @[[parent stringByAppendingPathComponent:@"RecordEyeXPrefs.bundle"],
         @"/var/jb/Library/PreferenceBundles/RecordEyeXPrefs.bundle",
         @"/Library/PreferenceBundles/RecordEyeXPrefs.bundle"];
-    NSError *loadError = nil;
     for (NSString *path in paths) {
         NSBundle *bundle = [NSBundle bundleWithPath:path];
-        if (!bundle || ![bundle loadAndReturnError:&loadError]) continue;
+        if (![bundle loadAndReturnError:NULL]) continue;
         Class cls = NSClassFromString(@"RecordEyeXRootListController");
-        if (!cls || ![cls isSubclassOfClass:[PSListController class]]) continue;
-        PSListController *page = [[cls alloc] init];
-        if (!page) continue;
-        page.title = @"录屏功能";
-        return (id)page; /* Class-cluster style: return the original resource-owning controller. */
-    }
-    self = [super init];
-    if (self) {
-        self.title = @"录屏功能";
-        NSLog(@"[漂流岛录屏] RecordEyeXPrefs加载失败: %@", loadError);
+        if (cls && [cls isSubclassOfClass:PSListController.class]) {
+            self.recordEyeXRoot = [[cls alloc] init];
+            break;
+        }
     }
     return self;
 }
-- (NSArray *)specifiers {
-    if (!_specifiers) {
-        PSSpecifier *group = [PSSpecifier emptyGroupSpecifier];
-        [group setProperty:@"录屏组件加载失败，请确认已安装完整的漂流岛整合包，然后关闭设置重新打开。" forKey:@"footerText"];
-        _specifiers = [@[group] mutableCopy];
+- (id)readRecordAnimName:(PSSpecifier *)sp {
+    return [self folderNameForKey:@"recordAnimFolder"];
+}
+/* Original switches keep their original target/read/write methods. Folder controls
+ * use the same domain, cells and slider renderer as the existing FPS-folder UI. */
+- (NSArray *)buildSpecifiers {
+    NSMutableArray *out = [NSMutableArray array];
+    NSArray *original = [self.recordEyeXRoot specifiers];
+    for (PSSpecifier *sp in original) {
+        if ([[sp propertyForKey:@"key"] isEqual:@"enabled"]) [out addObject:sp];
     }
-    return _specifiers;
+    [out addObject:[self groupSpec:@"素材设置" footer:nil]];
+    [out addObject:[self switchSpec:@"启用动画" key:@"recordAnimOn" def:@NO]];
+    [out addObject:[self numSlider:@"帧率速度" key:@"recordFPS" def:50 mn:10 mx:200]];
+    [out addObject:[self numSlider:@"素材大小" key:@"recordScaleAdj" def:0 mn:-20 mx:20]];
+    [out addObject:[self numSlider:@"左右偏移" key:@"recordOffsetX" def:0 mn:-20 mx:20]];
+    [out addObject:[self numSlider:@"上下偏移" key:@"recordOffsetY" def:0 mn:-20 mx:20]];
+    PSSpecifier *name = [PSSpecifier preferenceSpecifierNamed:@"素材名称" target:self
+        set:NULL get:@selector(readRecordAnimName:) detail:DIFrameFoldersRecording.class cell:PSLinkCell edit:nil];
+    [name setProperty:@"recordAnimFolder" forKey:@"nameKey"];
+    [out addObject:name];
+    BOOL basic = NO;
+    for (PSSpecifier *sp in original) {
+        if (sp.cellType == PSGroupCell) {
+            basic = [sp.name isEqualToString:@"基础功能"];
+            if (basic) [out addObject:sp];
+            continue;
+        }
+        if (!basic || [sp.name isEqualToString:@"位置大小调节"]) continue;
+        [out addObject:sp];
+    }
+    if (!self.recordEyeXRoot) {
+        [out addObject:[self groupSpec:nil footer:@"录屏组件加载失败，请确认已安装完整的漂流岛整合包，然后关闭设置重新打开。"]];
+    }
+    return out;
 }
 @end
