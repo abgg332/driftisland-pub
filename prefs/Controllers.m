@@ -925,6 +925,8 @@ static Class diStepSliderClass(void) {
 /* 3.0: 播放器入口 —— 组件隐藏下面同级, 开关写 com.local.playerexact(内置原生播放器域) */
 /* The embedded Touch-Viz page must never be registered as the bundle root.
    Legacy top-level names below render the original home directly. */
+#include "DIRecordEyeXEntry.inc"
+
 @interface DIRecordingTrailEmbeddedPage314 : PSListController @end
 @implementation DIRecordingTrailEmbeddedPage314
 - (void)viewDidLoad {
@@ -1675,6 +1677,7 @@ static void diWriteColors(NSArray<NSString *> *colors) {
         DI_ADD([self linkSpec:@"锁屏通知" detail:[DILockScreenPage class]]);
         /* 2.8.22: "歌词岛"更名"专辑遮罩"(左侧专辑帧率 + 右侧音频帧率 + 专辑遮罩) */
         DI_ADD([self linkSpec:@"专辑遮罩" detail:[DILyricsIslandSettings class]]);
+        DI_ADD([self linkSpec:@"录屏功能" detail:[DIRecordEyeXPage class]]);
         /* 2.8.88: 展开定义 —— 按用户要求做成独立入口, 就放在「专辑遮罩」下面;
            页内上面是帧率, 下面是展开岛的歌词/歌名位置与大小 */
         DI_ADD([self linkSpec:@"歌词位置" detail:[DIExpandDefinePage class]]);

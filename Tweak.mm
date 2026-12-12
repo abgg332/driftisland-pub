@@ -818,6 +818,8 @@ __attribute__((unused)) static BOOL diOnScreen(UIView *v) {
    实测结论(2.2.40 起一直沿用): 录屏时 SpringBoard 会出现唯一的"方形指示岛",
    约 39×39(宽高差 < 3), 岛内有两个 accessory(左=录屏圆点, 右=倒计时"321"),
    素材应贴到**目标 accessory 的真实 frame** 上, 而不是按"岛宽-岛高"自己算圆。 */
+#include "DIRecordEyeXOwnership363.inc"
+
 static BOOL diIsScreenRecording(void) {
     /* 三条来源: UIScreen.isCaptured / SBRecordingIndicatorWindow / 指示器子视图类名。
        SpringBoard 自己就是录屏发起方, 有些系统上它自己的 isCaptured 是 NO。 */
@@ -1808,7 +1810,7 @@ static void diDumpWindowsForVolume(void) {
         }
         UIView *acc = nil;
         CGRect slot = (onRec ? diRecSlotRect(island, NO, &acc) : CGRectZero);
-        BOOL show = enabled && recOn && diIsScreenRecording() && onRec && slot.size.width > 2;
+        BOOL show = enabled && recOn && !diRecordEyeXOwnsIndicator363() && diIsScreenRecording() && onRec && slot.size.width > 2;
         /* 2.9.16 诊断: 只在 show 翻转时打一条, 用来确认"挂上了但没显示"卡在哪一步 */
         {
             static int sPrevShow = -1; static CFAbsoluteTime sT;
