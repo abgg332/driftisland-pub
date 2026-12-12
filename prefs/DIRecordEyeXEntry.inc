@@ -41,10 +41,6 @@
  * use the same domain, cells and slider renderer as the existing FPS-folder UI. */
 - (NSArray *)buildSpecifiers {
     NSMutableArray *out = [NSMutableArray array];
-    NSArray *original = [self.recordEyeXRoot specifiers];
-    for (PSSpecifier *sp in original) {
-        if ([[sp propertyForKey:@"key"] isEqual:@"enabled"]) [out addObject:sp];
-    }
     [out addObject:[self groupSpec:@"素材设置" footer:nil]];
     [out addObject:[self switchSpec:@"启用动画" key:@"recordAnimOn" def:@NO]];
     [out addObject:[self numSlider:@"帧率速度" key:@"recordFPS" def:50 mn:10 mx:200]];
@@ -55,15 +51,17 @@
         set:NULL get:@selector(readRecordAnimName:) detail:DIFrameFoldersRecording.class cell:PSLinkCell edit:nil];
     [name setProperty:@"recordAnimFolder" forKey:@"nameKey"];
     [out addObject:name];
-    BOOL basic = NO;
-    for (PSSpecifier *sp in original) {
-        if (sp.cellType == PSGroupCell) {
-            basic = [sp.name isEqualToString:@"基础功能"];
-            if (basic) [out addObject:sp];
-            continue;
+    /* Reuse the vendor's actual read/write target and custom speed cell inline.
+     * No root switches/links: hidden legacy preferences are overridden in memory. */
+    Class heartbeatClass = NSClassFromString(@"RecordEyeXIndicatorAnimationListController");
+    if (heartbeatClass && [heartbeatClass isSubclassOfClass:PSListController.class]) {
+        PSListController *heartbeat = [[heartbeatClass alloc] init];
+        objc_setAssociatedObject(self, @selector(buildSpecifiers), heartbeat, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        for (PSSpecifier *sp in [heartbeat specifiers]) {
+            NSString *key = [sp propertyForKey:@"key"];
+            if (sp.cellType == PSGroupCell || [key isEqual:@"heartbeatEnabled"] || [key isEqual:@"heartbeatSpeed"])
+                [out addObject:sp];
         }
-        if (!basic || [sp.name isEqualToString:@"位置大小调节"]) continue;
-        [out addObject:sp];
     }
     if (!self.recordEyeXRoot) {
         [out addObject:[self groupSpec:nil footer:@"录屏组件加载失败，请确认已安装完整的漂流岛整合包，然后关闭设置重新打开。"]];

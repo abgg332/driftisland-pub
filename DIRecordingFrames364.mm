@@ -114,7 +114,14 @@ static id DIRecDictionary(id cls, SEL cmd, NSString *path) {
     static BOOL logged = NO;
     if (!logged) { logged = YES; NSLog(@"[录屏帧365] 原显示层偏好已接入 path=%@", path); }
     NSMutableDictionary *d = [original mutableCopy] ?: [NSMutableDictionary dictionary];
-    d[@"sequenceEnabled"] = @(DIRecOn);
+    BOOL master = [DIRecPref(@"recordAnimOn") boolValue];
+    d[@"enabled"] = @(master);
+    d[@"clockwiseEnabled"] = @NO;
+    d[@"counterclockwiseEnabled"] = @NO;
+    /* Disable in SB AND MediaRemoteUI without deleting original album code/data. */
+    for (NSString *key in @[@"albumArtworkEnabled", @"albumArtworkRotationEnabled", @"albumArtworkReplacementEnabled", @"albumArtworkFeatherEnabled"])
+        d[key] = @NO;
+    d[@"sequenceEnabled"] = @(master);
     d[@"photoEnabled"] = @NO;
     d[@"selectedSequence"] = @"DriftIsland.FPSFolder";
     /* Hidden 3.1.63 geometry values must not silently bias the replacement UI.
@@ -141,6 +148,7 @@ static void DIRecNotifyVendor(void) {
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
         CFSTR("com.wkk.recordeyex.preferences.changed"), NULL, NULL, YES);
 }
+#include "DIRecordingTrailing366.inc"
 static void DIRecPublish(void) {
     if (DIRecFrames.count > 1)
         DIRecImage = [UIImage animatedImageWithImages:DIRecFrames duration:DIRecFrames.count / DIRecFPS];
@@ -251,13 +259,12 @@ static void DIRecInstall(void) {
         (IMP)DIRecConfigure, (IMP *)&DIRecOrigConfigure);
     MSHookMessageEx(player, @selector(isActive), (IMP)DIRecActive, (IMP *)&DIRecOrigActive);
     MSHookMessageEx(player, @selector(replacementImage), (IMP)DIRecReplacement, (IMP *)&DIRecOrigReplacement);
-    MSHookMessageEx(object_getClass(NSDictionary.class), @selector(dictionaryWithContentsOfFile:),
-        (IMP)DIRecDictionary, (IMP *)&DIRecOrigDictionary);
     MSHookMessageEx(UIView.class, @selector(setBounds:), (IMP)DIRecSetBounds, (IMP *)&DIRecOrigBounds);
     MSHookMessageEx(UIView.class, @selector(setCenter:), (IMP)DIRecSetCenter, (IMP *)&DIRecOrigCenter);
     MSHookMessageEx(UIImageView.class, @selector(setImage:), (IMP)DIRecSetImage, (IMP *)&DIRecOrigImage);
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, DIRecChanged,
         CFSTR("com.abgg332.driftisland.reload"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+    DIRecInstallTrailing366();
     DIRecReload(YES);
 }
 
@@ -269,7 +276,15 @@ static void DIRecImageAdded(const struct mach_header *header, intptr_t slide) {
 }
 __attribute__((constructor)) static void DIRecStart(void) {
     @autoreleasepool {
-        if (![[NSProcessInfo processInfo].processName isEqualToString:@"SpringBoard"]) return;
+        NSString *process = [NSProcessInfo processInfo].processName;
+        BOOL springboard = [process isEqualToString:@"SpringBoard"];
+        if (!springboard && ![process isEqualToString:@"MediaRemoteUI"]) return;
+        /* Install synchronously before the next vendor constructor preference read.
+         * Notification after all constructors also repairs opposite image order. */
+        MSHookMessageEx(object_getClass(NSDictionary.class), @selector(dictionaryWithContentsOfFile:),
+            (IMP)DIRecDictionary, (IMP *)&DIRecOrigDictionary);
+        dispatch_async(dispatch_get_main_queue(), ^{ DIRecNotifyVendor(); });
+        if (!springboard) return;
         _dyld_register_func_for_add_image(DIRecImageAdded);
         dispatch_async(dispatch_get_main_queue(), ^{ DIRecInstall(); });
     }
