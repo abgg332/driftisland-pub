@@ -1,3 +1,4 @@
+#include <limits.h>
 /* 3.1.67 native recording right-slot adapter. Include AFTER Right367.
  * Evidence / README (kept here: this task creates ONLY this source file):
  * arm64 reference adds trailingAnimationView/setTrailingAnimationView: at
@@ -13,8 +14,9 @@
  * SBSystemApertureSceneElement; CFString85310 -> payload852a0 -> NowPlaying.
  * This is offline decoding evidence, NOT a stock runtime observation. The
  * original static bytes alone do not identify those names. No dealloc hook or
- * stock trailingAnimationView assumption is used here. Actual device evidence
- * so far confirms NBXPillElement class presence only, not a captured right slot.
+ * stock trailingAnimationView assumption is used here. v367 device log confirms
+ * SAUIElementView/_SAUIProvidedViewContainerView with the exact recording ID;
+ * centers106.33/18.33 and153.67/18.33 do NOT establish any layoutMode value.
  *
  * Safety / lifecycle: ONLY exact system screen-recording identifier or vendor
  * ScreenReplayRecording substring. Capture a typed trailingTransformView from
@@ -31,6 +33,7 @@
  */
 extern void DIRecordingLog367(NSString *message);
 static void DIRecNativeRefresh367(void);
+static void DIRecNativeInvalidate367(id object);
 static char DIRecNativeOwnerKey367, DIRecNativeSlotKey367;
 static BOOL DIRecNativeBusy367, DIRecNativeInstalled367;
 static NSUInteger DIRecNativeLogCount367;
@@ -59,6 +62,39 @@ static id DIRecNativeGet367(id object, NSString *name) {
     SEL sel = NSSelectorFromString(name);
     if (!DIRecNativeGetter367(object_getClass(object), sel)) return nil;
     return ((id (*)(id, SEL))objc_msgSend)(object, sel);
+}
+/* Canonical selector is layoutMode on the scene element (reference IMP29334
+ * stores self at +f8 and sends layoutMode there). Offline same-SHA execution:
+ * 0/3 -> right alpha0 at29be0; 1 -> alpha0 at2a5f8;
+ * 2 -> alpha1 at29c28. Unknown modes fail closed. Enum names are NOT claimed
+ * as device observations: v367 logs contain no layoutMode values. */
+static BOOL DIRecNativeInteger367(id object, NSString *name, long long *value) {
+    SEL sel = NSSelectorFromString(name);
+    Method m = object ? class_getInstanceMethod(object_getClass(object), sel) : NULL;
+    if (!m || method_getNumberOfArguments(m) != 2) return NO;
+    char type[64] = {}; method_getReturnType(m, type, sizeof(type));
+    const char *t = DIRecNativeType367(type);
+    if (!t || !t[0] || t[1]) return NO;
+    /* Call with the ACTUAL return ABI, never cast an object/bool/float getter. */
+    switch (*t) {
+#define DI_REC_INT367(code, ctype) case code: *value = ((ctype (*)(id, SEL))objc_msgSend)(object, sel); return YES
+        DI_REC_INT367('c', signed char); DI_REC_INT367('C', unsigned char);
+        DI_REC_INT367('s', short); DI_REC_INT367('S', unsigned short);
+        DI_REC_INT367('i', int); DI_REC_INT367('I', unsigned int);
+        DI_REC_INT367('l', long); DI_REC_INT367('L', unsigned long);
+        DI_REC_INT367('q', long long);
+        case 'Q': {
+            unsigned long long n = ((unsigned long long (*)(id, SEL))objc_msgSend)(object, sel);
+            if (n > (unsigned long long)LLONG_MAX) return NO;
+            *value = (long long)n; return YES;
+        }
+#undef DI_REC_INT367
+        default: return NO;
+    }
+}
+static NSString *DIRecNativeModeText367(id object, NSString *name) {
+    long long value = 0;
+    return DIRecNativeInteger367(object, name, &value) ? [NSString stringWithFormat:@"%lld", value] : @"unknown";
 }
 static BOOL DIRecNativeRecording367(id object) {
     id identifier = DIRecNativeGet367(object, @"elementIdentifier");
@@ -93,6 +129,7 @@ static id DIRecNativeElement367(id owner, NSUInteger depth) {
 @property(nonatomic) BOOL requestedHidden;
 @property(nonatomic) BOOL forcingHidden;
 @property(nonatomic) NSUInteger logs;
+@property(nonatomic, copy) NSString *gateDiagnostic;
 @end
 static NSHashTable<DIRecNativeSlot367 *> *DIRecNativeSlots367;
 static void DIRecNativeRestore367(DIRecNativeSlot367 *slot) {
@@ -155,6 +192,41 @@ static BOOL DIRecNativeLive367(DIRecNativeSlot367 *slot) {
     }
     return NO;
 }
+/* Identity alone is insufficient: the same scene survives minimal/expanded
+ * and saved-content transitions. Only the reference's explicit right-visible
+ * mode2 can authorize this adapter. renderMode is diagnostic only: the original
+ * setRenderMode: hook belongs to CAGainMapLayer, NOT this layout enum. */
+static BOOL DIRecNativeContext367(DIRecNativeSlot367 *slot, NSString **reason) {
+    long long mode = -1;
+    if (!DIRecNativeInteger367(slot.element, @"layoutMode", &mode)) {
+        if (reason) *reason = @"unknown-layoutMode"; return NO;
+    }
+    if (mode != 2) { if (reason) *reason = @"not-reference-right-mode2"; return NO; }
+    UIView *host = slot.host;
+    if (!host || !host.window) { if (reason) *reason = @"detached-host"; return NO; }
+    /* No geometry heuristic: verify visibility and actual getter ownership. */
+    for (UIView *view = host; view; view = view.superview) {
+        if (view.hidden || view.alpha <= 0) { if (reason) *reason = @"hidden-host-chain"; return NO; }
+    }
+    UIView *anchor = slot.anchor;
+    if (anchor && (DIRecNativeGet367(slot.element, @"minimalView") == anchor ||
+                   DIRecNativeGet367(slot.element, @"detachedMinimalView") == anchor)) {
+        if (reason) *reason = @"minimal-or-detached-role"; return NO;
+    }
+    if (reason) *reason = @"reference-mode2-trailing";
+    return YES;
+}
+static void DIRecNativeGateLog367(DIRecNativeSlot367 *slot, BOOL allowed, NSString *reason) {
+    NSString *state = [NSString stringWithFormat:@"allow=%d reason=%@ layoutMode=%@ hostLayoutMode=%@ renderMode=%@ hostRenderMode=%@ role=trailingTransformView anchor=%@",
+        allowed, reason, DIRecNativeModeText367(slot.element, @"layoutMode"),
+        DIRecNativeModeText367(slot.host, @"layoutMode"), DIRecNativeModeText367(slot.element, @"renderMode"),
+        DIRecNativeModeText367(slot.host, @"renderMode"), NSStringFromClass(slot.anchor.class)];
+    if ([slot.gateDiagnostic isEqualToString:state]) return;
+    slot.gateDiagnostic = state;
+    DIRecNativeLog367([NSString stringWithFormat:@"context gate %@ host=%@ element=%@ identifier=%@ hasCenter=%d overlay=%d", state,
+        NSStringFromClass(slot.host.class), NSStringFromClass([slot.element class]),
+        DIRecNativeGet367(slot.element, @"elementIdentifier"), slot.hasCenter, slot.overlay != nil]);
+}
 static void DIRecNativeObserve367(id provider, UIView *host, UIView *anchor);
 
 static void DIRecNativeRefresh367(void) {
@@ -168,7 +240,15 @@ static void DIRecNativeRefresh367(void) {
         if (!DIRecRightReady367() || !DIRecNativeLive367(slot)) {
             if (slot.overlay && slot.logs++ < 8)
                 DIRecNativeLog367([NSString stringWithFormat:@"restore host=%@ live=%d ready=%d", NSStringFromClass(host.class), DIRecNativeLive367(slot), DIRecRightReady367()]);
-            DIRecNativeRestore367(slot); continue;
+            DIRecNativeRestore367(slot); slot.hasCenter = NO; continue;
+        }
+        NSString *reason = nil;
+        BOOL allowed = DIRecNativeContext367(slot, &reason);
+        DIRecNativeGateLog367(slot, allowed, reason);
+        if (!allowed) {
+            DIRecNativeRestore367(slot);
+            slot.hasCenter = NO; /* never inherit a position across layout roles */
+            continue;
         }
         id value = DIRecNativeGet367(host, @"trailingTransformView");
         UIView *native = [value isKindOfClass:UIView.class] ? value : nil;
@@ -310,6 +390,7 @@ static void DIRecNativeHookTransition367(Class cls) {
     if (strcmp(DIRecNativeType367(type), @encode(CGSize)) != 0 || !DIRecNativeBeginHook367(cls, sel)) return;
     __block IMP original = NULL;
     IMP replacement = imp_implementationWithBlock(^(id object, CGSize size, id container, id coordinator) {
+        if (!DIRecNativeBusy367 && [NSThread isMainThread]) DIRecNativeInvalidate367(object);
         ((void (*)(id, SEL, CGSize, id, id))original)(object, sel, size, container, coordinator);
         if (DIRecNativeBusy367 || ![NSThread isMainThread]) return;
         if ([container isKindOfClass:UIView.class]) DIRecNativeObserve367(object, container, nil);
@@ -320,6 +401,42 @@ static void DIRecNativeHookTransition367(Class cls) {
         DIRecNativeRefresh367();
     });
     MSHookMessageEx(cls, sel, replacement, &original);
+}
+/* Remove BEFORE a mode setter/transition mutates the scene, so a cached
+ * overlay cannot ride the transition until the next 250ms timer tick. */
+static void DIRecNativeInvalidate367(id object) {
+    for (DIRecNativeSlot367 *slot in DIRecNativeSlots367.allObjects) {
+        if (object == slot.element || object == slot.host || object == slot.provider) {
+            DIRecNativeRestore367(slot); slot.hasCenter = NO;
+        }
+    }
+}
+static void DIRecNativeHookMode367(Class cls, NSString *name) {
+    SEL sel = NSSelectorFromString(name);
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m || method_getNumberOfArguments(m) != 3 || !DIRecNativeTypeIs367(m, 0, 'v')) return;
+    char type[64] = {}; method_getArgumentType(m, 2, type, sizeof(type));
+    const char *t = DIRecNativeType367(type);
+    if (!t || !t[0] || t[1] || !strchr("cCsSiIlLqQ", *t)) return;
+    if (!DIRecNativeBeginHook367(cls, sel)) return;
+    __block IMP original = NULL;
+    IMP replacement = NULL;
+#define DI_REC_MODE367(code, ctype) case code: replacement = imp_implementationWithBlock(^(id object, ctype mode) { \
+    BOOL main = [NSThread isMainThread] && !DIRecNativeBusy367; \
+    long long previous = -1; \
+    if (main && (!DIRecNativeInteger367(object, @"layoutMode", &previous) || previous != (long long)mode)) DIRecNativeInvalidate367(object); \
+    ((void (*)(id, SEL, ctype))original)(object, sel, mode); \
+    if (main) DIRecNativeRefresh367(); \
+}); break
+    switch (*t) {
+        DI_REC_MODE367('c', signed char); DI_REC_MODE367('C', unsigned char);
+        DI_REC_MODE367('s', short); DI_REC_MODE367('S', unsigned short);
+        DI_REC_MODE367('i', int); DI_REC_MODE367('I', unsigned int);
+        DI_REC_MODE367('l', long); DI_REC_MODE367('L', unsigned long);
+        DI_REC_MODE367('q', long long); DI_REC_MODE367('Q', unsigned long long);
+    }
+#undef DI_REC_MODE367
+    if (replacement) MSHookMessageEx(cls, sel, replacement, &original);
 }
 static BOOL DIRecNativeCandidate367(Class cls) {
     NSString *name = NSStringFromClass(cls);
@@ -342,7 +459,7 @@ static void DIRecNativeScan367(void) {
         if (![DIRecNativeHookKeys367 containsObject:diagKey]) {
             [DIRecNativeHookKeys367 addObject:diagKey];
             NSMutableArray *evidence = [NSMutableArray array];
-            for (NSString *name in @[@"elementIdentifier", @"element", @"representedElement", @"contentProvider", @"elementView", @"view", @"leadingView", @"trailingView", @"minimalView", @"detachedMinimalView", @"trailingTransformView", @"leadingTransformView", @"minimalTransformView", @"_layoutSceneViewInElementView:", @"contentProviderWillTransitionToSize:inContainerView:transitionCoordinator:", @"setElement:", @"setRepresentedElement:", @"trailingAnimationView"]) {
+            for (NSString *name in @[@"elementIdentifier", @"element", @"representedElement", @"contentProvider", @"elementView", @"view", @"leadingView", @"trailingView", @"minimalView", @"detachedMinimalView", @"trailingTransformView", @"leadingTransformView", @"minimalTransformView", @"_layoutSceneViewInElementView:", @"contentProviderWillTransitionToSize:inContainerView:transitionCoordinator:", @"setElement:", @"setRepresentedElement:", @"trailingAnimationView", @"layoutMode", @"setLayoutMode:", @"renderMode", @"setRenderMode:"]) {
                 Method method = class_getInstanceMethod(cls, NSSelectorFromString(name));
                 if (method) [evidence addObject:[NSString stringWithFormat:@"%@=%s", name, method_getTypeEncoding(method) ?: "?"]];
             }
@@ -361,6 +478,7 @@ static void DIRecNativeScan367(void) {
             DIRecNativeHookObject367(cls, @"setElement:", NO);
             DIRecNativeHookObject367(cls, @"setRepresentedElement:", NO);
         }
+        DIRecNativeHookMode367(cls, @"setLayoutMode:");
         DIRecNativeHookObject367(cls, @"_layoutSceneViewInElementView:", YES);
         DIRecNativeHookTransition367(cls);
     }

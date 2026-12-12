@@ -2,7 +2,7 @@ name: Build DriftIsland
 
 on:
   push:
-    branches: [fix/3.1.67-recording-right]
+    branches: [fix/3.1.68-recording-layout]
   workflow_dispatch:
     inputs:
       build-rootless:
@@ -18,7 +18,7 @@ permissions:
 # 注意 cancel-in-progress 必须为 false —— 设 true 时每个新 run 都会掐掉上一个,
 # 结果是"全都 cancelled, 一个产物都没有"(2.6.10 踩过的坑)。
 concurrency:
-  group: driftisland-3167-recording-two-slots
+  group: driftisland-3168-recording-two-slots
   cancel-in-progress: false
 
 jobs:
