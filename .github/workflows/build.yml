@@ -4,6 +4,12 @@ on:
   push:
     branches: [fix/3.1.66-recording-two-slots]
   workflow_dispatch:
+    inputs:
+      build-rootless:
+        description: 'Also build rootless (disabled for 3.1.66 test delivery)'
+        type: boolean
+        default: false
+        required: false
 
 permissions:
   contents: read
@@ -83,12 +89,14 @@ jobs:
           test "$(wc -c < "$DEST" | tr -d ' ')" = 8074856
 
       - name: Build rootless package
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.build-rootless == true }}
         run: |
           rm -rf .theos obj packages prefs/.theos helper/.theos
           make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless ARCHS="arm64 arm64e"
           mv packages/*.deb "packages/DriftIsland-${VERSION}-无根rootless-arm64-arm64e.deb"
 
       - name: Upload rootless package
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.build-rootless == true }}
         uses: actions/upload-artifact@v4
         with:
           name: driftisland-rootless
