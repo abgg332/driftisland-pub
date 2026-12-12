@@ -346,7 +346,7 @@ static void RLog(NSString *fmt, ...) {
     diLogWrite(out);
 }
 /* Shared source adapter diagnostics must enter the exported DriftIsland log. */
-void DIRecordingLog367(NSString *message) { RLog(@"[录屏右侧368] %@", message); }
+void DIRecordingLog367(NSString *message) { RLog(@"[录屏右侧369] %@", message); }
 #define DI_STEP(fmt, ...) RLog(fmt, ##__VA_ARGS__)
 
 /* ===== 3.0.21: 主线程停摆看门狗 + 阶段面包屑 =====

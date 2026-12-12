@@ -36,6 +36,8 @@ static void DIRecNativeRefresh367(void);
 static void DIRecNativeInvalidate367(id object);
 static char DIRecNativeOwnerKey367, DIRecNativeSlotKey367;
 static BOOL DIRecNativeBusy367, DIRecNativeInstalled367;
+static NSUInteger DIRecNativeLayoutDepth369;
+static BOOL DIRecNativeQueued369;
 static NSUInteger DIRecNativeLogCount367;
 static NSMutableSet<NSString *> *DIRecNativeHookKeys367;
 
@@ -208,12 +210,9 @@ static BOOL DIRecNativeContext367(DIRecNativeSlot367 *slot, NSString **reason) {
     for (UIView *view = host; view; view = view.superview) {
         if (view.hidden || view.alpha <= 0) { if (reason) *reason = @"hidden-host-chain"; return NO; }
     }
-    UIView *anchor = slot.anchor;
-    if (anchor && (DIRecNativeGet367(slot.element, @"minimalView") == anchor ||
-                   DIRecNativeGet367(slot.element, @"detachedMinimalView") == anchor)) {
-        if (reason) *reason = @"minimal-or-detached-role"; return NO;
-    }
-    if (reason) *reason = @"reference-mode2-trailing";
+    /* 369: minimalView/leadingView getters can alias the same accessory.
+     * Getter identity does NOT establish the current role. mode2 is canonical. */
+    if (reason) *reason = @"stable-reference-mode2-trailing";
     return YES;
 }
 static void DIRecNativeGateLog367(DIRecNativeSlot367 *slot, BOOL allowed, NSString *reason) {
@@ -228,12 +227,20 @@ static void DIRecNativeGateLog367(DIRecNativeSlot367 *slot, BOOL allowed, NSStri
         DIRecNativeGet367(slot.element, @"elementIdentifier"), slot.hasCenter, slot.overlay != nil]);
 }
 static void DIRecNativeObserve367(id provider, UIView *host, UIView *anchor);
+static void DIRecNativeQueue369(void) {
+    if (DIRecNativeQueued369) return;
+    DIRecNativeQueued369 = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        DIRecNativeQueued369 = NO;
+        DIRecNativeRefresh367();
+    });
+}
 
 static void DIRecNativeRefresh367(void) {
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{ DIRecNativeRefresh367(); }); return;
     }
-    if (DIRecNativeBusy367) return;
+    if (DIRecNativeBusy367 || DIRecNativeLayoutDepth369) { DIRecNativeQueue369(); return; }
     DIRecNativeBusy367 = YES;
     for (DIRecNativeSlot367 *slot in DIRecNativeSlots367.allObjects) {
         UIView *host = slot.host;
@@ -277,9 +284,16 @@ static void DIRecNativeRefresh367(void) {
             [host addSubview:slot.overlay];
             if (slot.logs++ < 8) DIRecNativeLog367([NSString stringWithFormat:@"slot active host=%@ native=%@ element=%@ identifier=%@ center=%@", NSStringFromClass(host.class), NSStringFromClass(slot.nativeView.class), NSStringFromClass([slot.element class]), DIRecNativeGet367(slot.element, @"elementIdentifier"), NSStringFromCGPoint(slot.center)]);
         }
-        DIRecRightApply367(slot.overlay);
-        slot.overlay.center = CGPointMake(slot.center.x + DIRecRightX367, slot.center.y + DIRecRightY367);
-        [host bringSubviewToFront:slot.overlay];
+        /* Never inherit a UIKit transition's animation duration for a newly
+         * created overlay (initial center is zero). Position atomically AFTER
+         * layout, using only the native model center in the same host space. */
+        [UIView performWithoutAnimation:^{
+            [CATransaction begin]; [CATransaction setDisableActions:YES];
+            DIRecRightApply367(slot.overlay);
+            slot.overlay.center = CGPointMake(slot.center.x + DIRecRightX367, slot.center.y + DIRecRightY367);
+            [host bringSubviewToFront:slot.overlay];
+            [CATransaction commit];
+        }];
         native = slot.nativeView;
         if (native && DIRecNativeUnder367(native, host)) {
             if (!slot.replacing) { slot.requestedHidden = native.hidden; slot.replacing = YES; }
@@ -318,7 +332,7 @@ static void DIRecNativeObserve367(id provider, UIView *host, UIView *anchor) {
     slot.element = element;
     if (provider != host) slot.provider = provider;
     if (anchor && DIRecNativeUnder367(anchor, host)) slot.anchor = anchor;
-    DIRecNativeRefresh367();
+    DIRecNativeQueue369();
 }
 static void DIRecNativeObserveView367(id element, id result, BOOL isHost) {
     if (!DIRecNativeRecording367(element) || ![result isKindOfClass:UIView.class]) return;
@@ -361,10 +375,13 @@ static void DIRecNativeHookLayout367(Class cls, NSString *name) {
     if (!m || method_getNumberOfArguments(m) != 2 || !DIRecNativeTypeIs367(m, 0, 'v') || !DIRecNativeBeginHook367(cls, sel)) return;
     __block IMP original = NULL;
     IMP replacement = imp_implementationWithBlock(^(UIView *object) {
+        BOOL main = [NSThread isMainThread];
+        if (main) ++DIRecNativeLayoutDepth369;
         ((void (*)(id, SEL))original)(object, sel);
-        if (DIRecNativeBusy367 || ![NSThread isMainThread]) return;
+        if (main) --DIRecNativeLayoutDepth369;
+        if (DIRecNativeBusy367 || !main) return;
         DIRecNativeObserve367(object, object, nil);
-        DIRecNativeRefresh367();
+        DIRecNativeQueue369();
     });
     MSHookMessageEx(cls, sel, replacement, &original);
 }
@@ -378,7 +395,7 @@ static void DIRecNativeHookObject367(Class cls, NSString *name, BOOL layoutArgum
         if (DIRecNativeBusy367 || ![NSThread isMainThread]) return;
         if (layoutArgument && [argument isKindOfClass:UIView.class]) DIRecNativeObserve367(object, argument, nil);
         else if ([object isKindOfClass:UIView.class]) DIRecNativeObserve367(object, object, nil);
-        DIRecNativeRefresh367();
+        DIRecNativeQueue369();
     });
     MSHookMessageEx(cls, sel, replacement, &original);
 }
@@ -390,15 +407,19 @@ static void DIRecNativeHookTransition367(Class cls) {
     if (strcmp(DIRecNativeType367(type), @encode(CGSize)) != 0 || !DIRecNativeBeginHook367(cls, sel)) return;
     __block IMP original = NULL;
     IMP replacement = imp_implementationWithBlock(^(id object, CGSize size, id container, id coordinator) {
-        if (!DIRecNativeBusy367 && [NSThread isMainThread]) DIRecNativeInvalidate367(object);
+        /* A size transition in the SAME mode2 must not destroy the layer.
+         * Actual mode exit is synchronously handled by setLayoutMode below. */
+        BOOL main = [NSThread isMainThread];
+        if (main) ++DIRecNativeLayoutDepth369;
         ((void (*)(id, SEL, CGSize, id, id))original)(object, sel, size, container, coordinator);
+        if (main) --DIRecNativeLayoutDepth369;
         if (DIRecNativeBusy367 || ![NSThread isMainThread]) return;
         if ([container isKindOfClass:UIView.class]) DIRecNativeObserve367(object, container, nil);
         for (NSString *name in @[@"elementView", @"view"]) {
             id view = DIRecNativeGet367(object, name);
             if ([view isKindOfClass:UIView.class]) DIRecNativeObserve367(object, view, nil);
         }
-        DIRecNativeRefresh367();
+        DIRecNativeQueue369();
     });
     MSHookMessageEx(cls, sel, replacement, &original);
 }
@@ -424,9 +445,9 @@ static void DIRecNativeHookMode367(Class cls, NSString *name) {
 #define DI_REC_MODE367(code, ctype) case code: replacement = imp_implementationWithBlock(^(id object, ctype mode) { \
     BOOL main = [NSThread isMainThread] && !DIRecNativeBusy367; \
     long long previous = -1; \
-    if (main && (!DIRecNativeInteger367(object, @"layoutMode", &previous) || previous != (long long)mode)) DIRecNativeInvalidate367(object); \
+    if (main && (long long)mode != 2 && (!DIRecNativeInteger367(object, @"layoutMode", &previous) || previous != (long long)mode)) DIRecNativeInvalidate367(object); \
     ((void (*)(id, SEL, ctype))original)(object, sel, mode); \
-    if (main) DIRecNativeRefresh367(); \
+    if (main) DIRecNativeQueue369(); \
 }); break
     switch (*t) {
         DI_REC_MODE367('c', signed char); DI_REC_MODE367('C', unsigned char);
