@@ -43,11 +43,7 @@ static void MRWRReport(NSString *state, NSDictionary *extra) {
     if (reportTimes.count > 64) [reportTimes removeAllObjects];
     reportTimes[fingerprint] = eventTime;
     if (!gRuntime) gRuntime = [NSMutableDictionary dictionary];
-    gRuntime[@"version"] = @"0.4.0"; // Preserve the supplied prefs status schema.
-    gRuntime[@"runtimeAdapter"] = @"DriftIsland-native-wavecolor-16-17";
-    gRuntime[@"nativeGeometryOnly"] = @YES;
-    gRuntime[@"backgroundAlwaysTransparent"] = @YES;
-    gRuntime[@"osMajor"] = @(NSProcessInfo.processInfo.operatingSystemVersion.majorVersion);
+    gRuntime[@"version"] = @"0.4.0";
     gRuntime[@"state"] = state;
     gRuntime[@"updatedAt"] = [NSDate date];
     gRuntime[@"process"] = NSProcessInfo.processInfo.processName ?: @"unknown";
@@ -105,21 +101,14 @@ static id MRWRObjectIvar(id object, const char *name) {
     return object_getIvar(object, ivar);
 }
 
-static NSArray<CALayer *> *MRWRExplicitBars(UIView *wave);
-static BOOL MRWRIsAncestor(CALayer *ancestor, CALayer *layer);
-
 static CALayer *MRWRBarsLayer(UIView *wave) {
     for (NSString *name in @[@"barsView", @"_barsView", @"barsContainerView", @"_barsContainerView", @"barsLayer", @"_barsLayer"]) {
         id object = MRWRObjectGetter(wave, name.UTF8String);
         if (!object && [name hasPrefix:@"_"]) object = MRWRObjectIvar(wave, name.UTF8String);
-        CALayer *layer = [object isKindOfClass:UIView.class] ? [(UIView *)object layer]
-                       : [object isKindOfClass:CALayer.class] ? object : nil;
-        if (layer && layer != wave.layer && MRWRIsAncestor(wave.layer, layer)) return layer;
+        if ([object isKindOfClass:UIView.class]) return [(UIView *)object layer];
+        if ([object isKindOfClass:CALayer.class]) return object;
     }
-    // iOS 16 compatibility: a verified native bars collection can be sufficient
-    // without a separate container. wave.layer is ONLY a coordinate reference;
-    // the renderer must never recursively scan it for candidate bars.
-    return MRWRExplicitBars(wave).count >= 2 ? wave.layer : nil;
+    return nil;
 }
 
 static BOOL MRWRIsAncestor(CALayer *ancestor, CALayer *layer) {
@@ -136,20 +125,6 @@ static BOOL MRWRFiniteRect(CGRect rect) {
            isfinite(rect.size.width) && isfinite(rect.size.height) &&
            rect.size.width > 0.05 && rect.size.height > 0.05;
 }
-
-// Visibility checks inspect the waveform/ancestors, never bar opacity: those
-// native source layers are deliberately suppressed after taking their geometry.
-static BOOL MRWRWaveVisible(UIView *wave) {
-    UIWindow *window = wave.window;
-    if (!window || !MRWRFiniteRect(wave.bounds)) return NO;
-    for (UIView *view = wave; view; view = view.superview) {
-        if (view.hidden || view.alpha <= 0.01 || view.layer.hidden || view.layer.opacity <= 0.01) return NO;
-    }
-    CGRect inWindow = [wave convertRect:wave.bounds toView:window];
-    return MRWRFiniteRect(inWindow) && CGRectIntersectsRect(inWindow, window.bounds);
-}
-
-static void MRWRRefresh(UIView *wave);
 
 static NSArray<UIColor *> *MRWRConfiguredColors(void) {
     return @[
@@ -168,8 +143,7 @@ static NSArray<CALayer *> *MRWRExplicitBars(UIView *wave) {
     for (id object in (NSArray *)objects) {
         CALayer *layer = [object isKindOfClass:UIView.class] ? [(UIView *)object layer]
                         : [object isKindOfClass:CALayer.class] ? object : nil;
-        if (layer && layer != wave.layer && MRWRIsAncestor(wave.layer, layer) &&
-            ![layers containsObject:layer]) [layers addObject:layer];
+        if (layer && MRWRIsAncestor(wave.layer, layer)) [layers addObject:layer];
         if (layers.count >= 256) break;
     }
     return layers;
@@ -219,11 +193,9 @@ static NSArray<UIColor *> *MRWRSampleArtwork(id artwork) {
 @property(nonatomic, strong) NSMapTable<CALayer *, MRWRLayerSnapshot *> *snapshots;
 @property(nonatomic, strong) id lastArtwork;
 @property(nonatomic, copy) NSArray<UIColor *> *artworkColors;
-@property(nonatomic) BOOL active, updating, reportedNoBars, visibilityCheckQueued;
+@property(nonatomic) BOOL active, updating, reportedNoBars;
 @property(nonatomic) CFTimeInterval lastReport;
 - (instancetype)initWithWave:(UIView *)wave bars:(CALayer *)bars;
-- (void)waitForVisibility;
-- (void)pauseForVisibility;
 - (void)start;
 - (void)stop;
 - (void)clearOverlay;
@@ -275,34 +247,8 @@ static void MRWRCollectBarLeaves(CALayer *parent, CALayer *overlay, CGSize size,
     return self;
 }
 
-- (void)waitForVisibility {
-    if (!self.active || self.visibilityCheckQueued || !self.wave.window) return;
-    self.visibilityCheckQueued = YES;
-    __weak MRWRWaveRenderer *weakSelf = self;
-    // No per-frame work while an attached ancestor is hidden. This also resumes
-    // after ancestor visibility changes that do not cause waveform layout.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        MRWRWaveRenderer *renderer = weakSelf;
-        if (!renderer) return;
-        renderer.visibilityCheckQueued = NO;
-        if (!renderer.active) return;
-        if (!renderer.wave.window || !MRWREnabled()) { [renderer stop]; return; }
-        if (MRWRWaveVisible(renderer.wave)) MRWRRefresh(renderer.wave);
-        else [renderer waitForVisibility];
-    });
-}
-
-- (void)pauseForVisibility {
-    [self.displayLink invalidate];
-    self.displayLink = nil;
-    [self clearOverlay];
-    [self waitForVisibility];
-}
-
 - (void)start {
     if (!self.active || self.displayLink) return;
-    if (!MRWRWaveVisible(self.wave)) { [self waitForVisibility]; return; }
     MRWRDisplayProxy *proxy = [MRWRDisplayProxy new];
     proxy.renderer = self;
     self.displayLink = [CADisplayLink displayLinkWithTarget:proxy selector:@selector(tick:)];
@@ -354,15 +300,11 @@ static void MRWRCollectBarLeaves(CALayer *parent, CALayer *overlay, CGSize size,
     CALayer *bars = self.bars;
     MRWRApplyTransparentBackground(wave);
     if (!wave || !bars || !wave.window || !MRWREnabled()) { [self stop]; return; }
-    if (!MRWRWaveVisible(wave)) { [self pauseForVisibility]; return; }
     self.updating = YES;
     NSMutableArray<CALayer *> *sources = [MRWRExplicitBars(wave) mutableCopy];
     if (sources.count < 2) {
         [sources removeAllObjects];
-        // wave.layer in the direct-bars path is a coordinate reference only.
-        // If private bars disappear, leave native rendering untouched.
-        if (bars != wave.layer && MRWRIsAncestor(wave.layer, bars))
-            MRWRCollectBarLeaves(bars, self.overlay, bars.bounds.size, 0, sources);
+        MRWRCollectBarLeaves(bars, self.overlay, bars.bounds.size, 0, sources);
     }
     if (sources.count < 2 || !MRWRFiniteRect(wave.bounds)) {
         [self clearOverlay];
@@ -446,7 +388,11 @@ static void MRWRCollectBarLeaves(CALayer *parent, CALayer *overlay, CGSize size,
     if (self.overlay.superlayer != waveLayer) [waveLayer addSublayer:self.overlay];
     NSHashTable<CALayer *> *suppress = [NSHashTable weakObjectsHashTable];
     for (CALayer *source in visibleSources) [suppress addObject:source];
+    id transparentValue = gPreferences[@"transparentBackground"];
+    BOOL transparent = [transparentValue respondsToSelector:@selector(boolValue)]
+                     ? [transparentValue boolValue] : YES;
     for (NSString *name in @[@"artworkLayer", @"artworkDimLayer", @"artworkLightenLayer", @"fallbackLayer", @"contentLayer"]) {
+        if (!transparent) continue;
         id layer = MRWRObjectGetter(wave, name.UTF8String);
         // Native content may itself hold the square bitmap. Once our independent
         // waveform is ready, hide that native backing without hiding the overlay.
@@ -462,8 +408,7 @@ static void MRWRCollectBarLeaves(CALayer *parent, CALayer *overlay, CGSize size,
     if (self.lastReport == 0 || now - self.lastReport >= 10) {
         self.lastReport = now;
         MRWRReport(@"applied", @{@"result": @"rendered", @"sourceCount": @(visibleSources.count),
-                                @"waveClass": NSStringFromClass(wave.class), @"mode": mode,
-                                @"barSource": bars == wave.layer ? @"explicitBars" : @"privateContainer"});
+                                @"waveClass": NSStringFromClass(wave.class), @"mode": mode});
     }
     self.updating = NO;
 }
@@ -559,9 +504,7 @@ static void MRWRInstallAvailableClasses(void) {
         if (![name hasPrefix:@"MRU"] || [name rangeOfString:@"Waveform"].location == NSNotFound ||
             ![cls isSubclassOfClass:UIView.class] || cls == primary) continue;
         if (class_getInstanceMethod(cls, sel_registerName("barsView")) ||
-            class_getInstanceVariable(cls, "_barsView") ||
-            class_getInstanceMethod(cls, sel_registerName("bars")) ||
-            class_getInstanceVariable(cls, "_bars")) MRWRHookClass(cls);
+            class_getInstanceVariable(cls, "_barsView")) MRWRHookClass(cls);
     }
     free(classes);
 }
@@ -595,8 +538,7 @@ static void MRWRPreferencesChanged(CFNotificationCenterRef center, void *observe
 __attribute__((constructor)) static void MRWRInitialize(void) {
     @autoreleasepool {
         NSString *process = NSProcessInfo.processInfo.processName;
-        if (![process isEqualToString:@"SpringBoard"] &&
-            ![process isEqualToString:@"MediaRemoteUI"]) return;
+        if (![process isEqualToString:@"SpringBoard"] && ![process isEqualToString:@"MediaRemoteUI"]) return;
         gPreferences = MRWRReadPreferences();
         gWaveViews = [NSHashTable weakObjectsHashTable];
         gHookedClasses = [NSMutableSet set];

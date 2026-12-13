@@ -57,16 +57,12 @@
     if (!wave) return;
     NSMutableArray<UIView *> *views = [NSMutableArray arrayWithObject:wave];
     NSMutableArray<CALayer *> *layers = [NSMutableArray array];
-    NSArray<CALayer *> *bars = MRWRExplicitBars(wave);
 
     // These are private containers belonging to the waveform, not its parent
     // media card. Do not traverse superviews or clear individual bar colors.
-    for (NSString *name in @[@"barsView", @"_barsView", @"barsContainerView", @"_barsContainerView"]) {
+    for (NSString *name in @[@"barsView", @"barsContainerView"]) {
         id object = MRWRObjectGetter(wave, name.UTF8String);
-        if (!object && [name hasPrefix:@"_"]) object = MRWRObjectIvar(wave, name.UTF8String);
-        if ([object isKindOfClass:UIView.class] &&
-            MRWRIsAncestor(wave.layer, [(UIView *)object layer]) &&
-            ![bars containsObject:[(UIView *)object layer]] && ![views containsObject:object]) {
+        if ([object isKindOfClass:UIView.class] && ![views containsObject:object]) {
             [views addObject:object];
         }
     }
@@ -76,8 +72,7 @@
     for (NSString *name in @[@"barsLayer", @"contentLayer", @"artworkLayer",
                               @"artworkDimLayer", @"artworkLightenLayer", @"fallbackLayer"]) {
         id object = MRWRObjectGetter(wave, name.UTF8String);
-        if ([object isKindOfClass:CALayer.class] && MRWRIsAncestor(wave.layer, object) &&
-            ![bars containsObject:object] && ![layers containsObject:object]) {
+        if ([object isKindOfClass:CALayer.class] && ![layers containsObject:object]) {
             [layers addObject:object];
         }
     }
@@ -152,10 +147,7 @@ static void MRWRApplyTransparentBackground(UIView *wave) {
         dispatch_async(dispatch_get_main_queue(), ^{ MRWRApplyTransparentBackground(weakWave); });
         return;
     }
-    // Permanent default on iOS 16/17. Legacy preference keys remain readable
-    // for UI compatibility, but neither color enablement nor the old background
-    // switch is allowed to reintroduce the black native container background.
-    // Apply even before attachment so the first visible frame is transparent.
+    // Requested permanent default: no background switch or color-enable gate.
     MRWRTransparentBackground *state = objc_getAssociatedObject(wave, &kMRWRTransparentBackgroundKey);
     if (!state) {
         state = [[MRWRTransparentBackground alloc] initWithWave:wave];

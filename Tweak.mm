@@ -2077,6 +2077,7 @@ static void diDumpWindowsForVolume(void) {
 @end
 
 #include "DIIslandBackground324.inc"
+#include "DIStarBackground371.inc"
 
 #pragma mark - 2.7.0 换壁纸视图
 
@@ -7464,6 +7465,7 @@ static void diContLayoutHook(id self, SEL _cmd) {
     if (diOrigContLayout) diOrigContLayout(self, _cmd);
     diContMaybeScan((UIView *)self);
     diDirectBackgroundHost324((UIView *)self);
+    diStarHost371((UIView *)self);
     UIView *host=(UIView *)self;
     if(diIsIOS17Up() && diContainerVisiblyShown(host) && diIsNowPlayingHostCached(host)){
         CGSize size=host.bounds.size;BOOL playingPub=mrQueryOK?musicPlaying:AVAudioSession.sharedInstance.isOtherAudioPlaying;
@@ -7476,6 +7478,7 @@ static void diContDMWHook(id self, SEL _cmd) {
     if (diOrigContDMW) diOrigContDMW(self, _cmd);
     diContMaybeScan((UIView *)self);
     diDirectBackgroundHost324((UIView *)self);
+    diStarHost371((UIView *)self);
 }
 static void diGainInstallHook(void) {
     /* 2.8.33: 两类黑层各自一个 done 标志 —— 私有类加载有先后, 任一类晚到时
@@ -13161,6 +13164,7 @@ static void visibilityTick(void) {
     refreshPrefs();
     diPlayRatePoll();diSpinSync352();
     diDirectBackgroundTick324();
+    diStarTick371();
     diLockAvatarRefresh338();
     @try { diISPublishFxParams(); } @catch (__unused NSException *e) {}
     static CFAbsoluteTime tMR; // CPU 优化: MediaRemote 查询 1秒一次(检测音乐停止够快)
@@ -13305,6 +13309,7 @@ static void pauseAllUnderWindows(void) { // 立即暂停所有视频层/帧率�
     diLockAvatarStop338();
     // 324 introduced a distinct UIView/player pair not covered by DIVideoView.
     for(DIIslandBackground324 *surface in diBackgrounds324.allObjects)[surface stop];
+    diStarStop371();
     for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
         if (![s isKindOfClass:[UIWindowScene class]]) continue;
         for (UIWindow *w in ((UIWindowScene *)s).windows) {
@@ -13400,6 +13405,7 @@ static void diSetDisplayOff328(BOOL off){
     }else if(!gLocked){
         if(gTickTimer && gTickSuspended){dispatch_resume(gTickTimer);gTickSuspended=NO;}
         diDirectBackgroundTick324();
+    diStarTick371();
         RLog(@"[亮屏328] 按宿主可见性恢复；锁定状态仍保持暂停");
     }
 }
