@@ -1667,10 +1667,11 @@ static void diWriteColors(NSArray<NSString *> *colors) {
         DI_ADD([self switchSpec:@"总开关" key:@"enabled" def:@NO]);
         /* 3.1.70: 药丸黑底默认隐藏，不再提供独立开关。 */
         DI_ADD([self switchSpec:@"隐藏小岛" key:@"hideNoMusic" def:@NO]);
-        /* 3.1.78: 星空背景 —— 总开关(显示/隐藏) + 三款式按钮(点选, 当前款带✓)
+
+        /* ---- 3.1.79: 星空背景 —— 独立一组(与小岛素材/展开素材平级), 开关+三款式按钮放一起 ----
            款式一=吹散星空(清风岛原版粒子); 款式二=繁星星空(StarEmitter); 款式三=流星星空(闪烁繁星+随机流星)。 */
-        DI_ADD([self switchSpec:@"星空背景" key:@"starBackgroundOn" def:@NO]);
-        DI_ADD([self groupSpec:@"背景款式 —— 点击切换(当前款打✓)" footer:nil]);
+        DI_ADD([self groupSpec:@"星空背景" footer:@"点击款式切换，当前款打✓"]);
+        DI_ADD([self switchSpec:@"星空背景显示" key:@"starBackgroundOn" def:@NO]);
         {
             NSInteger curStar = [self starStyleValue];
             DI_ADD([self buttonSpec:(curStar == 1 ? @"✓ 吹散星空" : @"吹散星空") action:@selector(onStarStyleOne:)]);
