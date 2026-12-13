@@ -8185,8 +8185,47 @@ static void diInstallGeometryWatch(void) {
 static void diFlowTickerSetInterval(float sec);
 static void diBarTickerSetInterval(float sec);
 
+/* ============ 3.1.74: 星空背景开关(内嵌清风岛原版粒子层) ============
+   清风岛 DynamiclslandCustomMade.dylib 以原版二进制整套内嵌、原样注入 SpringBoard,
+   它的星空粒子渲染逻辑(CustomMadefireView + starEmitterLayer)一字未改 —— 显示逻辑 100% 原版。
+   它本身不读任何偏好、装上即生效, 所以这里通过遍历视图树找到它挂载的星空视图,
+   按 "星空背景"(starBackgroundOn) 开关设置 hidden: 开=显示原版星空, 关=隐藏。
+   不碰它内部的 CAEmitterLayer, 因此不影响粒子动画本身。 */
+static BOOL diStarGateOn(void) {
+    return pBool(@"starBackgroundOn", NO);
+}
+static void diStarGateWalk(UIView *root, BOOL on, int depth) {
+    if (!root || depth > 18) return;
+    Class starCls = objc_getClass("CustomMadefireView");
+    NSString *cn = NSStringFromClass(root.class);
+    BOOL isStar = NO;
+    if (starCls && [root isKindOfClass:starCls]) isStar = YES;
+    if (!isStar && [cn containsString:@"CustomMadefire"]) isStar = YES;  // 兜底: 混淆 subclasses
+    if (isStar) {
+        if (root.hidden == on) {  // on=YES → 需要 hidden=NO; on=NO → 需要 hidden=YES
+            root.hidden = !on;
+        }
+    }
+    for (UIView *sub in root.subviews) diStarGateWalk(sub, on, depth + 1);
+}
+static void diStarGateApply(void) {
+    if (!NSThread.isMainThread) { dispatch_async(dispatch_get_main_queue(), ^{ diStarGateApply(); }); return; }
+    BOOL on = diStarGateOn();
+    diForEachWindow(^(UIWindow *w){ diStarGateWalk(w, on, 0); });
+    static BOOL lastOn = YES;
+    static CFTimeInterval lastLog = 0;
+    if (on != lastOn || CACurrentMediaTime() - lastLog > 20) {
+        RLog(@"[星空374] 星空背景开关=%d, 已应用(清风岛原版粒子层)", on);
+        lastOn = on; lastLog = CACurrentMediaTime();
+    }
+}
+
 static void diFlowTick(void) {
     /* 2.8.4 功耗: 空闲自动降频(见 diFlowTickerSetInterval) */
+    /* 3.1.74: 星空开关低频兜底巡检(每 2 秒)。开关变更时 prefsChanged 会立即调一次。 */
+    static CFTimeInterval starNext = 0;
+    CFTimeInterval nowStar = CACurrentMediaTime();
+    if (nowStar >= starNext) { starNext = nowStar + 2.0; diStarGateApply(); }
     static int idle;
     BOOL active = NO;
     if (notifyColorOn && notifyFlowOn) {
@@ -13491,6 +13530,8 @@ static void prefsChanged(CFNotificationCenterRef, void *, CFStringRef, const voi
     gFramesDirty = YES; // 偏好变更(可能换了素材文件夹): 立即重扫
     gMaskGen++;         // 2.6.12: 让遮罩重新读图(设置页刚换了素材)
     diExportMaskSoon();
+    /* 3.1.74: 星空开关切换即时生效 */
+    dispatch_async(dispatch_get_main_queue(), ^{ @try { diStarGateApply(); } @catch (...) {} });
     /* 2.8.93: 一次拖动会连着来几十条通知, 以前每条都跑一遍全量刷新
        (全窗口走树 + 重建壁纸/视频层 + 重绘所有锁屏卡片) → 主线程堆死 → 安全模式。
        现在 0.18s 内只认一次, 停下来再刷; 开关/换素材的即时性不受影响。 */
@@ -19674,6 +19715,10 @@ __attribute__((constructor)) static void init(void) {
                                dispatch_get_main_queue(), ^{ @try { diHostPubInstall(); } @catch (...) {} });
                 diStartFlowTicker(); // 流光常驻驱动(岛静止时也能流动)
                 diStartBarFlowTicker(); // 2.5.11: 横条流光心跳(与文字同一套相位驱动)
+                /* 3.1.74: 星空开关 —— 启动后延迟应用(等清风岛星空视图挂载) */
+                for (int stSec : {2, 6, 15})
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)stSec * NSEC_PER_SEC),
+                                   dispatch_get_main_queue(), ^{ @try { diStarGateApply(); } @catch (...) {} });
             } @catch (NSException *e) {
                 RLog(@"启动初始化异常: %@ — %@", e.name, e.reason);
             }

@@ -1647,6 +1647,8 @@ static void diWriteColors(NSArray<NSString *> *colors) {
         DI_ADD([self switchSpec:@"总开关" key:@"enabled" def:@NO]);
         /* 3.1.70: 药丸黑底默认隐藏，不再提供独立开关。 */
         DI_ADD([self switchSpec:@"隐藏小岛" key:@"hideNoMusic" def:@NO]);
+        /* 3.1.74: 星空背景 —— 内嵌清风岛原版星空粒子层, 用此开关控制显示/隐藏。 */
+        DI_ADD([self switchSpec:@"星空背景" key:@"starBackgroundOn" def:@NO]);
 
         /* ---- 小岛素材 ---- */
         DI_ADD([self groupSpec:@"小岛素材" footer:nil]);
