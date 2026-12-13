@@ -1451,6 +1451,26 @@ static void diPrefsReloadCB(CFNotificationCenterRef center, void *observer, CFSt
     return s;
 }
 
+/* 3.1.76: 星空背景款式切换 —— 参考 ringModeSpec 可用写法。
+   PSSegmentCell 必须用专用 getter 返回 NSNumber, 且与 values(@[@1,@2]) 类型一致;
+   否则像旧版那样 default 用字符串 @"1" 会在 values 里匹配不到索引 → 渲染空白/点不动。 */
+- (id)readStarStyle:(PSSpecifier *)sp {
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
+    id v = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("starBgStyle"), (__bridge CFStringRef)kDomain));
+    NSInteger s = [v respondsToSelector:@selector(integerValue)] ? [v integerValue] : 1;
+    return @(s == 2 ? 2 : 1);
+}
+- (PSSpecifier *)starStyleSpec {
+    PSSpecifier *sp = [PSSpecifier preferenceSpecifierNamed:@"背景款式" target:self
+        set:@selector(setPreferenceValue:specifier:) get:@selector(readStarStyle:)
+        detail:nil cell:PSSegmentCell edit:nil];
+    [sp setProperty:@"starBgStyle" forKey:@"key"];
+    [sp setProperty:kDomain forKey:@"defaults"];
+    [sp setProperty:@[@1, @2] forKey:@"values"];
+    [sp setProperty:@[@"款式一", @"款式二"] forKey:@"titlesValues"];
+    return sp;
+}
+
 - (PSSpecifier *)groupSpec:(NSString *)header footer:(NSString *)footer {
     PSSpecifier *s = [PSSpecifier preferenceSpecifierNamed:header target:nil
         set:NULL get:NULL detail:nil cell:PSGroupCell edit:nil];
@@ -1647,14 +1667,9 @@ static void diWriteColors(NSArray<NSString *> *colors) {
         DI_ADD([self switchSpec:@"总开关" key:@"enabled" def:@NO]);
         /* 3.1.70: 药丸黑底默认隐藏，不再提供独立开关。 */
         DI_ADD([self switchSpec:@"隐藏小岛" key:@"hideNoMusic" def:@NO]);
-        /* 3.1.75: 星空背景 —— 总开关(显示/隐藏) + 款式切换(款式一 清风岛原版 / 款式二 StarEmitter) */
+        /* 3.1.76: 星空背景 —— 总开关(显示/隐藏) + 款式切换(款式一 清风岛原版 / 款式二 StarEmitter) */
         DI_ADD([self switchSpec:@"星空背景" key:@"starBackgroundOn" def:@NO]);
-        {
-            NSArray *starTitles = @[@"款式一", @"款式二"];
-            NSArray *starValues = @[@1, @2];
-            DI_ADD([self segmentedSpec:@"背景款式" key:@"starBgStyle"
-                                titles:starTitles values:starValues def:@"1"]);
-        }
+        DI_ADD([self starStyleSpec]);
 
         /* ---- 小岛素材 ---- */
         DI_ADD([self groupSpec:@"小岛素材" footer:nil]);

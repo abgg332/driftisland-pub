@@ -8195,30 +8195,88 @@ static void diBarTickerSetInterval(float sec);
               款式二直接 removeFromSuperlayer(hook 会在下次 layout 按当前款式重建); 巡检补刀。 */
 static NSString *const kDIStarName = @"StarEmitter";
 
+/* 3.1.76: 星空开关专用实时读取 —— 绕开 diPrefSyncOwn 的"启动后15秒不同步"门禁。
+   用户注销后立刻测试时, 全局 pBool 可能还读到旧缓存(星空开关=1), 导致关闭不生效。
+   这里独立同步(0.5s 节流), 保证注销后最多 0.6s 读到最新开关值。 */
+static CFTimeInterval gDIStarPrefSyncTs = 0;
+static void diStarPrefSync(void) {
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now - gDIStarPrefSyncTs < 0.5) return;
+    gDIStarPrefSyncTs = now;
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
+}
 static BOOL diStarOn(void) {
-    return pBool(@"starBackgroundOn", NO);
+    diStarPrefSync();
+    id v = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("starBackgroundOn"), (__bridge CFStringRef)kDomain));
+    return v ? [v boolValue] : NO;
 }
 static NSInteger diStarStyle(void) {
-    NSInteger s = pInt(@"starBgStyle", 1);
+    diStarPrefSync();
+    id v = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("starBgStyle"), (__bridge CFStringRef)kDomain));
+    NSInteger s = v ? [v integerValue] : 1;
     return (s == 2) ? 2 : 1;
 }
 
-/* --- 款式一: 清风岛 CustomMadefireView (alpha 隐藏, 可逆, 巡检压制) --- */
+/* --- 款式一: 清风岛星空视图 ---
+   3.1.76 关键修复: 清风岛是强混淆商业 dylib, 真类名是 dtjenlDTwtNOsWCf(日志实证),
+   "CustomMadefireView" 只是它内部 selector 字符串(如 setCustomMadefireView:), objc_getClass 永远返回 nil!
+   旧版据此匹配 → 永远命中不到 → 关闭无效。改为:
+     (1) 用真实混淆类名精确识别(内嵌版本固定, 混淆名固定);
+     (2) 结构特征兜底: view 的 layer 上挂有 >=2 个 CAEmitterLayer(清风岛 star/snow/emitter 三层);
+     (3) 关闭时既隐藏 view(alpha=0+hidden), 又清掉其 layer 上所有 emitter 的 cells(粒子立即熄灭),
+         双保险 —— 即使清风岛在 didMoveToSuperview/layoutSubviews 里 setHidden:NO/重建,
+         巡检(0.6s)也会持续压制。 */
+static BOOL diStarIsQingfengView(UIView *v) {
+    if (!v) return NO;
+    /* (1) 真实混淆类名(3 个类都是清风岛的, 命一即可) —— 主识别, 开销最小 */
+    static Class clsStar = Nil, clsA = Nil, clsB = Nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        clsStar = objc_getClass("dtjenlDTwtNOsWCf");
+        clsA    = objc_getClass("bobVTrWQCdWCwtwg");
+        clsB    = objc_getClass("uowqCetEPicDKBsh");
+    });
+    if ((clsStar && [v isKindOfClass:clsStar]) ||
+        (clsA && [v isKindOfClass:clsA]) ||
+        (clsB && [v isKindOfClass:clsB])) return YES;
+    /* (2) 名字兜底匹配混淆串前缀(廉价) */
+    NSString *cn = NSStringFromClass([v class]);
+    if ([cn rangeOfString:@"dtjenl"].location != NSNotFound ||
+        [cn rangeOfString:@"bobVTr"].location != NSNotFound ||
+        [cn rangeOfString:@"uowqCe"].location != NSNotFound) return YES;
+    /* (3) 结构兜底: 仅对挂在灵动岛容器子树(含 emitter 的 view)做, 避免全局误伤。
+       单个 view 上 >=3 个 CAEmitterLayer 是清风岛 star/snow/emitter 三层特征。 */
+    int emitters = 0;
+    for (CALayer *sl in v.layer.sublayers) {
+        if ([sl isKindOfClass:[CAEmitterLayer class]]) emitters++;
+        if (emitters >= 3) break;
+    }
+    if (emitters >= 3) return YES;
+    return NO;
+}
+
+/* 清掉一个 CALayer 子树里所有 CAEmitterLayer 的 cells(粒子熄灭), 不动 layer 本身(避免与清风岛重建打架) */
+static void diStarQuenchEmitters(CALayer *layer) {
+    for (CALayer *sl in layer.sublayers) {
+        if ([sl isKindOfClass:[CAEmitterLayer class]]) {
+            ((CAEmitterLayer *)sl).emitterCells = nil;
+        }
+        diStarQuenchEmitters(sl);
+    }
+}
+/* 恢复清风岛粒子: 由它自己的 layoutSubviews 重建; 这里只在需要时把隐藏位还原 */
+static int gDIStarQFGHits = 0;  // 3.1.76 诊断: 本轮识别到的清风岛星空 view 数
 static void diStarQingfengWalk(UIView *root, BOOL show, int depth) {
     if (!root || depth > 22) return;
-    Class starCls = objc_getClass("CustomMadefireView");
-    NSString *cn = NSStringFromClass([root class]);
-    BOOL isStar = NO;
-    if (starCls && [root isKindOfClass:starCls]) isStar = YES;
-    if (!isStar && [cn rangeOfString:@"CustomMadefire"].location != NSNotFound) isStar = YES;
-    if (isStar) {
-        /* 清风岛自己会把 hidden 设回 NO, 但从不改 alpha —— 用 alpha 作稳定隐藏位。 */
+    if (diStarIsQingfengView(root)) {
+        gDIStarQFGHits++;
         if (show) {
             if (root.alpha < 0.5) root.alpha = 1.0;
             if (root.hidden) root.hidden = NO;
         } else {
             if (root.alpha > 0.01) root.alpha = 0.0;
             if (!root.hidden) root.hidden = YES;
+            diStarQuenchEmitters(root.layer);  // 熄灭粒子, 双保险
         }
     }
     for (UIView *sub in root.subviews) diStarQingfengWalk(sub, show, depth + 1);
@@ -8319,7 +8377,7 @@ static void diStarHookInstall(void) {
     gDIStarOrigLayout = method_getImplementation(m);
     MSHookMessageEx(c, @selector(layoutSubviews), (IMP)diStarHookedLayout, (IMP *)&gDIStarOrigLayout);
     gDIStarHookInstalled = YES;
-    RLog(@"[星空375] StarEmitter layout hook 已装(orig=%@)", gDIStarOrigLayout ? @"有" : @"无");
+    RLog(@"[星空376] StarEmitter layout hook 已装(orig=%@)", gDIStarOrigLayout ? @"有" : @"无");
 }
 
 /* 遍历当前所有 ContentView, 主动触发一次 layout 让 hook 重建/移除 */
@@ -8343,15 +8401,17 @@ static void diStarGateApply(void) {
     BOOL on = diStarOn();
     NSInteger style = diStarStyle();
     diStarHookInstall();
-    /* 款式一: 清风岛星空 —— 开且款式1 显示, 否则 alpha=0 隐藏 */
+    /* 款式一: 清风岛星空 —— 开且款式1 显示, 否则 alpha=0 + 熄灭 emitter */
     BOOL showQ = (on && style == 1);
+    gDIStarQFGHits = 0;
     diForEachWindow(^(UIWindow *w){ diStarQingfengWalk(w, showQ, 0); });
+    int hits = gDIStarQFGHits;
     /* 款式二: StarEmitter —— 开且款式2 由 hook 建, 否则全清 */
     if (on && style == 2) diStarContentViewsLayout();
     else diStarEmitterPurgeAll();
     static BOOL lastOn = YES; static NSInteger lastStyle = 1; static CFTimeInterval lastLog = 0;
     if (on != lastOn || style != lastStyle || CACurrentMediaTime() - lastLog > 20) {
-        RLog(@"[星空375] 星空开关=%d 款式=%ld (1=清风岛 2=StarEmitter), 已应用", on, (long)style);
+        RLog(@"[星空376] 星空开关=%d 款式=%ld (1=清风岛 2=StarEmitter), 星空视图命中=%d, 已应用", on, (long)style, hits);
         lastOn = on; lastStyle = style; lastLog = CACurrentMediaTime();
     }
 }
