@@ -8185,47 +8185,183 @@ static void diInstallGeometryWatch(void) {
 static void diFlowTickerSetInterval(float sec);
 static void diBarTickerSetInterval(float sec);
 
-/* ============ 3.1.74: 星空背景开关(内嵌清风岛原版粒子层) ============
-   清风岛 DynamiclslandCustomMade.dylib 以原版二进制整套内嵌、原样注入 SpringBoard,
-   它的星空粒子渲染逻辑(CustomMadefireView + starEmitterLayer)一字未改 —— 显示逻辑 100% 原版。
-   它本身不读任何偏好、装上即生效, 所以这里通过遍历视图树找到它挂载的星空视图,
-   按 "星空背景"(starBackgroundOn) 开关设置 hidden: 开=显示原版星空, 关=隐藏。
-   不碰它内部的 CAEmitterLayer, 因此不影响粒子动画本身。 */
-static BOOL diStarGateOn(void) {
+/* ============ 3.1.75: 星空背景系统(两款式 + 真开关) ============
+   星空调 starBackgroundOn = 总显示/隐藏; 款式 starBgStyle = 1(款式一 清风岛原版星空) / 2(款式二 StarEmitter)。
+   款式一: 内嵌清风岛原版 dylib(CustomMadefireView + starEmitterLayer), 显示逻辑原封不动。
+   款式二: 「灵动岛星空背景」的 StarEmitter 逻辑用源码 1:1 重写进本 tweak ——
+           hook _SBSystemApertureContainerViewContentView.layoutSubviews, 用 CAEmitterLayer 画 5 色星空,
+           参数与原包逐项一致, 完全不依赖 Flex 3 / 不内嵌那个第三方 dylib。
+   关闭/切换: 款式一用 alpha=0+hidden(可逆, 清风岛 layout 只会 setHidden:NO 不改 alpha);
+              款式二直接 removeFromSuperlayer(hook 会在下次 layout 按当前款式重建); 巡检补刀。 */
+static NSString *const kDIStarName = @"StarEmitter";
+
+static BOOL diStarOn(void) {
     return pBool(@"starBackgroundOn", NO);
 }
-static void diStarGateWalk(UIView *root, BOOL on, int depth) {
-    if (!root || depth > 18) return;
+static NSInteger diStarStyle(void) {
+    NSInteger s = pInt(@"starBgStyle", 1);
+    return (s == 2) ? 2 : 1;
+}
+
+/* --- 款式一: 清风岛 CustomMadefireView (alpha 隐藏, 可逆, 巡检压制) --- */
+static void diStarQingfengWalk(UIView *root, BOOL show, int depth) {
+    if (!root || depth > 22) return;
     Class starCls = objc_getClass("CustomMadefireView");
-    NSString *cn = NSStringFromClass(root.class);
+    NSString *cn = NSStringFromClass([root class]);
     BOOL isStar = NO;
     if (starCls && [root isKindOfClass:starCls]) isStar = YES;
-    if (!isStar && [cn containsString:@"CustomMadefire"]) isStar = YES;  // 兜底: 混淆 subclasses
+    if (!isStar && [cn rangeOfString:@"CustomMadefire"].location != NSNotFound) isStar = YES;
     if (isStar) {
-        if (root.hidden == on) {  // on=YES → 需要 hidden=NO; on=NO → 需要 hidden=YES
-            root.hidden = !on;
+        /* 清风岛自己会把 hidden 设回 NO, 但从不改 alpha —— 用 alpha 作稳定隐藏位。 */
+        if (show) {
+            if (root.alpha < 0.5) root.alpha = 1.0;
+            if (root.hidden) root.hidden = NO;
+        } else {
+            if (root.alpha > 0.01) root.alpha = 0.0;
+            if (!root.hidden) root.hidden = YES;
         }
     }
-    for (UIView *sub in root.subviews) diStarGateWalk(sub, on, depth + 1);
+    for (UIView *sub in root.subviews) diStarQingfengWalk(sub, show, depth + 1);
 }
+
+/* --- 款式二: StarEmitter layer 操作 --- */
+static void diStarEmitterRemoveFrom(CALayer *host) {
+    for (CALayer *sl in [host.sublayers copy]) {
+        if ([[sl name] isEqualToString:kDIStarName]) {
+            [sl removeFromSuperlayer];
+        }
+    }
+}
+/* 递归清掉视图树里所有 StarEmitter layer(关/切款式时补刀) */
+static void diStarEmitterPurgeLayer(CALayer *layer) {
+    for (CALayer *sl in [layer.sublayers copy]) {
+        if ([[sl name] isEqualToString:kDIStarName]) [sl removeFromSuperlayer];
+        else diStarEmitterPurgeLayer(sl);
+    }
+}
+static void diStarEmitterPurgeAll(void) {
+    diForEachWindow(^(UIWindow *w){ diStarEmitterPurgeLayer(w.layer); });
+}
+
+/* 1:1 重写新包: 在 host 上构建/更新 StarEmitter layer */
+static void diStarEmitterBuild(UIView *host) {
+    CGRect b = host.bounds;
+    CALayer *hl = host.layer;
+    if (b.size.height < 45.0) { diStarEmitterRemoveFrom(hl); return; }  // 原包门禁: 高度<45 不显示
+    for (CALayer *sl in hl.sublayers) {
+        if ([[sl name] isEqualToString:kDIStarName]) return;  // 原包去重: 已存在则不重复创建
+    }
+    /* 4x4 白色圆点 CGImage(原包 UIGraphicsBeginImageContextWithOptions + CGContextFillEllipseInRect) */
+    CGImageRef dot = NULL;
+    UIGraphicsBeginImageContextWithOptions(CGSizeMake(4, 4), NO, 0);
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    if (ctx) {
+        [[UIColor whiteColor] setFill];
+        CGContextFillEllipseInRect(ctx, CGRectMake(0, 0, 4, 4));
+        UIImage *dotImg = UIGraphicsGetImageFromCurrentImageContext();
+        dot = dotImg.CGImage;
+    }
+    UIGraphicsEndImageContext();
+    if (!dot) return;
+
+    /* 5 色(原包颜色常量): 白 / (0.8,0.9,1) / (1,0.95,0.8) / (0.9,0.9,1) / (0.85,0.95,0.9) */
+    NSArray *colors = @[
+        [UIColor colorWithRed:1.00 green:1.00 blue:1.00 alpha:1.0],
+        [UIColor colorWithRed:0.80 green:0.90 blue:1.00 alpha:1.0],
+        [UIColor colorWithRed:1.00 green:0.95 blue:0.80 alpha:1.0],
+        [UIColor colorWithRed:0.90 green:0.90 blue:1.00 alpha:1.0],
+        [UIColor colorWithRed:0.85 green:0.95 blue:0.90 alpha:1.0]
+    ];
+    NSMutableArray *cells = [NSMutableArray arrayWithCapacity:5];
+    for (UIColor *col in colors) {
+        CAEmitterCell *cell = [CAEmitterCell emitterCell];
+        cell.contents = (__bridge id)dot;
+        cell.birthRate = 10.0;
+        cell.lifetime = 10.0;
+        cell.velocity  = 0.0;
+        cell.scale = 0.1;
+        cell.scaleRange = 0.01;
+        cell.alphaSpeed = arc4random_uniform(2) ? 0.2 : -0.2;  // 原包: 随机 ±0.2
+        cell.alphaRange = 0.4;
+        cell.color = col.CGColor;
+        cell.emissionRange = 6.283185307179586;  // 2π 全向
+        [cells addObject:cell];
+    }
+    CAEmitterLayer *layer = [CAEmitterLayer layer];
+    layer.name = kDIStarName;
+    layer.emitterPosition = CGPointMake(b.size.width * 0.5, b.size.height * 0.5);
+    layer.emitterSize = CGSizeMake(b.size.width, b.size.height);
+    layer.emitterShape = @"rectangle";   // = kCAEmitterLayerRectangle
+    layer.emitterMode = @"surface";      // = kCAEmitterLayerSurface
+    layer.renderMode = @"oldestFirst";   // = kCAEmitterLayerOldestFirst
+    layer.emitterCells = cells;
+    [hl insertSublayer:layer atIndex:0];  // 原包插到最底, 不挡岛内容
+}
+
+/* hook _SBSystemApertureContainerViewContentView.layoutSubviews (原包同款挂载点) */
+static IMP gDIStarOrigLayout = NULL;
+static BOOL gDIStarHookInstalled = NO;
+static void diStarHookedLayout(id self, SEL _cmd) {
+    if (gDIStarOrigLayout) ((void (*)(id, SEL))gDIStarOrigLayout)(self, _cmd);
+    @try {
+        UIView *v = (UIView *)self;
+        BOOL show = diStarOn() && diStarStyle() == 2;
+        if (show) diStarEmitterBuild(v);
+        else diStarEmitterRemoveFrom(v.layer);
+    } @catch (__unused NSException *e) {}
+}
+static void diStarHookInstall(void) {
+    if (gDIStarHookInstalled) return;
+    Class c = objc_getClass("_SBSystemApertureContainerViewContentView");
+    if (!c) return;
+    Method m = class_getInstanceMethod(c, @selector(layoutSubviews));
+    if (!m) return;
+    gDIStarOrigLayout = method_getImplementation(m);
+    MSHookMessageEx(c, @selector(layoutSubviews), (IMP)diStarHookedLayout, (IMP *)&gDIStarOrigLayout);
+    gDIStarHookInstalled = YES;
+    RLog(@"[星空375] StarEmitter layout hook 已装(orig=%@)", gDIStarOrigLayout ? @"有" : @"无");
+}
+
+/* 遍历当前所有 ContentView, 主动触发一次 layout 让 hook 重建/移除 */
+static void diStarContentViewsLayout(void) {
+    Class c = objc_getClass("_SBSystemApertureContainerViewContentView");
+    if (!c) return;
+    diForEachWindow(^(UIWindow *w) {
+        NSMutableArray *q = [NSMutableArray arrayWithObject:w];
+        int budget = 200;
+        while (q.count && budget-- > 0) {
+            UIView *node = q.firstObject;
+            [q removeObjectAtIndex:0];
+            if ([node isKindOfClass:c]) { [node setNeedsLayout]; [node layoutIfNeeded]; }
+            for (UIView *s in node.subviews) [q addObject:s];
+        }
+    });
+}
+
 static void diStarGateApply(void) {
     if (!NSThread.isMainThread) { dispatch_async(dispatch_get_main_queue(), ^{ diStarGateApply(); }); return; }
-    BOOL on = diStarGateOn();
-    diForEachWindow(^(UIWindow *w){ diStarGateWalk(w, on, 0); });
-    static BOOL lastOn = YES;
-    static CFTimeInterval lastLog = 0;
-    if (on != lastOn || CACurrentMediaTime() - lastLog > 20) {
-        RLog(@"[星空374] 星空背景开关=%d, 已应用(清风岛原版粒子层)", on);
-        lastOn = on; lastLog = CACurrentMediaTime();
+    BOOL on = diStarOn();
+    NSInteger style = diStarStyle();
+    diStarHookInstall();
+    /* 款式一: 清风岛星空 —— 开且款式1 显示, 否则 alpha=0 隐藏 */
+    BOOL showQ = (on && style == 1);
+    diForEachWindow(^(UIWindow *w){ diStarQingfengWalk(w, showQ, 0); });
+    /* 款式二: StarEmitter —— 开且款式2 由 hook 建, 否则全清 */
+    if (on && style == 2) diStarContentViewsLayout();
+    else diStarEmitterPurgeAll();
+    static BOOL lastOn = YES; static NSInteger lastStyle = 1; static CFTimeInterval lastLog = 0;
+    if (on != lastOn || style != lastStyle || CACurrentMediaTime() - lastLog > 20) {
+        RLog(@"[星空375] 星空开关=%d 款式=%ld (1=清风岛 2=StarEmitter), 已应用", on, (long)style);
+        lastOn = on; lastStyle = style; lastLog = CACurrentMediaTime();
     }
 }
 
 static void diFlowTick(void) {
     /* 2.8.4 功耗: 空闲自动降频(见 diFlowTickerSetInterval) */
-    /* 3.1.74: 星空开关低频兜底巡检(每 2 秒)。开关变更时 prefsChanged 会立即调一次。 */
+    /* 3.1.75: 星空巡检(每 0.6 秒) —— 关闭后必须迅速彻底消失; 清风岛会自己 setHidden:NO, 靠 alpha 压制。开关变更时 prefsChanged 立即调一次。 */
     static CFTimeInterval starNext = 0;
     CFTimeInterval nowStar = CACurrentMediaTime();
-    if (nowStar >= starNext) { starNext = nowStar + 2.0; diStarGateApply(); }
+    if (nowStar >= starNext) { starNext = nowStar + 0.6; diStarGateApply(); }
     static int idle;
     BOOL active = NO;
     if (notifyColorOn && notifyFlowOn) {
