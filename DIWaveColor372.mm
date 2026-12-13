@@ -61,6 +61,22 @@ static UIView *diWC372Bars(UIView *wave) {
     return [value isKindOfClass:UIView.class] && value != wave &&
         diWC372Under(((UIView *)value).layer, wave.layer) ? value : nil;
 }
+// Default backing removal is independent from the optional color toggle.
+static void diWC372ClearBacking(UIView *wave) {
+    UIView *bars=diWC372Bars(wave);
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    wave.backgroundColor=UIColor.clearColor; wave.opaque=NO;
+    bars.backgroundColor=UIColor.clearColor; bars.opaque=NO;
+    for (NSString *key in @[@"artworkLayer",@"artworkDimLayer",@"artworkLightenLayer",@"fallbackLayer",@"contentLayer"]) {
+        id object=diWC372Get(wave,key.UTF8String);
+        if ([object isKindOfClass:CALayer.class] && object!=bars.layer &&
+            diWC372Under(object,wave.layer)) {
+            [(CALayer *)object setBackgroundColor:UIColor.clearColor.CGColor];
+            [(CALayer *)object setOpaque:NO];
+        }
+    }
+    [CATransaction commit];
+}
 static NSArray *diWC372ArtworkColors(id image) {
     if (!image || image == NSNull.null || CFGetTypeID((__bridge CFTypeRef)image) != CGImageGetTypeID()) return nil;
     uint8_t pixels[16] = {};
@@ -153,7 +169,7 @@ static NSArray *diWC372ArtworkColors(id image) {
 - (void)stop {
     [self.link invalidate]; self.link=nil;
     [CATransaction begin]; [CATransaction setDisableActions:YES];
-    [self restore]; [CATransaction commit];
+    [self restore]; diWC372ClearBacking(self.wave); [CATransaction commit];
 }
 - (void)dealloc { [_link invalidate]; }
 - (void)apply {
@@ -170,7 +186,7 @@ static NSArray *diWC372ArtworkColors(id image) {
     if (!sources.count || !isfinite(bounds.size.width) || !isfinite(bounds.size.height) ||
         bounds.size.width <= 0 || bounds.size.height <= 0) {
         [CATransaction begin]; [CATransaction setDisableActions:YES];
-        [self restore]; [CATransaction commit];
+        [self restore]; diWC372ClearBacking(self.wave); [CATransaction commit];
         diWC372Report(@"hooked",sources.count); self.busy=NO; return;
     }
     if (!self.link) {
@@ -251,6 +267,7 @@ static NSArray *diWC372ArtworkColors(id image) {
 static void diWC372Refresh(UIView *wave) {
     if (!NSThread.isMainThread || ![wave isKindOfClass:UIView.class]) return;
     [diWC372Views addObject:wave];
+    diWC372ClearBacking(wave);
     DIWC372Renderer *r=objc_getAssociatedObject(wave,&diWC372RendererKey);
     UIView *bars=diWC372Bars(wave);
     if (!diWC372Enabled() || !wave.window || !bars) { [r stop]; return; }
