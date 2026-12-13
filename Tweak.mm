@@ -8185,15 +8185,19 @@ static void diInstallGeometryWatch(void) {
 static void diFlowTickerSetInterval(float sec);
 static void diBarTickerSetInterval(float sec);
 
-/* ============ 3.1.75: 星空背景系统(两款式 + 真开关) ============
-   星空调 starBackgroundOn = 总显示/隐藏; 款式 starBgStyle = 1(款式一 清风岛原版星空) / 2(款式二 StarEmitter)。
-   款式一: 内嵌清风岛原版 dylib(CustomMadefireView + starEmitterLayer), 显示逻辑原封不动。
-   款式二: 「灵动岛星空背景」的 StarEmitter 逻辑用源码 1:1 重写进本 tweak ——
-           hook _SBSystemApertureContainerViewContentView.layoutSubviews, 用 CAEmitterLayer 画 5 色星空,
-           参数与原包逐项一致, 完全不依赖 Flex 3 / 不内嵌那个第三方 dylib。
+/* ============ 3.1.78: 星空背景系统(三款式 + 真开关) ============
+   星空调 starBackgroundOn = 总显示/隐藏; 款式 starBgStyle = 1/2/3。
+     款式一「吹散星空」: 内嵌清风岛原版 dylib(CustomMadefireView + starEmitterLayer), 显示逻辑原封不动。
+     款式二「繁星星空」: 「灵动岛星空背景」的 StarEmitter 逻辑用源码 1:1 重写进本 tweak ——
+            hook _SBSystemApertureContainerViewContentView.layoutSubviews, 用 CAEmitterLayer 画 5 色星空,
+            参数与原包逐项一致, 完全不依赖 Flex 3 / 不内嵌那个第三方 dylib。
+     款式三~八: 逐光6种效果(星空/月球/流星雨/萤火微光/樱花飘落/光尘流动), 参数1:1还原自逐光
+            ZGParticleEffect, 用 dot/star/meteor/petal 四种自绘图 + CAEmitterLayer 引擎, 无第三方依赖。
    关闭/切换: 款式一用 alpha=0+hidden(可逆, 清风岛 layout 只会 setHidden:NO 不改 alpha);
-              款式二直接 removeFromSuperlayer(hook 会在下次 layout 按当前款式重建); 巡检补刀。 */
+              款式二/三直接 removeFromSuperlayer(hook 会在下次 layout 按当前款式重建); 巡检补刀。
+   三款互斥: 任一时刻只保留当前款式的 layer, 切款式时清掉另两款。 */
 static NSString *const kDIStarName = @"StarEmitter";
+static NSString *const kDIMeteorName = @"MeteorSky";
 
 /* 3.1.76: 星空开关专用实时读取 —— 绕开 diPrefSyncOwn 的"启动后15秒不同步"门禁。
    用户注销后立刻测试时, 全局 pBool 可能还读到旧缓存(星空开关=1), 导致关闭不生效。
@@ -8214,7 +8218,7 @@ static NSInteger diStarStyle(void) {
     diStarPrefSync();
     id v = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("starBgStyle"), (__bridge CFStringRef)kDomain));
     NSInteger s = v ? [v integerValue] : 1;
-    return (s == 2) ? 2 : 1;
+    return (s >= 1 && s <= 8) ? s : 1;
 }
 
 /* --- 款式一: 清风岛星空视图 ---
@@ -8356,6 +8360,209 @@ static void diStarEmitterBuild(UIView *host) {
     [hl insertSublayer:layer atIndex:0];  // 原包插到最底, 不挡岛内容
 }
 
+/* ===== 款式三~八: 逐光6种粒子效果(参数1:1还原) =====
+   逆向逐光 ZhuGuang.dylib 的 ZGParticleEffect applyPreset:toLayer: 得到:
+     - 4 种粒子图: dot(柔光圆点) / star(星芒) / meteor(渐变长条拖尾) / petal(花瓣), 用 UIGraphics 绘制;
+     - 参数硬编码在每个 preset 分支(birthRate/lifetime/velocity/scale/alpha/emission/shape/color)。
+   这里用同一套参数化 CAEmitterLayer 引擎还原 6 种效果, 完全自绘、不依赖逐光 dylib/授权/守护进程。
+   layer 名以 MeteorSky 开头 + 款式号, 与款式二 StarEmitter 互斥, 切款式时清掉非当前款。 */
+static BOOL diIsZGLayer(CALayer *l) {
+    NSString *nm = l.name;
+    return nm && [nm hasPrefix:kDIMeteorName];
+}
+static void diMeteorRemoveFrom(CALayer *host) {
+    for (CALayer *sl in [host.sublayers copy]) if (diIsZGLayer(sl)) [sl removeFromSuperlayer];
+}
+static void diMeteorPurgeLayer(CALayer *layer) {
+    for (CALayer *sl in [layer.sublayers copy]) {
+        if (diIsZGLayer(sl)) [sl removeFromSuperlayer];
+        else diMeteorPurgeLayer(sl);
+    }
+}
+static void diMeteorPurgeAll(void) {
+    diForEachWindow(^(UIWindow *w){ diMeteorPurgeLayer(w.layer); });
+}
+
+/* 形状0: 柔光圆点 */
+static CGImageRef diZGShapeDot(void) {
+    static CGImageRef img = NULL; if (img) return img;
+    CGFloat S = 12;
+    UIGraphicsBeginImageContextWithOptions(CGSizeMake(S,S), NO, 0);
+    CGContextRef c = UIGraphicsGetCurrentContext();
+    if (c) {
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGFloat comps[] = {1,1,1,1, 1,1,1,0}; CGFloat locs[] = {0,1};
+        CGGradientRef g = CGGradientCreateWithColorComponents(cs, comps, locs, 2);
+        CGContextDrawRadialGradient(c, g, CGPointMake(S/2,S/2), 0, CGPointMake(S/2,S/2), S/2, 0);
+        CGGradientRelease(g); CGColorSpaceRelease(cs);
+        img = CGImageRetain(UIGraphicsGetImageFromCurrentImageContext().CGImage);
+    }
+    UIGraphicsEndImageContext(); return img;
+}
+/* 形状1: 四芒星 */
+static CGImageRef diZGShapeStar(void) {
+    static CGImageRef img = NULL; if (img) return img;
+    CGFloat S = 24;
+    UIGraphicsBeginImageContextWithOptions(CGSizeMake(S,S), NO, 0);
+    CGContextRef c = UIGraphicsGetCurrentContext();
+    if (c) {
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGFloat comps[] = {1,1,1,1, 1,1,1,0}; CGFloat locs[] = {0,1};
+        CGGradientRef g = CGGradientCreateWithColorComponents(cs, comps, locs, 2);
+        CGContextDrawRadialGradient(c, g, CGPointMake(S/2,S/2), 0, CGPointMake(S/2,S/2), S*0.34, 0);
+        CGGradientRelease(g); CGColorSpaceRelease(cs);
+        CGContextSetFillColorWithColor(c, [UIColor colorWithWhite:1 alpha:0.92].CGColor);
+        CGContextFillRect(c, CGRectMake(S/2-0.7, 1, 1.4, S-2));
+        CGContextFillRect(c, CGRectMake(1, S/2-0.7, S-2, 1.4));
+        img = CGImageRetain(UIGraphicsGetImageFromCurrentImageContext().CGImage);
+    }
+    UIGraphicsEndImageContext(); return img;
+}
+/* 形状2: 渐变长条拖尾(流星), 头(右)亮尾(左)淡 */
+static CGImageRef diZGShapeMeteor(void) {
+    static CGImageRef img = NULL; if (img) return img;
+    CGFloat W = 64, H = 6;
+    UIGraphicsBeginImageContextWithOptions(CGSizeMake(W,H), NO, 0);
+    CGContextRef c = UIGraphicsGetCurrentContext();
+    if (c) {
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGFloat comps[] = {1,1,1,0, 1,1,1,0.12, 1,1,1,0.85, 1,1,1,1};
+        CGFloat locs[] = {0, 0.42, 0.86, 1};
+        CGGradientRef g = CGGradientCreateWithColorComponents(cs, comps, locs, 4);
+        CGContextDrawLinearGradient(c, g, CGPointMake(0,H/2), CGPointMake(W,H/2), 0);
+        CGGradientRelease(g); CGColorSpaceRelease(cs);
+        img = CGImageRetain(UIGraphicsGetImageFromCurrentImageContext().CGImage);
+    }
+    UIGraphicsEndImageContext(); return img;
+}
+/* 形状3: 花瓣 */
+static CGImageRef diZGShapePetal(void) {
+    static CGImageRef img = NULL; if (img) return img;
+    CGFloat W = 16, H = 20;
+    UIGraphicsBeginImageContextWithOptions(CGSizeMake(W,H), NO, 0);
+    CGContextRef c = UIGraphicsGetCurrentContext();
+    if (c) {
+        CGContextSetFillColorWithColor(c, [UIColor whiteColor].CGColor);
+        UIBezierPath *p = [UIBezierPath bezierPath];
+        [p moveToPoint:CGPointMake(W/2, 0)];
+        [p addCurveToPoint:CGPointMake(W/2, H) controlPoint1:CGPointMake(W, H*0.28) controlPoint2:CGPointMake(W, H*0.92)];
+        [p addCurveToPoint:CGPointMake(W/2, 0) controlPoint1:CGPointMake(0, H*0.92) controlPoint2:CGPointMake(0, H*0.28)];
+        [p fill];
+        img = CGImageRetain(UIGraphicsGetImageFromCurrentImageContext().CGImage);
+    }
+    UIGraphicsEndImageContext(); return img;
+}
+
+/* cell 参数结构 (对应逐光 applyPreset 硬编码的参数组) */
+typedef struct {
+    int   shape;                 // 0 dot 1 star 2 meteor 3 petal
+    float r, g, b;               // 颜色
+    float birth, life, lifeR;    // 产生率/寿命/寿命浮动
+    float vel, velR;             // 速度/速度浮动
+    float scale, scaleR, scaleS; // 缩放/浮动/缩放速度
+    float alphaS, alphaR;        // 透明度变化速度/初始浮动
+    float lon, lonR;             // 发射角/角度浮动
+    float xAcc, yAcc;            // x/y 加速度(重力/漂移)
+    float spin, spinR;           // 自转/自转浮动
+} DIZGCellCfg;
+
+static CAEmitterCell *diZGCell(DIZGCellCfg q) {
+    CAEmitterCell *c = [CAEmitterCell emitterCell];
+    switch (q.shape) {
+        case 1: c.contents = (__bridge id)diZGShapeStar();   break;
+        case 2: c.contents = (__bridge id)diZGShapeMeteor(); break;
+        case 3: c.contents = (__bridge id)diZGShapePetal();  break;
+        default:c.contents = (__bridge id)diZGShapeDot();    break;
+    }
+    c.color = [UIColor colorWithRed:q.r green:q.g blue:q.b alpha:1].CGColor;
+    c.birthRate = q.birth; c.lifetime = q.life; c.lifetimeRange = q.lifeR;
+    c.velocity = q.vel; c.velocityRange = q.velR;
+    c.scale = q.scale; c.scaleRange = q.scaleR; c.scaleSpeed = q.scaleS;
+    c.alphaSpeed = q.alphaS; c.alphaRange = q.alphaR;
+    c.emissionLongitude = q.lon; c.emissionRange = q.lonR;
+    c.xAcceleration = q.xAcc; c.yAcceleration = q.yAcc;
+    c.spin = q.spin; c.spinRange = q.spinR;
+    return c;
+}
+/* 建一个 emitter layer: shape 0=point 1=line 2=rectangle; mode @"volume"/@"surface" */
+static CAEmitterLayer *diZGLayer(CGRect b, int shape, float px, float py, float sw, float sh, NSString *mode) {
+    CAEmitterLayer *L = [CAEmitterLayer layer];
+    L.frame = CGRectMake(0, 0, b.size.width, b.size.height);
+    L.emitterPosition = CGPointMake(b.size.width*px, b.size.height*py);
+    L.emitterSize = CGSizeMake(b.size.width*sw, b.size.height*sh);
+    L.emitterShape = shape==0 ? @"point" : (shape==1 ? @"line" : @"rectangle");
+    L.emitterMode = mode; L.renderMode = @"oldestFirst";
+    return L;
+}
+
+/* 在 host 上构建款式 style(3..8) 的 layer */
+static void diMeteorBuild(UIView *host, NSInteger style) {
+    CGRect b = host.bounds;
+    CALayer *hl = host.layer;
+    if (b.size.width < 20 || b.size.height < 20) return;
+    NSString *nm = [NSString stringWithFormat:@"%@%ld", kDIMeteorName, (long)style];
+    for (CALayer *sl in hl.sublayers) if ([sl.name isEqualToString:nm]) return;  // 已建
+    for (CALayer *sl in [hl.sublayers copy]) if (diIsZGLayer(sl)) [sl removeFromSuperlayer]; // 清其它款
+    CALayer *root = [CALayer layer]; root.name = nm; root.frame = hl.bounds; root.masksToBounds = YES;
+
+    if (style == 3) {
+        /* 星空: 柔光点铺满, 静止, alpha 渐隐不断重生 = 一闪一闪 */
+        CAEmitterLayer *L = diZGLayer(b, 2, 0.5, 0.5, 1, 1, @"surface");
+        NSMutableArray *cs = [NSMutableArray array];
+        DIZGCellCfg q = {0,1,1,1,  6,3,1.5,  0,0,  0.15,0.12,-0.5,  -0.5,1,  0,6.2832,  0,0,  0,0};
+        [cs addObject:diZGCell(q)];
+        q.r=0.75;q.g=0.85;q.b=1;   [cs addObject:diZGCell(q)];
+        q.r=1;q.g=0.92;q.b=0.75;    [cs addObject:diZGCell(q)];
+        q.r=0.85;q.g=1;q.b=0.95;    [cs addObject:diZGCell(q)];
+        L.emitterCells = cs; [root addSublayer:L];
+    } else if (style == 4) {
+        /* 月球: 一个大柔光圆缓缓淡入淡出 + 少量细星点缀 */
+        CAEmitterLayer *moon = diZGLayer(b, 0, 0.5, 0.42, 0, 0, @"volume");
+        DIZGCellCfg m = {0,1,0.98,0.9,  0.16,9,2,  3,2,  0.9,0.12,-0.05,  -0.1,0.35,  0,6.2832,  0,0,  0,0};
+        moon.emitterCells = @[diZGCell(m)]; [root addSublayer:moon];
+        CAEmitterLayer *tw = diZGLayer(b, 2, 0.5, 0.5, 1, 1, @"surface");
+        DIZGCellCfg s = {0,0.85,0.9,1,  2,4,2,  0,0,  0.08,0.05,-0.3,  -0.3,1,  0,6.2832,  0,0,  0,0};
+        tw.emitterCells = @[diZGCell(s)]; [root addSublayer:tw];
+    } else if (style == 5) {
+        /* 流星雨: 渐变长条拖尾, 三组斜向下方向, 较密集随机滑落 */
+        CAEmitterLayer *L = diZGLayer(b, 0, 0.5, -8, 0, 0, @"volume");
+        NSMutableArray *cs = [NSMutableArray array];
+        float angles[3] = {0.72f, 1.15f, 2.42f};
+        for (int i=0;i<3;i++) {
+            DIZGCellCfg q = {2,0.9,0.96,1,  0.7,1.2,0.5,  260,100,  0.9,0.3,-0.4,  -1.0,0,  angles[i],0.12,  0,60,  0,0};
+            [cs addObject:diZGCell(q)];
+        }
+        L.emitterCells = cs; [root addSublayer:L];
+    } else if (style == 6) {
+        /* 萤火微光: 黄绿小光点, 四处飘忽, 明灭闪烁 */
+        CAEmitterLayer *L = diZGLayer(b, 2, 0.5, 0.5, 1, 1, @"surface");
+        NSMutableArray *cs = [NSMutableArray array];
+        DIZGCellCfg q = {0,1,1,0.5,  4,4,2,  8,12,  0.18,0.1,-0.4,  -0.4,1,  0,6.2832,  3,-2,  0,0};
+        [cs addObject:diZGCell(q)];
+        q.r=0.5;q.g=1;q.b=0.6; [cs addObject:diZGCell(q)];
+        L.emitterCells = cs; [root addSublayer:L];
+    } else if (style == 7) {
+        /* 樱花飘落: 粉色花瓣从顶部缓缓落下, 自转 + 左右摇摆 */
+        CAEmitterLayer *L = diZGLayer(b, 1, 0.5, -12, 1, 0, @"volume");
+        NSMutableArray *cs = [NSMutableArray array];
+        DIZGCellCfg q = {3,1,0.72,0.82,  3,6,2,  22,10,  0.5,0.2,0,  -0.2,0.4,  1.5708,0.5,  0,8,  2,3};
+        [cs addObject:diZGCell(q)];
+        q.r=1;q.g=0.6;q.b=0.75; [cs addObject:diZGCell(q)];
+        L.emitterCells = cs; [root addSublayer:L];
+    } else if (style == 8) {
+        /* 光尘流动: 细小微粒横向缓慢流动(左/右两股), 低透明度 */
+        CAEmitterLayer *L = diZGLayer(b, 2, 0.5, 0.5, 1, 1, @"surface");
+        NSMutableArray *cs = [NSMutableArray array];
+        DIZGCellCfg q = {0,1,0.95,0.85,  8,5,2,  16,10,  0.08,0.05,-0.25,  -0.25,0.6,  0,0.3,  0,0,  0,0};
+        [cs addObject:diZGCell(q)];
+        q.r=0.8;q.g=0.9;q.b=1; q.lon=3.14159; [cs addObject:diZGCell(q)];
+        L.emitterCells = cs; [root addSublayer:L];
+    }
+
+    [hl insertSublayer:root atIndex:0];
+}
+
+
 /* hook _SBSystemApertureContainerViewContentView.layoutSubviews (原包同款挂载点) */
 static IMP gDIStarOrigLayout = NULL;
 static BOOL gDIStarHookInstalled = NO;
@@ -8363,9 +8570,16 @@ static void diStarHookedLayout(id self, SEL _cmd) {
     if (gDIStarOrigLayout) ((void (*)(id, SEL))gDIStarOrigLayout)(self, _cmd);
     @try {
         UIView *v = (UIView *)self;
-        BOOL show = diStarOn() && diStarStyle() == 2;
-        if (show) diStarEmitterBuild(v);
-        else diStarEmitterRemoveFrom(v.layer);
+        BOOL on = diStarOn();
+        NSInteger st = diStarStyle();
+        /* 八款互斥: 款式1清风岛(独立), 款式2 StarEmitter, 款式3-8 逐光6效果 */
+        if (on && st == 2) {
+            diStarEmitterBuild(v); diMeteorRemoveFrom(v.layer);
+        } else if (on && st >= 3 && st <= 8) {
+            diMeteorBuild(v, st); diStarEmitterRemoveFrom(v.layer);
+        } else {
+            diStarEmitterRemoveFrom(v.layer); diMeteorRemoveFrom(v.layer);
+        }
     } @catch (__unused NSException *e) {}
 }
 static void diStarHookInstall(void) {
@@ -8377,7 +8591,7 @@ static void diStarHookInstall(void) {
     gDIStarOrigLayout = method_getImplementation(m);
     MSHookMessageEx(c, @selector(layoutSubviews), (IMP)diStarHookedLayout, (IMP *)&gDIStarOrigLayout);
     gDIStarHookInstalled = YES;
-    RLog(@"[星空376] StarEmitter layout hook 已装(orig=%@)", gDIStarOrigLayout ? @"有" : @"无");
+    RLog(@"[星空380] layout hook 已装(orig=%@)", gDIStarOrigLayout ? @"有" : @"无");
 }
 
 /* 遍历当前所有 ContentView, 主动触发一次 layout 让 hook 重建/移除 */
@@ -8401,17 +8615,17 @@ static void diStarGateApply(void) {
     BOOL on = diStarOn();
     NSInteger style = diStarStyle();
     diStarHookInstall();
-    /* 款式一: 清风岛星空 —— 开且款式1 显示, 否则 alpha=0 + 熄灭 emitter */
+    /* 款式一「吹散星空」: 清风岛星空 —— 开且款式1 显示, 否则 alpha=0 + 熄灭 emitter */
     BOOL showQ = (on && style == 1);
     gDIStarQFGHits = 0;
     diForEachWindow(^(UIWindow *w){ diStarQingfengWalk(w, showQ, 0); });
     int hits = gDIStarQFGHits;
-    /* 款式二: StarEmitter —— 开且款式2 由 hook 建, 否则全清 */
-    if (on && style == 2) diStarContentViewsLayout();
-    else diStarEmitterPurgeAll();
+    /* 款式二「繁星星空」/ 款式三「流星星空」: 由 hook 按当前款式建, 另两款全清 */
+    if (on && style >= 2 && style <= 8) diStarContentViewsLayout();
+    else { diStarEmitterPurgeAll(); diMeteorPurgeAll(); }
     static BOOL lastOn = YES; static NSInteger lastStyle = 1; static CFTimeInterval lastLog = 0;
     if (on != lastOn || style != lastStyle || CACurrentMediaTime() - lastLog > 20) {
-        RLog(@"[星空376] 星空开关=%d 款式=%ld (1=清风岛 2=StarEmitter), 星空视图命中=%d, 已应用", on, (long)style, hits);
+        RLog(@"[星空380] 星空开关=%d 款式=%ld (1吹散 2繁星 3星空 4月球 5流星雨 6萤火 7樱花 8光尘), 命中=%d", on, (long)style, hits);
         lastOn = on; lastStyle = style; lastLog = CACurrentMediaTime();
     }
 }

@@ -2,7 +2,7 @@ name: Build DriftIsland
 
 on:
   push:
-    branches: [feat/3.1.70-wave-colors, feat/3.1.74-qingfeng-star, feat/3.1.75-star-styles, feat/3.1.76-fix-star, feat/3.1.77-style-buttons]
+    branches: [feat/3.1.70-wave-colors, feat/3.1.74-qingfeng-star, feat/3.1.75-star-styles, feat/3.1.76-fix-star, feat/3.1.77-style-buttons, feat/3.1.78-meteor-sky, feat/3.1.79-layout-merge, feat/3.1.80-zhuguang-effects]
   workflow_dispatch:
     inputs:
       build-rootless:
