@@ -345,6 +345,8 @@ static void RLog(NSString *fmt, ...) {
     NSString *out = [NSString stringWithFormat:@"[%@] [现场] %@\n", [diLogDF() stringFromDate:[NSDate date]], line];
     diLogWrite(out);
 }
+/* Shared source adapter diagnostics must enter the exported DriftIsland log. */
+void DIRecordingLog367(NSString *message) { RLog(@"[录屏右侧369] %@", message); }
 #define DI_STEP(fmt, ...) RLog(fmt, ##__VA_ARGS__)
 
 /* ===== 3.0.21: 主线程停摆看门狗 + 阶段面包屑 =====
@@ -659,8 +661,8 @@ static NSString *diHexFromUIColor(UIColor *c) {
             (int)lround(r * 255), (int)lround(g * 255), (int)lround(b * 255)];
 }
 static BOOL hideNoMusic; // 无音乐时隐藏小岛视频(开关控制)
-/* ===== 2.8.31: 隐藏药丸(rascalblackpill 移植, 总开关下方独立开关) ===== */
-static BOOL hideBlackPillOn = NO; // 开=摘除灵动岛两类黑层: HDR 增益图(_SBGainMapView) + 展开态 platter(MTMaterialView)
+/* 3.1.70: 药丸黑底默认隐藏，独立于总开关，不读取旧 hideBlackPill 偏好。 */
+static const BOOL hideBlackPillOn = YES; // 保留原有 gain/platter 范围与展开态保护
 void diGainRestoreAll(void);
 static void diGainInstallHook(void);
 static void diGainTriggerVisible(void);
@@ -818,6 +820,8 @@ __attribute__((unused)) static BOOL diOnScreen(UIView *v) {
    实测结论(2.2.40 起一直沿用): 录屏时 SpringBoard 会出现唯一的"方形指示岛",
    约 39×39(宽高差 < 3), 岛内有两个 accessory(左=录屏圆点, 右=倒计时"321"),
    素材应贴到**目标 accessory 的真实 frame** 上, 而不是按"岛宽-岛高"自己算圆。 */
+#include "DIRecordEyeXOwnership363.inc"
+
 static BOOL diIsScreenRecording(void) {
     /* 三条来源: UIScreen.isCaptured / SBRecordingIndicatorWindow / 指示器子视图类名。
        SpringBoard 自己就是录屏发起方, 有些系统上它自己的 isCaptured 是 NO。 */
@@ -1488,17 +1492,11 @@ static void refreshPrefs(void) {
         /* 刚关掉: 让所有已挂的流光层在下一次 walk 时被摘掉 */
         DLog(@"边框流光: 关闭");
     }
-    /* 2.8.31: 隐藏药丸 —— 总开关下方独立开关(默认关)。
-       开: 装 _SBGainMapView hook、主动扫一遍在屏黑块、再触发一次布局;
-       关(或总开关关): 把所有摘除的黑块原位插回, 恢复系统原样。
-       注意: refreshPrefs 被 0.5s tick 反复调用, 所以只在开关状态**变化时**
-       触发一次( hook 自身会在系统每次布局时补摘新出现的黑块)。
-       2.8.32: 补「主动扫描」—— 2.8.31 只靠 layoutIfNeeded, 而视图没有待重排
-       需求时它是 no-op(301 实测: 静态音乐岛下开关开了黑块不动)。 */
-    hideBlackPillOn = pBool(@"hideBlackPill", NO);
+    /* 3.1.70: 默认隐藏独立于 enabled 与旧偏好，关闭总开关不会恢复黑底。
+       初始化只触发一次强制扫描；后续保留原有节流与展开态保护。 */
     {
         static BOOL pillWantLast = NO, pillHasLast = NO;
-        BOOL wantPill = enabled && hideBlackPillOn;
+        BOOL wantPill = hideBlackPillOn;
         if (!pillHasLast || wantPill != pillWantLast) {
             pillHasLast = YES; pillWantLast = wantPill;
             /* 这条不受日志开关控制: 开关每次变化都留痕, 现场一眼确认有没有生效 */
@@ -1808,7 +1806,7 @@ static void diDumpWindowsForVolume(void) {
         }
         UIView *acc = nil;
         CGRect slot = (onRec ? diRecSlotRect(island, NO, &acc) : CGRectZero);
-        BOOL show = enabled && recOn && diIsScreenRecording() && onRec && slot.size.width > 2;
+        BOOL show = enabled && recOn && !diRecordEyeXOwnsIndicator363() && diIsScreenRecording() && onRec && slot.size.width > 2;
         /* 2.9.16 诊断: 只在 show 翻转时打一条, 用来确认"挂上了但没显示"卡在哪一步 */
         {
             static int sPrevShow = -1; static CFAbsoluteTime sT;
@@ -7265,10 +7263,12 @@ static void diPlatterRestoreInWindow(UIWindow *win) {
 /* rbp 的 applyToView:enabled —— enabled = hideBlackPillOn(隐藏药丸开关) */
 static void diGainApply(UIView *view) {
     if (![NSThread isMainThread] || gGainBusy || !diGainIsSB()) return;
-    if (!(enabled && hideBlackPillOn)) return;
+    if (!(hideBlackPillOn)) return;
     if (!diGainIsExact(view)) return;
     /* ---- ① 增益图: 照旧"记账 + 摘除"(它是被 HDR 链路单独采样的层, hidden 无效) ---- */
     if (diIsGainView(view)) {
+        /* 3.1.70: 默认常开只针对灵动岛增益图，不扩大到其它 HDR 宿主。 */
+        if (!diGainInAperture(view)) return;
         for (DIGainMapState *s in gGainRemoved()) if (s.view == view) return;
         UIView *parent = view.superview;
         if (!parent || !view.window) return;
@@ -7364,7 +7364,7 @@ static void diGainScanAperture(void) {
     if(scanning)return;
     struct DIScanScope {BOOL *flag;DIScanScope(BOOL *f):flag(f){*flag=YES;}~DIScanScope(){*flag=NO;}} scope(&scanning);
     diPhase("scan");
-    if (![NSThread isMainThread] || !(enabled && hideBlackPillOn)) return;
+    if (![NSThread isMainThread] || !(hideBlackPillOn)) return;
     /* 3.0.25(iOS17 首开卡死): 439 日志里首开那一串 [卡死] 阶段=scan, 一次扫描
        1205~1287 个节点, 而且同一秒里扫了好几遍(hook 装上一次、容器布局节流到了
        但别的路径还会直接调)。BFS 本身不贵, 但 24 个 platter 的 hidden 写回会逼
@@ -7444,7 +7444,7 @@ static void diPlatterDMWHook(id self, SEL _cmd) {
 static void (*diOrigContLayout)(id, SEL);
 static void (*diOrigContDMW)(id, SEL);
 static void diContMaybeScan(UIView *self) {
-    if(!NSThread.isMainThread || !(enabled && hideBlackPillOn) || gScreenOff328 || gLocked)return;
+    if(!NSThread.isMainThread || !(hideBlackPillOn) || gScreenOff328 || gLocked)return;
     static char pendingKey;
     if([objc_getAssociatedObject(self,&pendingKey) boolValue])return;
     objc_setAssociatedObject(self,&pendingKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -7452,7 +7452,7 @@ static void diContMaybeScan(UIView *self) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(.8*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
         UIView *host=weak;if(!host)return;
         objc_setAssociatedObject(host,&pendingKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        if(!enabled || gScreenOff328 || gLocked || !host.window)return;
+        if(!hideBlackPillOn || gScreenOff328 || gLocked || !host.window)return;
         CALayer *pl=(CALayer *)host.layer.presentationLayer;
         if(pl && (fabs(pl.bounds.size.width-host.bounds.size.width)>1 || fabs(pl.bounds.size.height-host.bounds.size.height)>1))return;
         static CFAbsoluteTime last=0;CFAbsoluteTime now=CFAbsoluteTimeGetCurrent();
@@ -7509,7 +7509,7 @@ static void diGainInstallHook(void) {
         DLog(@"隐藏药丸: hook 就位 _SBGainMapView (layoutSubviews=%@ didMoveToWindow=%@)",
              oL ? @"是" : @"否", own ? @"是" : @"否(本类未覆写, 跳过)");
         /* 私有类可能到这时才加载(已有岛在屏): 装上立刻补扫一次, 不等下一次布局 */
-        if (enabled && hideBlackPillOn) diGainScanAperture();
+        if (hideBlackPillOn) diGainScanAperture();
         }
     }
 
@@ -8185,8 +8185,47 @@ static void diInstallGeometryWatch(void) {
 static void diFlowTickerSetInterval(float sec);
 static void diBarTickerSetInterval(float sec);
 
+/* ============ 3.1.74: 星空背景开关(内嵌清风岛原版粒子层) ============
+   清风岛 DynamiclslandCustomMade.dylib 以原版二进制整套内嵌、原样注入 SpringBoard,
+   它的星空粒子渲染逻辑(CustomMadefireView + starEmitterLayer)一字未改 —— 显示逻辑 100% 原版。
+   它本身不读任何偏好、装上即生效, 所以这里通过遍历视图树找到它挂载的星空视图,
+   按 "星空背景"(starBackgroundOn) 开关设置 hidden: 开=显示原版星空, 关=隐藏。
+   不碰它内部的 CAEmitterLayer, 因此不影响粒子动画本身。 */
+static BOOL diStarGateOn(void) {
+    return pBool(@"starBackgroundOn", NO);
+}
+static void diStarGateWalk(UIView *root, BOOL on, int depth) {
+    if (!root || depth > 18) return;
+    Class starCls = objc_getClass("CustomMadefireView");
+    NSString *cn = NSStringFromClass(root.class);
+    BOOL isStar = NO;
+    if (starCls && [root isKindOfClass:starCls]) isStar = YES;
+    if (!isStar && [cn containsString:@"CustomMadefire"]) isStar = YES;  // 兜底: 混淆 subclasses
+    if (isStar) {
+        if (root.hidden == on) {  // on=YES → 需要 hidden=NO; on=NO → 需要 hidden=YES
+            root.hidden = !on;
+        }
+    }
+    for (UIView *sub in root.subviews) diStarGateWalk(sub, on, depth + 1);
+}
+static void diStarGateApply(void) {
+    if (!NSThread.isMainThread) { dispatch_async(dispatch_get_main_queue(), ^{ diStarGateApply(); }); return; }
+    BOOL on = diStarGateOn();
+    diForEachWindow(^(UIWindow *w){ diStarGateWalk(w, on, 0); });
+    static BOOL lastOn = YES;
+    static CFTimeInterval lastLog = 0;
+    if (on != lastOn || CACurrentMediaTime() - lastLog > 20) {
+        RLog(@"[星空374] 星空背景开关=%d, 已应用(清风岛原版粒子层)", on);
+        lastOn = on; lastLog = CACurrentMediaTime();
+    }
+}
+
 static void diFlowTick(void) {
     /* 2.8.4 功耗: 空闲自动降频(见 diFlowTickerSetInterval) */
+    /* 3.1.74: 星空开关低频兜底巡检(每 2 秒)。开关变更时 prefsChanged 会立即调一次。 */
+    static CFTimeInterval starNext = 0;
+    CFTimeInterval nowStar = CACurrentMediaTime();
+    if (nowStar >= starNext) { starNext = nowStar + 2.0; diStarGateApply(); }
     static int idle;
     BOOL active = NO;
     if (notifyColorOn && notifyFlowOn) {
@@ -13491,6 +13530,8 @@ static void prefsChanged(CFNotificationCenterRef, void *, CFStringRef, const voi
     gFramesDirty = YES; // 偏好变更(可能换了素材文件夹): 立即重扫
     gMaskGen++;         // 2.6.12: 让遮罩重新读图(设置页刚换了素材)
     diExportMaskSoon();
+    /* 3.1.74: 星空开关切换即时生效 */
+    dispatch_async(dispatch_get_main_queue(), ^{ @try { diStarGateApply(); } @catch (...) {} });
     /* 2.8.93: 一次拖动会连着来几十条通知, 以前每条都跑一遍全量刷新
        (全窗口走树 + 重建壁纸/视频层 + 重绘所有锁屏卡片) → 主线程堆死 → 安全模式。
        现在 0.18s 内只认一次, 停下来再刷; 开关/换素材的即时性不受影响。 */
@@ -19674,6 +19715,10 @@ __attribute__((constructor)) static void init(void) {
                                dispatch_get_main_queue(), ^{ @try { diHostPubInstall(); } @catch (...) {} });
                 diStartFlowTicker(); // 流光常驻驱动(岛静止时也能流动)
                 diStartBarFlowTicker(); // 2.5.11: 横条流光心跳(与文字同一套相位驱动)
+                /* 3.1.74: 星空开关 —— 启动后延迟应用(等清风岛星空视图挂载) */
+                for (int stSec : {2, 6, 15})
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)stSec * NSEC_PER_SEC),
+                                   dispatch_get_main_queue(), ^{ @try { diStarGateApply(); } @catch (...) {} });
             } @catch (NSException *e) {
                 RLog(@"启动初始化异常: %@ — %@", e.name, e.reason);
             }

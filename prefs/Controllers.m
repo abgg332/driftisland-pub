@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import "WaveColor/MRWRWaveformSettingsController.h"
 #import <Preferences/PSListController.h>
 #import <Preferences/PSSpecifier.h>
 #import <CoreFoundation/CoreFoundation.h>
@@ -925,6 +926,8 @@ static Class diStepSliderClass(void) {
 /* 3.0: 播放器入口 —— 组件隐藏下面同级, 开关写 com.local.playerexact(内置原生播放器域) */
 /* The embedded Touch-Viz page must never be registered as the bundle root.
    Legacy top-level names below render the original home directly. */
+#include "DIRecordEyeXEntry.inc"
+
 @interface DIRecordingTrailEmbeddedPage314 : PSListController @end
 @implementation DIRecordingTrailEmbeddedPage314
 - (void)viewDidLoad {
@@ -1642,9 +1645,10 @@ static void diWriteColors(NSArray<NSString *> *colors) {
 
         DI_ADD([self groupSpec:@"开启灵动岛定制" footer:nil]);
         DI_ADD([self switchSpec:@"总开关" key:@"enabled" def:@NO]);
-        /* 2.8.31: 隐藏药丸(放歌/录屏时灵动岛底层那块 HDR 增益图黑块) */
-        DI_ADD([self switchSpec:@"隐藏药丸" key:@"hideBlackPill" def:@NO]);
+        /* 3.1.70: 药丸黑底默认隐藏，不再提供独立开关。 */
         DI_ADD([self switchSpec:@"隐藏小岛" key:@"hideNoMusic" def:@NO]);
+        /* 3.1.74: 星空背景 —— 内嵌清风岛原版星空粒子层, 用此开关控制显示/隐藏。 */
+        DI_ADD([self switchSpec:@"星空背景" key:@"starBackgroundOn" def:@NO]);
 
         /* ---- 小岛素材 ---- */
         DI_ADD([self groupSpec:@"小岛素材" footer:nil]);
@@ -1675,6 +1679,8 @@ static void diWriteColors(NSArray<NSString *> *colors) {
         DI_ADD([self linkSpec:@"锁屏通知" detail:[DILockScreenPage class]]);
         /* 2.8.22: "歌词岛"更名"专辑遮罩"(左侧专辑帧率 + 右侧音频帧率 + 专辑遮罩) */
         DI_ADD([self linkSpec:@"专辑遮罩" detail:[DILyricsIslandSettings class]]);
+        DI_ADD([self linkSpec:@"频谱颜色" detail:[MRWRWaveformSettingsController class]]);
+        DI_ADD([self linkSpec:@"录屏功能" detail:[DIRecordEyeXPage class]]);
         /* 2.8.88: 展开定义 —— 按用户要求做成独立入口, 就放在「专辑遮罩」下面;
            页内上面是帧率, 下面是展开岛的歌词/歌名位置与大小 */
         DI_ADD([self linkSpec:@"歌词位置" detail:[DIExpandDefinePage class]]);
