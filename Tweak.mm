@@ -8633,6 +8633,78 @@ static void diMeteorBuild(UIView *host, NSInteger style) {
 }
 
 
+/* ===== 3.1.83: 频谱颜色 —— 小岛 / 展开岛手动位移 =====
+   用户在「附加功能 → 频谱颜色」页拖位移滑杆, 这里读同一个域
+   (org.local.mruwavecolorrebuild) 并给岛 ContentView 叠加 translate。
+   只动视觉位置, 不改 bounds/center: 系统展开/收起、hitTest、我们的贴合层
+   都还按原坐标走, 不会把岛"移出"系统布局。
+   全 0 时一律不碰 transform(默认状态零影响, 也不会打断系统自带的动画)。 */
+static double gDIWaveShift[4] = {0, 0, 0, 0};   /* 小岛x 小岛y 展开x 展开y */
+static BOOL gDIWaveShiftLoaded = NO;
+static double diWaveShiftCfg(NSString *key) {
+    id v = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key,
+                                                       CFSTR("org.local.mruwavecolorrebuild")));
+    double d = [v respondsToSelector:@selector(doubleValue)] ? [v doubleValue] : 0.0;
+    if (!isfinite(d)) d = 0.0;
+    if (d < -30.0) d = -30.0;
+    if (d > 30.0) d = 30.0;
+    return d;
+}
+static void diWaveShiftReload(void) {
+    gDIWaveShift[0] = diWaveShiftCfg(@"islandShiftX");
+    gDIWaveShift[1] = diWaveShiftCfg(@"islandShiftY");
+    gDIWaveShift[2] = diWaveShiftCfg(@"islandShiftXExpanded");
+    gDIWaveShift[3] = diWaveShiftCfg(@"islandShiftYExpanded");
+    gDIWaveShiftLoaded = YES;
+}
+static void diApplyIslandShift(UIView *v) {
+    if (!v || !v.layer) return;
+    CGFloat h = v.bounds.size.height;
+    if (h < 8.0) return;                       /* 还没布局出来 */
+    if (!gDIWaveShiftLoaded) diWaveShiftReload();
+    BOOL exp = (h > 46.0);                     /* 小岛高约 37, 展开 51~223 */
+    CGFloat x = exp ? gDIWaveShift[2] : gDIWaveShift[0];
+    CGFloat y = exp ? gDIWaveShift[3] : gDIWaveShift[1];
+    BOOL want = (fabs(x) > 0.01 || fabs(y) > 0.01);
+    if (!want && CATransform3DIsIdentity(v.layer.transform)) return;
+    /* 系统正在做自己的 transform 动画时不抢, 交给下一次 layout/巡检补 */
+    if (v.layer.animationKeys.count) return;
+    CATransform3D t = want ? CATransform3DMakeTranslation(x, y, 0) : CATransform3DIdentity;
+    if (CATransform3DEqualToTransform(v.layer.transform, t)) return;
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    v.layer.transform = t;
+    [CATransaction commit];
+    static CFTimeInterval last = 0;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now - last > 1.0) {
+        last = now;
+        RLog(@"[位移383] %@ H=%.1f 偏移=(%.1f, %.1f)", exp ? @"展开岛" : @"小岛", h, x, y);
+    }
+}
+static void diApplyIslandShiftAll(void) {
+    Class c = objc_getClass("_SBSystemApertureContainerViewContentView");
+    if (!c) return;
+    diForEachWindow(^(UIWindow *w) {
+        NSMutableArray *q = [NSMutableArray arrayWithObject:w];
+        int budget = 300;
+        while (q.count && budget-- > 0) {
+            UIView *n = q.firstObject;
+            [q removeObjectAtIndex:0];
+            if ([n isKindOfClass:c]) diApplyIslandShift(n);
+            for (UIView *s in n.subviews) [q addObject:s];
+        }
+    });
+}
+static void diWaveShiftChanged(CFNotificationCenterRef center, void *observer,
+                               CFStringRef name, const void *object, CFDictionaryRef info) {
+    (void)center; (void)observer; (void)name; (void)object; (void)info;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        diWaveShiftReload();
+        diApplyIslandShiftAll();
+    });
+}
+
 /* hook _SBSystemApertureContainerViewContentView.layoutSubviews (原包同款挂载点) */
 static IMP gDIStarOrigLayout = NULL;
 static BOOL gDIStarHookInstalled = NO;
@@ -8650,6 +8722,8 @@ static void diStarHookedLayout(id self, SEL _cmd) {
         } else {
             diStarEmitterRemoveFrom(v.layer); diMeteorRemoveFrom(v.layer);
         }
+        /* 3.1.83: 位移独立于星空开关, 每次 layout 都跟随(系统改尺寸时也不会丢) */
+        diApplyIslandShift(v);
     } @catch (__unused NSException *e) {}
 }
 static void diStarHookInstall(void) {
@@ -8706,6 +8780,9 @@ static void diFlowTick(void) {
     static CFTimeInterval starNext = 0;
     CFTimeInterval nowStar = CACurrentMediaTime();
     if (nowStar >= starNext) { starNext = nowStar + 0.6; diStarGateApply(); }
+    /* 3.1.83: 位移兜底巡检(3 秒) —— 系统动画期间我们主动让位, 动画结束后靠它补上 */
+    static CFTimeInterval shiftNext = 0;
+    if (nowStar >= shiftNext) { shiftNext = nowStar + 3.0; diApplyIslandShiftAll(); }
     static int idle;
     BOOL active = NO;
     if (notifyColorOn && notifyFlowOn) {
@@ -20224,6 +20301,12 @@ __attribute__((constructor)) static void init(void) {
             CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
                 colorChanged, CFSTR("com.abgg332.driftisland.colorchanged"), NULL,
                 CFNotificationSuspensionBehaviorDeliverImmediately);
+            /* 3.1.83: 频谱颜色页的位移滑杆 —— 该页写在 org.local.mruwavecolorrebuild 域,
+               用它的 prefs-updated 通知即时应用(不等自己的 prefsChanged) */
+            CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
+                diWaveShiftChanged, CFSTR("org.local.mruwavecolorrebuild.prefs-updated"), NULL,
+                CFNotificationSuspensionBehaviorDeliverImmediately);
+            diWaveShiftReload();
             CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
                 diPreviewNotify, CFSTR("com.abgg332.driftisland.preview"), NULL,
                 CFNotificationSuspensionBehaviorDeliverImmediately);
