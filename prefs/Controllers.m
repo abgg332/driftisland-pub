@@ -1458,7 +1458,7 @@ static void diPrefsReloadCB(CFNotificationCenterRef center, void *observer, CFSt
     CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
     id v = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("starBgStyle"), (__bridge CFStringRef)kDomain));
     NSInteger s = [v respondsToSelector:@selector(integerValue)] ? [v integerValue] : 1;
-    return (s == 2) ? 2 : 1;
+    return (s >= 1 && s <= 3) ? s : 1;
 }
 - (void)applyStarStyle:(NSInteger)style {
     CFPreferencesSetAppValue(CFSTR("starBgStyle"), (__bridge CFPropertyListRef)@(style), (__bridge CFStringRef)kDomain);
@@ -1469,6 +1469,7 @@ static void diPrefsReloadCB(CFNotificationCenterRef center, void *observer, CFSt
 }
 - (void)onStarStyleOne:(PSSpecifier *)s { [self applyStarStyle:1]; }
 - (void)onStarStyleTwo:(PSSpecifier *)s { [self applyStarStyle:2]; }
+- (void)onStarStyleThree:(PSSpecifier *)s { [self applyStarStyle:3]; }
 
 - (PSSpecifier *)groupSpec:(NSString *)header footer:(NSString *)footer {
     PSSpecifier *s = [PSSpecifier preferenceSpecifierNamed:header target:nil
@@ -1666,13 +1667,15 @@ static void diWriteColors(NSArray<NSString *> *colors) {
         DI_ADD([self switchSpec:@"总开关" key:@"enabled" def:@NO]);
         /* 3.1.70: 药丸黑底默认隐藏，不再提供独立开关。 */
         DI_ADD([self switchSpec:@"隐藏小岛" key:@"hideNoMusic" def:@NO]);
-        /* 3.1.77: 星空背景 —— 总开关(显示/隐藏) + 两个款式按钮(点选, 当前款带✓) */
+        /* 3.1.78: 星空背景 —— 总开关(显示/隐藏) + 三款式按钮(点选, 当前款带✓)
+           款式一=吹散星空(清风岛原版粒子); 款式二=繁星星空(StarEmitter); 款式三=流星星空(闪烁繁星+随机流星)。 */
         DI_ADD([self switchSpec:@"星空背景" key:@"starBackgroundOn" def:@NO]);
         DI_ADD([self groupSpec:@"背景款式 —— 点击切换(当前款打✓)" footer:nil]);
         {
             NSInteger curStar = [self starStyleValue];
-            DI_ADD([self buttonSpec:(curStar == 1 ? @"✓ 款式一（清风岛星空）" : @"款式一（清风岛星空）") action:@selector(onStarStyleOne:)]);
-            DI_ADD([self buttonSpec:(curStar == 2 ? @"✓ 款式二（星空粒子）" : @"款式二（星空粒子）") action:@selector(onStarStyleTwo:)]);
+            DI_ADD([self buttonSpec:(curStar == 1 ? @"✓ 吹散星空" : @"吹散星空") action:@selector(onStarStyleOne:)]);
+            DI_ADD([self buttonSpec:(curStar == 2 ? @"✓ 繁星星空" : @"繁星星空") action:@selector(onStarStyleTwo:)]);
+            DI_ADD([self buttonSpec:(curStar == 3 ? @"✓ 流星星空" : @"流星星空") action:@selector(onStarStyleThree:)]);
         }
 
         /* ---- 小岛素材 ---- */

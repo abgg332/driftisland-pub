@@ -8185,15 +8185,19 @@ static void diInstallGeometryWatch(void) {
 static void diFlowTickerSetInterval(float sec);
 static void diBarTickerSetInterval(float sec);
 
-/* ============ 3.1.75: 星空背景系统(两款式 + 真开关) ============
-   星空调 starBackgroundOn = 总显示/隐藏; 款式 starBgStyle = 1(款式一 清风岛原版星空) / 2(款式二 StarEmitter)。
-   款式一: 内嵌清风岛原版 dylib(CustomMadefireView + starEmitterLayer), 显示逻辑原封不动。
-   款式二: 「灵动岛星空背景」的 StarEmitter 逻辑用源码 1:1 重写进本 tweak ——
-           hook _SBSystemApertureContainerViewContentView.layoutSubviews, 用 CAEmitterLayer 画 5 色星空,
-           参数与原包逐项一致, 完全不依赖 Flex 3 / 不内嵌那个第三方 dylib。
+/* ============ 3.1.78: 星空背景系统(三款式 + 真开关) ============
+   星空调 starBackgroundOn = 总显示/隐藏; 款式 starBgStyle = 1/2/3。
+     款式一「吹散星空」: 内嵌清风岛原版 dylib(CustomMadefireView + starEmitterLayer), 显示逻辑原封不动。
+     款式二「繁星星空」: 「灵动岛星空背景」的 StarEmitter 逻辑用源码 1:1 重写进本 tweak ——
+            hook _SBSystemApertureContainerViewContentView.layoutSubviews, 用 CAEmitterLayer 画 5 色星空,
+            参数与原包逐项一致, 完全不依赖 Flex 3 / 不内嵌那个第三方 dylib。
+     款式三「流星星空」: 自写 CAEmitterLayer —— 闪烁繁星(alphaSpeed 渐隐+不断重生) + 随机斜向流星
+            (渐变长条图 + 高 velocity + emissionLongitude 斜下 + yAcceleration 重力), 一并复用 layoutSubviews hook。
    关闭/切换: 款式一用 alpha=0+hidden(可逆, 清风岛 layout 只会 setHidden:NO 不改 alpha);
-              款式二直接 removeFromSuperlayer(hook 会在下次 layout 按当前款式重建); 巡检补刀。 */
+              款式二/三直接 removeFromSuperlayer(hook 会在下次 layout 按当前款式重建); 巡检补刀。
+   三款互斥: 任一时刻只保留当前款式的 layer, 切款式时清掉另两款。 */
 static NSString *const kDIStarName = @"StarEmitter";
+static NSString *const kDIMeteorName = @"MeteorSky";
 
 /* 3.1.76: 星空开关专用实时读取 —— 绕开 diPrefSyncOwn 的"启动后15秒不同步"门禁。
    用户注销后立刻测试时, 全局 pBool 可能还读到旧缓存(星空开关=1), 导致关闭不生效。
@@ -8214,7 +8218,7 @@ static NSInteger diStarStyle(void) {
     diStarPrefSync();
     id v = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("starBgStyle"), (__bridge CFStringRef)kDomain));
     NSInteger s = v ? [v integerValue] : 1;
-    return (s == 2) ? 2 : 1;
+    return (s >= 1 && s <= 3) ? s : 1;
 }
 
 /* --- 款式一: 清风岛星空视图 ---
@@ -8356,6 +8360,152 @@ static void diStarEmitterBuild(UIView *host) {
     [hl insertSublayer:layer atIndex:0];  // 原包插到最底, 不挡岛内容
 }
 
+/* ===== 款式三「流星星空」: 闪烁繁星 + 随机流星滑落 =====
+   纯 CAEmitterLayer 实现, 不依赖任何第三方/运行时补丁:
+     - 闪烁繁星: rectangle surface 铺满, 静止小柔光点, alphaSpeed 渐隐 + 不断重生 = 一闪一闪;
+     - 流星: point 发射, 两组斜下方向(右下/左下), 高 velocity + yAcceleration 重力,
+             渐变长条图作拖尾(头亮尾淡), 低 birthRate 制造"偶尔一颗随机滑落"。
+   整体挂在一个名为 MeteorSky 的父 layer 下, 与款式二 StarEmitter 互斥。 */
+static void diMeteorRemoveFrom(CALayer *host) {
+    for (CALayer *sl in [host.sublayers copy]) {
+        if ([[sl name] isEqualToString:kDIMeteorName]) [sl removeFromSuperlayer];
+    }
+}
+static void diMeteorPurgeLayer(CALayer *layer) {
+    for (CALayer *sl in [layer.sublayers copy]) {
+        if ([[sl name] isEqualToString:kDIMeteorName]) [sl removeFromSuperlayer];
+        else diMeteorPurgeLayer(sl);
+    }
+}
+static void diMeteorPurgeAll(void) {
+    diForEachWindow(^(UIWindow *w){ diMeteorPurgeLayer(w.layer); });
+}
+
+/* 渐变长条拖尾图: 左(尾)透明 → 右(头)亮白, 流星运动时图片 x 正轴对齐 emissionLongitude */
+static CGImageRef diMeteorStreakImage(void) {
+    static CGImageRef img = NULL;
+    if (img) return img;
+    CGFloat W = 64, H = 6;
+    UIGraphicsBeginImageContextWithOptions(CGSizeMake(W, H), NO, 0);
+    CGContextRef c = UIGraphicsGetCurrentContext();
+    if (c) {
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGFloat comps[] = {1,1,1,0,  1,1,1,0.12,  1,1,1,0.85,  1,1,1,1};
+        CGFloat locs[]  = {0, 0.42, 0.86, 1};
+        CGGradientRef g = CGGradientCreateWithColorComponents(cs, comps, locs, 4);
+        CGContextDrawLinearGradient(c, g, CGPointMake(0, H/2), CGPointMake(W, H/2), 0);
+        CGGradientRelease(g);
+        CGColorSpaceRelease(cs);
+        UIImage *im = UIGraphicsGetImageFromCurrentImageContext();
+        img = CGImageRetain(im.CGImage);
+    }
+    UIGraphicsEndImageContext();
+    return img;
+}
+
+/* 柔光圆点图(星星): 中心白 → 边缘透明 */
+static CGImageRef diStarSoftDot(void) {
+    static CGImageRef img = NULL;
+    if (img) return img;
+    CGFloat S = 10;
+    UIGraphicsBeginImageContextWithOptions(CGSizeMake(S, S), NO, 0);
+    CGContextRef c = UIGraphicsGetCurrentContext();
+    if (c) {
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGFloat comps[] = {1,1,1,1,  1,1,1,0};
+        CGFloat locs[]  = {0, 1};
+        CGGradientRef g = CGGradientCreateWithColorComponents(cs, comps, locs, 2);
+        CGContextDrawRadialGradient(c, g, CGPointMake(S/2,S/2), 0, CGPointMake(S/2,S/2), S/2, 0);
+        CGGradientRelease(g);
+        CGColorSpaceRelease(cs);
+        UIImage *im = UIGraphicsGetImageFromCurrentImageContext();
+        img = CGImageRetain(im.CGImage);
+    }
+    UIGraphicsEndImageContext();
+    return img;
+}
+
+/* 在 host 上构建/更新 MeteorSky layer(父层含 繁星层 + 流星层) */
+static void diMeteorBuild(UIView *host) {
+    CGRect b = host.bounds;
+    CALayer *hl = host.layer;
+    if (b.size.width < 20 || b.size.height < 20) return;
+    for (CALayer *sl in hl.sublayers) {
+        if ([[sl name] isEqualToString:kDIMeteorName]) return;  // 去重: 已存在则不重复建
+    }
+    CALayer *root = [CALayer layer];
+    root.name = kDIMeteorName;
+    root.frame = hl.bounds;
+    root.masksToBounds = YES;
+
+    /* 闪烁繁星层 */
+    CAEmitterLayer *stars = [CAEmitterLayer layer];
+    stars.frame = root.bounds;
+    stars.emitterPosition = CGPointMake(b.size.width * 0.5, b.size.height * 0.5);
+    stars.emitterSize = CGSizeMake(b.size.width, b.size.height);
+    stars.emitterShape = @"rectangle";
+    stars.emitterMode = @"surface";
+    stars.renderMode = @"oldestFirst";
+    CGImageRef dot = diStarSoftDot();
+    NSArray *starCols = @[
+        [UIColor colorWithRed:1.00 green:1.00 blue:1.00 alpha:1],
+        [UIColor colorWithRed:0.75 green:0.85 blue:1.00 alpha:1],
+        [UIColor colorWithRed:1.00 green:0.92 blue:0.75 alpha:1],
+        [UIColor colorWithRed:0.85 green:1.00 blue:0.95 alpha:1]
+    ];
+    NSMutableArray *scells = [NSMutableArray arrayWithCapacity:starCols.count];
+    for (UIColor *col in starCols) {
+        CAEmitterCell *c = [CAEmitterCell emitterCell];
+        c.contents = (__bridge id)dot;
+        c.color = col.CGColor;
+        c.birthRate = 6.0;
+        c.lifetime = 3.0;
+        c.lifetimeRange = 1.5;
+        c.velocity = 0.0;
+        c.scale = 0.16;
+        c.scaleRange = 0.12;
+        c.alphaRange = 1.0;
+        c.alphaSpeed = -0.55;                // 渐隐 → 一闪一闪
+        c.emissionRange = 6.283185307179586; // 2π 铺满
+        [scells addObject:c];
+    }
+    stars.emitterCells = scells;
+    [root addSublayer:stars];
+
+    /* 流星层: 从顶部外侧发射, 斜向下随机滑落 */
+    CAEmitterLayer *meteors = [CAEmitterLayer layer];
+    meteors.frame = root.bounds;
+    meteors.emitterPosition = CGPointMake(b.size.width * 0.5, -8.0);
+    meteors.emitterSize = CGSizeMake(1, 1);
+    meteors.emitterShape = @"point";
+    meteors.renderMode = @"oldestFirst";
+    CGImageRef streak = diMeteorStreakImage();
+    double angles[2] = {0.72, 2.42};  // 右下 / 左下(弧度, 0=右, π/2=下)
+    NSMutableArray *mcells = [NSMutableArray arrayWithCapacity:2];
+    for (int i = 0; i < 2; i++) {
+        CAEmitterCell *c = [CAEmitterCell emitterCell];
+        c.contents = (__bridge id)streak;
+        c.color = [UIColor colorWithRed:0.90 green:0.96 blue:1.00 alpha:1].CGColor;
+        c.birthRate = 0.45;               // 每组约 2 秒一颗 → 随机感
+        c.lifetime = 1.4;
+        c.lifetimeRange = 0.5;
+        c.velocity = 220.0;
+        c.velocityRange = 90.0;
+        c.emissionLongitude = angles[i];
+        c.emissionRange = 0.12;
+        c.yAcceleration = 60.0;           // 重力, 轨迹略下弯
+        c.scale = 0.9;
+        c.scaleRange = 0.3;
+        c.scaleSpeed = -0.35;             // 尾部渐细
+        c.alphaSpeed = -0.9;
+        [mcells addObject:c];
+    }
+    meteors.emitterCells = mcells;
+    [root addSublayer:meteors];
+
+    [hl insertSublayer:root atIndex:0];  // 插到最底, 不挡岛内容
+}
+
 /* hook _SBSystemApertureContainerViewContentView.layoutSubviews (原包同款挂载点) */
 static IMP gDIStarOrigLayout = NULL;
 static BOOL gDIStarHookInstalled = NO;
@@ -8363,9 +8513,16 @@ static void diStarHookedLayout(id self, SEL _cmd) {
     if (gDIStarOrigLayout) ((void (*)(id, SEL))gDIStarOrigLayout)(self, _cmd);
     @try {
         UIView *v = (UIView *)self;
-        BOOL show = diStarOn() && diStarStyle() == 2;
-        if (show) diStarEmitterBuild(v);
-        else diStarEmitterRemoveFrom(v.layer);
+        BOOL on = diStarOn();
+        NSInteger st = diStarStyle();
+        /* 三款互斥: 当前款式建对应 layer, 另两款清掉 */
+        if (on && st == 2) {
+            diStarEmitterBuild(v); diMeteorRemoveFrom(v.layer);
+        } else if (on && st == 3) {
+            diMeteorBuild(v); diStarEmitterRemoveFrom(v.layer);
+        } else {
+            diStarEmitterRemoveFrom(v.layer); diMeteorRemoveFrom(v.layer);
+        }
     } @catch (__unused NSException *e) {}
 }
 static void diStarHookInstall(void) {
@@ -8377,7 +8534,7 @@ static void diStarHookInstall(void) {
     gDIStarOrigLayout = method_getImplementation(m);
     MSHookMessageEx(c, @selector(layoutSubviews), (IMP)diStarHookedLayout, (IMP *)&gDIStarOrigLayout);
     gDIStarHookInstalled = YES;
-    RLog(@"[星空376] StarEmitter layout hook 已装(orig=%@)", gDIStarOrigLayout ? @"有" : @"无");
+    RLog(@"[星空378] layout hook 已装(orig=%@)", gDIStarOrigLayout ? @"有" : @"无");
 }
 
 /* 遍历当前所有 ContentView, 主动触发一次 layout 让 hook 重建/移除 */
@@ -8401,17 +8558,17 @@ static void diStarGateApply(void) {
     BOOL on = diStarOn();
     NSInteger style = diStarStyle();
     diStarHookInstall();
-    /* 款式一: 清风岛星空 —— 开且款式1 显示, 否则 alpha=0 + 熄灭 emitter */
+    /* 款式一「吹散星空」: 清风岛星空 —— 开且款式1 显示, 否则 alpha=0 + 熄灭 emitter */
     BOOL showQ = (on && style == 1);
     gDIStarQFGHits = 0;
     diForEachWindow(^(UIWindow *w){ diStarQingfengWalk(w, showQ, 0); });
     int hits = gDIStarQFGHits;
-    /* 款式二: StarEmitter —— 开且款式2 由 hook 建, 否则全清 */
-    if (on && style == 2) diStarContentViewsLayout();
-    else diStarEmitterPurgeAll();
+    /* 款式二「繁星星空」/ 款式三「流星星空」: 由 hook 按当前款式建, 另两款全清 */
+    if (on && (style == 2 || style == 3)) diStarContentViewsLayout();
+    else { diStarEmitterPurgeAll(); diMeteorPurgeAll(); }
     static BOOL lastOn = YES; static NSInteger lastStyle = 1; static CFTimeInterval lastLog = 0;
     if (on != lastOn || style != lastStyle || CACurrentMediaTime() - lastLog > 20) {
-        RLog(@"[星空376] 星空开关=%d 款式=%ld (1=清风岛 2=StarEmitter), 星空视图命中=%d, 已应用", on, (long)style, hits);
+        RLog(@"[星空378] 星空开关=%d 款式=%ld (1=吹散星空 2=繁星星空 3=流星星空), 星空视图命中=%d, 已应用", on, (long)style, hits);
         lastOn = on; lastStyle = style; lastLog = CACurrentMediaTime();
     }
 }
