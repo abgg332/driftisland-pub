@@ -8484,82 +8484,179 @@ static CAEmitterCell *diZGCell(DIZGCellCfg q) {
     c.spin = q.spin; c.spinRange = q.spinR;
     return c;
 }
-/* 建一个 emitter layer: shape 0=point 1=line 2=rectangle; mode @"volume"/@"surface" */
-static CAEmitterLayer *diZGLayer(CGRect b, int shape, float px, float py, float sw, float sh, NSString *mode) {
-    CAEmitterLayer *L = [CAEmitterLayer layer];
-    L.frame = CGRectMake(0, 0, b.size.width, b.size.height);
-    L.emitterPosition = CGPointMake(b.size.width*px, b.size.height*py);
-    L.emitterSize = CGSizeMake(b.size.width*sw, b.size.height*sh);
-    L.emitterShape = shape==0 ? @"point" : (shape==1 ? @"line" : @"rectangle");
+/* 3.1.81: emitter 几何参数随身带 —— 岛展开/收起尺寸变了就地重排, 不重建、不打断粒子。
+   3.1.80 的坑: root 只在第一次 layout 时按当时的 bounds 建, 之后尺寸变大也不更新,
+   于是粒子全挤在左上角那块小矩形里; 款5/款7 还错把像素值当比例(0.5,-8 乘上 H 直接飞出屏幕)。 */
+@interface DIZGGeoLayer : CAEmitterLayer
+@property (nonatomic, assign) float gpx, gpy, gpyOff, gsw, gsh;  // 比例 + y 方向像素偏移
+@property (nonatomic, assign) int   geshape, gmode;              // 0/1/2 ; 0=volume 1=surface
+@end
+@implementation DIZGGeoLayer
+@end
+
+/* 按父层尺寸重排: bounds 原点固定 0,0, 位置用父层坐标抵消 origin */
+static void diZGApplyGeo(DIZGGeoLayer *L, CGRect b) {
+    CGFloat W = MAX(1.0, b.size.width), H = MAX(1.0, b.size.height);
+    L.bounds = CGRectMake(0, 0, W, H);
+    L.anchorPoint = CGPointMake(0.5, 0.5);
+    L.position = CGPointMake(b.origin.x + W * 0.5, b.origin.y + H * 0.5);
+    L.emitterPosition = CGPointMake(W * L.gpx, H * L.gpy + L.gpyOff);
+    L.emitterSize = CGSizeMake(MAX(0.5, W * L.gsw), MAX(0.5, H * L.gsh));
+}
+
+/* shape 0=point 1=line 2=rectangle; px/py 是比例, pyOff 是 y 方向像素偏移(负=从上方入场) */
+static CAEmitterLayer *diZGLayer(CGRect b, int shape, float px, float py, float pyOff,
+                                 float sw, float sh, NSString *mode) {
+    DIZGGeoLayer *L = [DIZGGeoLayer layer];
+    L.gpx = px; L.gpy = py; L.gpyOff = pyOff; L.gsw = sw; L.gsh = sh;
+    L.geshape = shape; L.gmode = [mode isEqualToString:@"surface"] ? 1 : 0;
+    L.emitterShape = shape == 0 ? @"point" : (shape == 1 ? @"line" : @"rectangle");
     L.emitterMode = mode; L.renderMode = @"oldestFirst";
+    diZGApplyGeo(L, b);
     return L;
 }
 
-/* 在 host 上构建款式 style(3..8) 的 layer */
+/* 月球图: 柔光外晕 + 月面 + 环形斑 */
+static CGImageRef diZGShapeMoon(void) {
+    static CGImageRef img = NULL; if (img) return img;
+    CGFloat S = 120;
+    UIGraphicsBeginImageContextWithOptions(CGSizeMake(S, S), NO, 0);
+    CGContextRef c = UIGraphicsGetCurrentContext();
+    if (c) {
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGFloat comps[] = {1,0.98,0.90,0.90,  1,0.98,0.90,0.30,  1,0.98,0.90,0};
+        CGFloat locs[] = {0.0, 0.60, 1.0};
+        CGGradientRef g = CGGradientCreateWithColorComponents(cs, comps, locs, 3);
+        CGContextDrawRadialGradient(c, g, CGPointMake(S/2, S/2), 0, CGPointMake(S/2, S/2), S/2, 0);
+        CGGradientRelease(g);
+        CGContextSetFillColorWithColor(c, [UIColor colorWithWhite:0.97 alpha:0.55].CGColor);
+        CGContextFillEllipseInRect(c, CGRectMake(S*0.22, S*0.22, S*0.56, S*0.56));
+        CGContextSetFillColorWithColor(c, [UIColor colorWithWhite:0.76 alpha:0.35].CGColor);
+        CGContextFillEllipseInRect(c, CGRectMake(S*0.35, S*0.33, S*0.13, S*0.13));
+        CGContextFillEllipseInRect(c, CGRectMake(S*0.55, S*0.49, S*0.09, S*0.09));
+        CGContextFillEllipseInRect(c, CGRectMake(S*0.44, S*0.57, S*0.07, S*0.07));
+        CGColorSpaceRelease(cs);
+        img = CGImageRetain(UIGraphicsGetImageFromCurrentImageContext().CGImage);
+    }
+    UIGraphicsEndImageContext(); return img;
+}
+
+/* 月球子层(非 emitter), 需要跟着 root 重排 */
+static void diZGMoonLayout(CALayer *moon, CGRect rb) {
+    CGFloat H = MAX(1.0, rb.size.height), W = MAX(1.0, rb.size.width);
+    CGFloat d = H * 0.94;
+    moon.bounds = CGRectMake(0, 0, d, d);
+    moon.position = CGPointMake(W * 0.72, H * 0.50);
+    moon.cornerRadius = d * 0.5;
+}
+
+/* 容器: 尺寸精确等于 host.bounds, 圆角按胶囊 */
+static CALayer *diZGRootMake(NSString *nm, CGRect b) {
+    CALayer *root = [CALayer layer];
+    root.name = nm;
+    root.bounds = CGRectMake(0, 0, MAX(1.0, b.size.width), MAX(1.0, b.size.height));
+    root.position = CGPointMake(b.origin.x + b.size.width * 0.5, b.origin.y + b.size.height * 0.5);
+    root.masksToBounds = YES;
+    root.cornerRadius = MIN(b.size.height * 0.5, 30.0);
+    return root;
+}
+
+/* 在 host 上构建款式 style(3..8) 的 layer; 已存在则只重排几何 */
 static void diMeteorBuild(UIView *host, NSInteger style) {
-    CGRect b = host.bounds;
     CALayer *hl = host.layer;
+    CGRect b = hl.bounds;
     if (b.size.width < 20 || b.size.height < 20) return;
-    NSString *nm = [NSString stringWithFormat:@"%@%ld", kDIMeteorName, (long)style];
-    for (CALayer *sl in hl.sublayers) if ([sl.name isEqualToString:nm]) return;  // 已建
-    for (CALayer *sl in [hl.sublayers copy]) if (diIsZGLayer(sl)) [sl removeFromSuperlayer]; // 清其它款
-    CALayer *root = [CALayer layer]; root.name = nm; root.frame = hl.bounds; root.masksToBounds = YES;
+    NSString *nm = [NSString stringWithFormat:@"%@381_%ld", kDIMeteorName, (long)style];
+    CALayer *root = nil;
+    for (CALayer *sl in [hl.sublayers copy]) if ([sl.name isEqualToString:nm]) { root = sl; break; }
+
+    if (root) {
+        /* 已有: 尺寸变了就原地重排(展开/收起/通知弹开都会走到这里) */
+        BOOL need = fabs(root.bounds.size.width - b.size.width) > 0.5 ||
+                    fabs(root.bounds.size.height - b.size.height) > 0.5;
+        if (need) {
+            [CATransaction begin]; [CATransaction setDisableActions:YES];
+            root.bounds = CGRectMake(0, 0, MAX(1.0, b.size.width), MAX(1.0, b.size.height));
+            root.position = CGPointMake(b.origin.x + b.size.width * 0.5, b.origin.y + b.size.height * 0.5);
+            root.cornerRadius = MIN(b.size.height * 0.5, 30.0);
+            for (CALayer *sl in root.sublayers) {
+                if ([sl isKindOfClass:[DIZGGeoLayer class]]) diZGApplyGeo((DIZGGeoLayer *)sl, root.bounds);
+                else if ([sl.name isEqualToString:@"MeteorMoon381"]) diZGMoonLayout(sl, root.bounds);
+            }
+            [CATransaction commit];
+            RLog(@"[星空381] 几何刷新 style=%ld W=%.1f H=%.1f", (long)style, b.size.width, b.size.height);
+        }
+        return;
+    }
+
+    /* 清其它款 + 清旧版残留 */
+    for (CALayer *sl in [hl.sublayers copy]) if (diIsZGLayer(sl)) [sl removeFromSuperlayer];
+    CALayer *rt = diZGRootMake(nm, b);
+    CGRect rb = rt.bounds;
 
     if (style == 3) {
-        /* 星空: 柔光点铺满, 静止, alpha 渐隐不断重生 = 一闪一闪 */
-        CAEmitterLayer *L = diZGLayer(b, 2, 0.5, 0.5, 1, 1, @"surface");
+        /* 星空: 柔光点铺满, 只做明暗闪烁(不缩), 闪完重生 */
+        CAEmitterLayer *L = diZGLayer(rb, 2, 0.5f, 0.5f, 0, 1, 1, @"surface");
         NSMutableArray *cs = [NSMutableArray array];
-        DIZGCellCfg q = {0,1,1,1,  6,3,1.5,  0,0,  0.15,0.12,-0.5,  -0.5,1,  0,6.2832,  0,0,  0,0};
+        DIZGCellCfg q = {0,1,1,1,  16,3.5,1.5,  0,0,  0.16,0.10,0,  -0.55,1.0,  0,6.2832,  0,0,  0,0};
         [cs addObject:diZGCell(q)];
         q.r=0.75;q.g=0.85;q.b=1;   [cs addObject:diZGCell(q)];
         q.r=1;q.g=0.92;q.b=0.75;    [cs addObject:diZGCell(q)];
         q.r=0.85;q.g=1;q.b=0.95;    [cs addObject:diZGCell(q)];
-        L.emitterCells = cs; [root addSublayer:L];
+        L.emitterCells = cs; [rt addSublayer:L];
     } else if (style == 4) {
-        /* 月球: 一个大柔光圆缓缓淡入淡出 + 少量细星点缀 */
-        CAEmitterLayer *moon = diZGLayer(b, 0, 0.5, 0.42, 0, 0, @"volume");
-        DIZGCellCfg m = {0,1,0.98,0.9,  0.16,9,2,  3,2,  0.9,0.12,-0.05,  -0.1,0.35,  0,6.2832,  0,0,  0,0};
-        moon.emitterCells = @[diZGCell(m)]; [root addSublayer:moon];
-        CAEmitterLayer *tw = diZGLayer(b, 2, 0.5, 0.5, 1, 1, @"surface");
-        DIZGCellCfg s = {0,0.85,0.9,1,  2,4,2,  0,0,  0.08,0.05,-0.3,  -0.3,1,  0,6.2832,  0,0,  0,0};
-        tw.emitterCells = @[diZGCell(s)]; [root addSublayer:tw];
+        /* 月球: 静态月面 + 呼吸明暗 + 细星点缀 */
+        CALayer *moon = [CALayer layer];
+        moon.name = @"MeteorMoon381";
+        moon.contents = (__bridge id)diZGShapeMoon();
+        moon.contentsGravity = @"resizeAspect";
+        diZGMoonLayout(moon, rb);
+        CABasicAnimation *br = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        br.fromValue = @0.62; br.toValue = @1.0; br.duration = 3.4;
+        br.autoreverses = YES; br.repeatCount = HUGE_VALF;
+        [moon addAnimation:br forKey:@"breathe"];
+        [rt addSublayer:moon];
+        CAEmitterLayer *tw = diZGLayer(rb, 2, 0.5f, 0.5f, 0, 1, 1, @"surface");
+        DIZGCellCfg s = {0,0.88,0.93,1,  10,4,2,  0,0,  0.10,0.06,0,  -0.45,1.0,  0,6.2832,  0,0,  0,0};
+        tw.emitterCells = @[diZGCell(s)]; [rt addSublayer:tw];
     } else if (style == 5) {
-        /* 流星雨: 渐变长条拖尾, 三组斜向下方向, 较密集随机滑落 */
-        CAEmitterLayer *L = diZGLayer(b, 0, 0.5, -8, 0, 0, @"volume");
+        /* 流星雨: 拖尾长条从岛顶整条随机入场, 三组斜向 */
+        CAEmitterLayer *L = diZGLayer(rb, 2, 0.5f, 0.0f, -10, 1.0f, 0, @"volume");
         NSMutableArray *cs = [NSMutableArray array];
         float angles[3] = {0.72f, 1.15f, 2.42f};
-        for (int i=0;i<3;i++) {
-            DIZGCellCfg q = {2,0.9,0.96,1,  0.7,1.2,0.5,  260,100,  0.9,0.3,-0.4,  -1.0,0,  angles[i],0.12,  0,60,  0,0};
+        for (int i = 0; i < 3; i++) {
+            DIZGCellCfg q = {2,0.92,0.96,1,  0.9,1.7,0.6,  110,40,  0.85,0.25,0,  -0.30,0.35,  angles[i],0.10,  0,22,  0,0};
             [cs addObject:diZGCell(q)];
         }
-        L.emitterCells = cs; [root addSublayer:L];
+        L.emitterCells = cs; [rt addSublayer:L];
     } else if (style == 6) {
-        /* 萤火微光: 黄绿小光点, 四处飘忽, 明灭闪烁 */
-        CAEmitterLayer *L = diZGLayer(b, 2, 0.5, 0.5, 1, 1, @"surface");
+        /* 萤火微光: 黄绿小光点, 四处飘忽, 明灭 */
+        CAEmitterLayer *L = diZGLayer(rb, 2, 0.5f, 0.5f, 0, 1, 1, @"surface");
         NSMutableArray *cs = [NSMutableArray array];
-        DIZGCellCfg q = {0,1,1,0.5,  4,4,2,  8,12,  0.18,0.1,-0.4,  -0.4,1,  0,6.2832,  3,-2,  0,0};
+        DIZGCellCfg q = {0,1,1,0.5,  16,4.5,2,  10,10,  0.18,0.10,0,  -0.45,1.0,  0,6.2832,  3,-2,  0,0};
         [cs addObject:diZGCell(q)];
         q.r=0.5;q.g=1;q.b=0.6; [cs addObject:diZGCell(q)];
-        L.emitterCells = cs; [root addSublayer:L];
+        L.emitterCells = cs; [rt addSublayer:L];
     } else if (style == 7) {
-        /* 樱花飘落: 粉色花瓣从顶部缓缓落下, 自转 + 左右摇摆 */
-        CAEmitterLayer *L = diZGLayer(b, 1, 0.5, -12, 1, 0, @"volume");
+        /* 樱花飘落: 花瓣从岛顶整条落下, 自转 + 左右摇摆 */
+        CAEmitterLayer *L = diZGLayer(rb, 1, 0.5f, 0.0f, -12, 1.0f, 0, @"volume");
         NSMutableArray *cs = [NSMutableArray array];
-        DIZGCellCfg q = {3,1,0.72,0.82,  3,6,2,  22,10,  0.5,0.2,0,  -0.2,0.4,  1.5708,0.5,  0,8,  2,3};
+        DIZGCellCfg q = {3,1,0.72,0.82,  3.5,7,2,  18,8,  0.45,0.15,0,  -0.14,0.3,  1.5708,0.6,  0,6,  2,3};
         [cs addObject:diZGCell(q)];
         q.r=1;q.g=0.6;q.b=0.75; [cs addObject:diZGCell(q)];
-        L.emitterCells = cs; [root addSublayer:L];
+        L.emitterCells = cs; [rt addSublayer:L];
     } else if (style == 8) {
-        /* 光尘流动: 细小微粒横向缓慢流动(左/右两股), 低透明度 */
-        CAEmitterLayer *L = diZGLayer(b, 2, 0.5, 0.5, 1, 1, @"surface");
+        /* 光尘流动: 细小光粒左右两股横向流动, 低透明度 */
+        CAEmitterLayer *L = diZGLayer(rb, 2, 0.5f, 0.5f, 0, 1, 1, @"surface");
         NSMutableArray *cs = [NSMutableArray array];
-        DIZGCellCfg q = {0,1,0.95,0.85,  8,5,2,  16,10,  0.08,0.05,-0.25,  -0.25,0.6,  0,0.3,  0,0,  0,0};
+        DIZGCellCfg q = {0,1,0.95,0.85,  20,6,2,  30,12,  0.09,0.05,0,  -0.22,0.5,  0,0.35,  0,0,  0,0};
         [cs addObject:diZGCell(q)];
-        q.r=0.8;q.g=0.9;q.b=1; q.lon=3.14159; [cs addObject:diZGCell(q)];
-        L.emitterCells = cs; [root addSublayer:L];
+        q.r=0.8;q.g=0.9;q.b=1; q.lon=3.14159f; [cs addObject:diZGCell(q)];
+        L.emitterCells = cs; [rt addSublayer:L];
     }
 
-    [hl insertSublayer:root atIndex:0];
+    [hl insertSublayer:rt atIndex:0];
+    RLog(@"[星空381] 新建 style=%ld W=%.1f H=%.1f", (long)style, b.size.width, b.size.height);
 }
 
 
