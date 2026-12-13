@@ -354,9 +354,13 @@ static NSHashTable *diBackgrounds324;
     BOOL moving=present && (fabs(present.bounds.size.width-host.bounds.size.width)>.35 || fabs(present.bounds.size.height-host.bounds.size.height)>.35 || fabs(rawRadius-modelRadius)>.35);
     CGFloat epsilon=.1/MAX(1.0,UIScreen.mainScreen.scale);
     BOOL changed=fabs(self.frame.origin.x-bounds.origin.x)>epsilon || fabs(self.frame.origin.y-bounds.origin.y)>epsilon || fabs(self.frame.size.width-bounds.size.width)>epsilon || fabs(self.frame.size.height-bounds.size.height)>epsilon || fabs(self.layer.cornerRadius-radius)>.1;
-    CGFloat height=(compositor?host.bounds:bounds).size.height;
-    BOOL direct337=self.directExpand337 && !self.rightSatellite335;
-    if(direct337 && host.bounds.size.width>=280 && host.bounds.size.height>=100)height=host.bounds.size.height;
+    /* 3.1.77 收岛抖动修复: mode 分类(决定显示哪一路视频层)改用 model 的 host.bounds,
+       不再用 presentation.bounds。presentation 在 spring 收放时会反复横跳于展开/紧凑尺寸
+       (日志实证: model=132紧凑 时 presentation=329展开, 下一帧又反过来), 导致 displayedMode
+       在两层间来回切换 → 视频内容闪烁 + 尺寸跳变 = 看到的"抖一下"。model 是稳定目标值,
+       配合 warmUntil 0.18s 双层预热, 切换时目标层已有首帧, 不会闪。
+       背景层 frame 仍用 presentation(bounds), 保持平滑跟随系统动画, 两者解耦。 */
+    CGFloat height=host.bounds.size.height;
     // Retain DriftIsland's compact/expanded material split, with a small hysteresis.
     if(!self.modeKnown){self.expandedMode=height>60;self.modeKnown=YES;}
     else if(height>62)self.expandedMode=YES;else if(height<58)self.expandedMode=NO;
