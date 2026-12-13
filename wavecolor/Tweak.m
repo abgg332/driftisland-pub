@@ -12,6 +12,7 @@
 #import <stdlib.h>
 #import "Shared/MRWRPreferences.h"
 
+extern int DIWaveIslandForm373(UIView *wave);
 static NSDictionary *gPreferences;
 static NSHashTable<UIView *> *gWaveViews;
 static NSMutableSet<NSString *> *gHookedClasses;
@@ -220,6 +221,7 @@ static NSArray<UIColor *> *MRWRSampleArtwork(id artwork) {
 @property(nonatomic, strong) id lastArtwork;
 @property(nonatomic, copy) NSArray<UIColor *> *artworkColors;
 @property(nonatomic) BOOL active, updating, reportedNoBars, visibilityCheckQueued;
+@property(nonatomic) NSInteger positionForm373;
 @property(nonatomic) CFTimeInterval lastReport;
 - (instancetype)initWithWave:(UIView *)wave bars:(CALayer *)bars;
 - (void)waitForVisibility;
@@ -262,6 +264,7 @@ static void MRWRCollectBarLeaves(CALayer *parent, CALayer *overlay, CGSize size,
 - (instancetype)initWithWave:(UIView *)wave bars:(CALayer *)bars {
     if (!(self = [super init])) return nil;
     _wave = wave;
+    _positionForm373 = -2;
     _bars = bars;
     _overlay = [CAGradientLayer layer];
     _overlay.name = @"MRWRWaveColorOverlay";
@@ -431,7 +434,16 @@ static void MRWRCollectBarLeaves(CALayer *parent, CALayer *overlay, CGSize size,
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    self.overlay.frame = wave.bounds;
+    int form373=DIWaveIslandForm373(wave);
+    if (form373==0 || form373==1 || form373==-2) self.positionForm373=form373;
+    NSString *xkey373=self.positionForm373==1?@"compactWaveOffsetX":@"expandedWaveOffsetX";
+    NSString *ykey373=self.positionForm373==1?@"compactWaveOffsetY":@"expandedWaveOffsetY";
+    CGFloat dx373=0,dy373=0;
+    if (self.positionForm373==0 || self.positionForm373==1) {
+        dx373=MAX(-30,MIN(30,[gPreferences[xkey373] doubleValue]));
+        dy373=MAX(-30,MIN(30,[gPreferences[ykey373] doubleValue]));
+    }
+    self.overlay.frame = CGRectOffset(wave.bounds,dx373,dy373);
     self.overlay.bounds = (CGRect){CGPointZero, wave.bounds.size};
     self.mask.frame = self.overlay.bounds;
     self.mask.path = path.CGPath;

@@ -18,7 +18,7 @@ static inline NSDictionary *MRWRRecommendedGradient(void) {
 static inline NSDictionary *MRWRDefaultPreferences(void) {
     NSMutableDictionary *values = [MRWRRecommendedGradient() mutableCopy];
     [values addEntriesFromDictionary:@{@"enabled": @YES, @"transparentBackground": @YES,
-                                      @"waveColor": @"#2F5BFF"}];
+                                      @"waveColor": @"#2F5BFF", @"compactWaveOffsetX": @0, @"compactWaveOffsetY": @0, @"expandedWaveOffsetX": @0, @"expandedWaveOffsetY": @0}];
     return [values copy];
 }
 

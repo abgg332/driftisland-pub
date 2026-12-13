@@ -163,16 +163,16 @@
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
     (void)tableView;
-    return 5;
+    return 6;
 }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     (void)tableView;
-    const NSInteger rows[] = {1, 4, 5, 3, 1};
-    return section >= 0 && section < 5 ? rows[section] : 0;
+    const NSInteger rows[] = {1, 4, 5, 3, 1, 4};
+    return section >= 0 && section < 6 ? rows[section] : 0;
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView;
-    NSArray *titles = @[@"基础设置", @"配色模式", @"颜色", @"渐变方向", @"播放器连接"];
+    NSArray *titles = @[@"基础设置", @"配色模式", @"颜色", @"渐变方向", @"播放器连接", @"岛上频谱位置"];
     return titles[(NSUInteger)section];
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
@@ -181,10 +181,31 @@
     if (section == 1) return @"推荐渐变采用蓝、紫、粉色过渡；封面渐变会从专辑封面自动取色。";
     if (section == 2) return @"单色模式使用波形颜色，自定义渐变使用下面四种颜色。";
     if (section == 3) return @"设置保存后会自动更新播放器。";
+    if (section == 5) return @"仅调整小岛和展开岛的频谱位置。负值向左／上，正值向右／下；0 为70版原位置。";
     if (section == 4) return @"预览仅展示配色；封面渐变以播放器实际封面为准。";
     return nil;
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section == 5) {
+        UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+        cell.backgroundColor=MRWRThemeCellColor(self.traitCollection);
+        cell.selectionStyle=UITableViewCellSelectionStyleNone;
+        CGFloat w=tableView.bounds.size.width-40;
+        UILabel *label=[[UILabel alloc] initWithFrame:CGRectMake(16,0,175,30)];
+        label.font=[UIFont systemFontOfSize:15];
+        label.text=@[@"小岛左右位置",@"小岛上下位置",@"展开岛左右位置",@"展开岛上下位置"][indexPath.row];
+        [cell.contentView addSubview:label];
+        UILabel *value=[[UILabel alloc] initWithFrame:CGRectMake(w-65,0,50,30)];
+        value.tag=373;value.textAlignment=NSTextAlignmentRight;value.textColor=MRWRThemeAccent();
+        [cell.contentView addSubview:value];
+        UISlider *slider=[[UISlider alloc] initWithFrame:CGRectMake(16,30,w-32,32)];
+        slider.autoresizingMask=UIViewAutoresizingFlexibleWidth;
+        slider.minimumValue=-30;slider.maximumValue=30;slider.tag=indexPath.row;
+        NSString *key=@[@"compactWaveOffsetX",@"compactWaveOffsetY",@"expandedWaveOffsetX",@"expandedWaveOffsetY"][indexPath.row];
+        slider.value=[self.values[key] floatValue];value.text=[NSString stringWithFormat:@"%+.0f",slider.value];
+        [slider addTarget:self action:@selector(offsetChanged373:) forControlEvents:UIControlEventValueChanged];
+        [cell.contentView addSubview:slider];return cell;
+    }
     if (indexPath.section == 2) {
         MRWRColorPickerCell *cell = [tableView dequeueReusableCellWithIdentifier:@"Color" forIndexPath:indexPath];
         NSArray *keys = @[@"waveColor", @"gradientColor1", @"gradientColor2", @"gradientColor3", @"gradientColor4"];
@@ -230,6 +251,17 @@
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
     }
     return cell;
+}
+- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    return indexPath.section==5?70:52;
+}
+- (void)offsetChanged373:(UISlider *)slider {
+    int n=(int)round(slider.value);slider.value=n;
+    NSString *key=@[@"compactWaveOffsetX",@"compactWaveOffsetY",@"expandedWaveOffsetX",@"expandedWaveOffsetY"][slider.tag];
+    if ([self.values[key] intValue]==n) return;
+    NSError *error=nil;
+    if (MRWRStorePreference(key,@(n),&error)) self.values=MRWRReadPreferences();
+    UILabel *label=(UILabel *)[slider.superview viewWithTag:373];label.text=[NSString stringWithFormat:@"%+d",n];
 }
 - (BOOL)storeKey:(NSString *)key value:(id)value {
     NSError *error = nil;
