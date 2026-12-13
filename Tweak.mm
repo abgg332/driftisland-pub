@@ -23377,15 +23377,5 @@ static void diRhythmEnsure(void) {
     }
 }
 
-/* Position-only bridge: reuse the v70 island-form reader. No album writes. */
-int DIWaveIslandForm373(UIView *wave) {
-    BOOL island=NO;
-    for (UIResponder *r=wave; r; r=r.nextResponder) {
-        NSString *n=NSStringFromClass(r.class);
-        if ([n containsString:@"ControlCenter"] || [n containsString:@"CoverSheet"]) return -2;
-        if ([n containsString:@"Activity"] || [n containsString:@"Aperture"]) island=YES;
-    }
-    if ([NSStringFromClass(wave.window.class) containsString:@"SystemAperture"]) island=YES;
-    if (!island) return -2;
-    return diMruFormFromIsland(); /* 1 compact, 0 expanded, -1 transition, -2 no evidence */
-}
+/* Position-only runtime diagnostics enter the exported DriftIsland log. */
+void DIWavePositionLog374(NSString *message) { RLog(@"[频谱位置374] %@",message); }

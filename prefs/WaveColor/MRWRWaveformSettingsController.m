@@ -190,16 +190,18 @@
         UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
         cell.backgroundColor=MRWRThemeCellColor(self.traitCollection);
         cell.selectionStyle=UITableViewCellSelectionStyleNone;
-        CGFloat w=tableView.bounds.size.width-40;
+        CGFloat w=MAX(220.0,tableView.bounds.size.width-40);
+        cell.contentView.autoresizesSubviews=YES;
         UILabel *label=[[UILabel alloc] initWithFrame:CGRectMake(16,0,175,30)];
         label.font=[UIFont systemFontOfSize:15];
         label.text=@[@"小岛左右位置",@"小岛上下位置",@"展开岛左右位置",@"展开岛上下位置"][indexPath.row];
         [cell.contentView addSubview:label];
         UILabel *value=[[UILabel alloc] initWithFrame:CGRectMake(w-65,0,50,30)];
+        value.autoresizingMask=UIViewAutoresizingFlexibleLeftMargin;
         value.tag=373;value.textAlignment=NSTextAlignmentRight;value.textColor=MRWRThemeAccent();
         [cell.contentView addSubview:value];
         UISlider *slider=[[UISlider alloc] initWithFrame:CGRectMake(16,30,w-32,32)];
-        slider.autoresizingMask=UIViewAutoresizingFlexibleWidth;
+        slider.autoresizingMask=UIViewAutoresizingNone;
         slider.minimumValue=-30;slider.maximumValue=30;slider.tag=indexPath.row;
         NSString *key=@[@"compactWaveOffsetX",@"compactWaveOffsetY",@"expandedWaveOffsetX",@"expandedWaveOffsetY"][indexPath.row];
         slider.value=[self.values[key] floatValue];value.text=[NSString stringWithFormat:@"%+.0f",slider.value];
@@ -251,6 +253,14 @@
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
     }
     return cell;
+}
+- (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section!=5) return;
+    CGFloat width=cell.contentView.bounds.size.width;
+    for (UIView *view in cell.contentView.subviews) {
+        if ([view isKindOfClass:UISlider.class]) view.frame=CGRectMake(16,30,MAX(1,width-32),32);
+        if ([view isKindOfClass:UILabel.class] && view.tag==373) view.frame=CGRectMake(MAX(16,width-65),0,50,30);
+    }
 }
 - (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
     return indexPath.section==5?70:52;
