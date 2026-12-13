@@ -1458,10 +1458,22 @@ static void diPrefsReloadCB(CFNotificationCenterRef center, void *observer, CFSt
     CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
     id v = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("starBgStyle"), (__bridge CFStringRef)kDomain));
     NSInteger s = [v respondsToSelector:@selector(integerValue)] ? [v integerValue] : 1;
-    return (s >= 1 && s <= 8) ? s : 1;
+    /* 3.1.82: 删掉月球(原4)/流星雨(原5)/樱花(原7); 只在第一次读到旧数据时迁移一次 */
+    id ver = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("starBgStyleV"), (__bridge CFStringRef)kDomain));
+    if (!ver || [ver integerValue] < 2) {
+        if (s == 6) s = 4;        /* 原萤火 -> 现4 */
+        else if (s == 8) s = 5;   /* 原光尘 -> 现5 */
+        else if (s == 4 || s == 5 || s == 7) s = 3;  /* 删掉的款 -> 星空闪烁 */
+        if (s < 1 || s > 5) s = 1;
+        CFPreferencesSetAppValue(CFSTR("starBgStyle"), (__bridge CFPropertyListRef)@(s), (__bridge CFStringRef)kDomain);
+        CFPreferencesSetAppValue(CFSTR("starBgStyleV"), (__bridge CFPropertyListRef)@2, (__bridge CFStringRef)kDomain);
+        CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
+    }
+    return (s >= 1 && s <= 5) ? s : 1;
 }
 - (void)applyStarStyle:(NSInteger)style {
     CFPreferencesSetAppValue(CFSTR("starBgStyle"), (__bridge CFPropertyListRef)@(style), (__bridge CFStringRef)kDomain);
+    CFPreferencesSetAppValue(CFSTR("starBgStyleV"), (__bridge CFPropertyListRef)@2, (__bridge CFStringRef)kDomain);
     CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
     postReload();
     _specifiers = nil;
@@ -1472,9 +1484,6 @@ static void diPrefsReloadCB(CFNotificationCenterRef center, void *observer, CFSt
 - (void)onStarStyleThree:(PSSpecifier *)s { [self applyStarStyle:3]; }
 - (void)onStarStyleFour:(PSSpecifier *)s { [self applyStarStyle:4]; }
 - (void)onStarStyleFive:(PSSpecifier *)s { [self applyStarStyle:5]; }
-- (void)onStarStyleSix:(PSSpecifier *)s { [self applyStarStyle:6]; }
-- (void)onStarStyleSeven:(PSSpecifier *)s { [self applyStarStyle:7]; }
-- (void)onStarStyleEight:(PSSpecifier *)s { [self applyStarStyle:8]; }
 
 - (PSSpecifier *)groupSpec:(NSString *)header footer:(NSString *)footer {
     PSSpecifier *s = [PSSpecifier preferenceSpecifierNamed:header target:nil
@@ -1673,20 +1682,18 @@ static void diWriteColors(NSArray<NSString *> *colors) {
         /* 3.1.70: 药丸黑底默认隐藏，不再提供独立开关。 */
         DI_ADD([self switchSpec:@"隐藏小岛" key:@"hideNoMusic" def:@NO]);
 
-        /* ---- 3.1.80: 星空背景 —— 独立一组(与小岛素材/展开素材平级), 开关+8款式按钮 ----
-           1吹散星空 2繁星星空; 3~8为逐光6效果: 星空/月球/流星雨/萤火微光/樱花飘落/光尘流动。 */
+        /* ---- 3.1.82: 星空背景 —— 独立一组(与小岛素材/展开素材平级), 开关+5款式按钮 ----
+           1吹散星空 2繁星星空 3星空闪烁 4萤火微光 5光尘流动。
+           3.1.82: 按用户要求删掉月球/流星雨/樱花飘落三款。 */
         DI_ADD([self groupSpec:@"星空背景" footer:@"点击款式切换，当前款打✓"]);
         DI_ADD([self switchSpec:@"星空背景显示" key:@"starBackgroundOn" def:@NO]);
         {
             NSInteger cur = [self starStyleValue];
             DI_ADD([self buttonSpec:(cur==1 ? @"✓ 吹散星空" : @"吹散星空") action:@selector(onStarStyleOne:)]);
             DI_ADD([self buttonSpec:(cur==2 ? @"✓ 繁星星空" : @"繁星星空") action:@selector(onStarStyleTwo:)]);
-            DI_ADD([self buttonSpec:(cur==3 ? @"✓ 星空" : @"星空") action:@selector(onStarStyleThree:)]);
-            DI_ADD([self buttonSpec:(cur==4 ? @"✓ 月球" : @"月球") action:@selector(onStarStyleFour:)]);
-            DI_ADD([self buttonSpec:(cur==5 ? @"✓ 流星雨" : @"流星雨") action:@selector(onStarStyleFive:)]);
-            DI_ADD([self buttonSpec:(cur==6 ? @"✓ 萤火微光" : @"萤火微光") action:@selector(onStarStyleSix:)]);
-            DI_ADD([self buttonSpec:(cur==7 ? @"✓ 樱花飘落" : @"樱花飘落") action:@selector(onStarStyleSeven:)]);
-            DI_ADD([self buttonSpec:(cur==8 ? @"✓ 光尘流动" : @"光尘流动") action:@selector(onStarStyleEight:)]);
+            DI_ADD([self buttonSpec:(cur==3 ? @"✓ 星空闪烁" : @"星空闪烁") action:@selector(onStarStyleThree:)]);
+            DI_ADD([self buttonSpec:(cur==4 ? @"✓ 萤火微光" : @"萤火微光") action:@selector(onStarStyleFour:)]);
+            DI_ADD([self buttonSpec:(cur==5 ? @"✓ 光尘流动" : @"光尘流动") action:@selector(onStarStyleFive:)]);
         }
 
         /* ---- 小岛素材 ---- */

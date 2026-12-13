@@ -18,7 +18,10 @@ static inline NSDictionary *MRWRRecommendedGradient(void) {
 static inline NSDictionary *MRWRDefaultPreferences(void) {
     NSMutableDictionary *values = [MRWRRecommendedGradient() mutableCopy];
     [values addEntriesFromDictionary:@{@"enabled": @YES, @"transparentBackground": @YES,
-                                      @"waveColor": @"#2F5BFF"}];
+                                      @"waveColor": @"#2F5BFF",
+                                      /* 3.1.83: 小岛/展开岛手动位移(点), 默认 0 不影响原布局 */
+                                      @"islandShiftX": @0, @"islandShiftY": @0,
+                                      @"islandShiftXExpanded": @0, @"islandShiftYExpanded": @0}];
     return [values copy];
 }
 
