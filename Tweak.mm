@@ -8217,8 +8217,19 @@ static BOOL diStarOn(void) {
 static NSInteger diStarStyle(void) {
     diStarPrefSync();
     id v = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("starBgStyle"), (__bridge CFStringRef)kDomain));
+    id ver = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("starBgStyleV"), (__bridge CFStringRef)kDomain));
     NSInteger s = v ? [v integerValue] : 1;
-    return (s >= 1 && s <= 8) ? s : 1;
+    /* 3.1.82: 删掉月球(原4)/流星雨(原5)/樱花(原7), 只在第一次读到旧数据时迁移一次 */
+    if (!ver || [ver integerValue] < 2) {
+        if (s == 6) s = 4;
+        else if (s == 8) s = 5;
+        else if (s == 4 || s == 5 || s == 7) s = 3;
+        if (s < 1 || s > 5) s = 1;
+        CFPreferencesSetAppValue(CFSTR("starBgStyle"), (__bridge CFPropertyListRef)@(s), (__bridge CFStringRef)kDomain);
+        CFPreferencesSetAppValue(CFSTR("starBgStyleV"), (__bridge CFPropertyListRef)@2, (__bridge CFStringRef)kDomain);
+        CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
+    }
+    return (s >= 1 && s <= 5) ? s : 1;
 }
 
 /* --- 款式一: 清风岛星空视图 ---
@@ -8516,41 +8527,33 @@ static CAEmitterLayer *diZGLayer(CGRect b, int shape, float px, float py, float 
     return L;
 }
 
-/* 月球图: 柔光外晕 + 月面 + 环形斑 */
-static CGImageRef diZGShapeMoon(void) {
-    static CGImageRef img = NULL; if (img) return img;
-    CGFloat S = 120;
-    UIGraphicsBeginImageContextWithOptions(CGSizeMake(S, S), NO, 0);
-    CGContextRef c = UIGraphicsGetCurrentContext();
-    if (c) {
-        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-        CGFloat comps[] = {1,0.98,0.90,0.90,  1,0.98,0.90,0.30,  1,0.98,0.90,0};
-        CGFloat locs[] = {0.0, 0.60, 1.0};
-        CGGradientRef g = CGGradientCreateWithColorComponents(cs, comps, locs, 3);
-        CGContextDrawRadialGradient(c, g, CGPointMake(S/2, S/2), 0, CGPointMake(S/2, S/2), S/2, 0);
-        CGGradientRelease(g);
-        CGContextSetFillColorWithColor(c, [UIColor colorWithWhite:0.97 alpha:0.55].CGColor);
-        CGContextFillEllipseInRect(c, CGRectMake(S*0.22, S*0.22, S*0.56, S*0.56));
-        CGContextSetFillColorWithColor(c, [UIColor colorWithWhite:0.76 alpha:0.35].CGColor);
-        CGContextFillEllipseInRect(c, CGRectMake(S*0.35, S*0.33, S*0.13, S*0.13));
-        CGContextFillEllipseInRect(c, CGRectMake(S*0.55, S*0.49, S*0.09, S*0.09));
-        CGContextFillEllipseInRect(c, CGRectMake(S*0.44, S*0.57, S*0.07, S*0.07));
-        CGColorSpaceRelease(cs);
-        img = CGImageRetain(UIGraphicsGetImageFromCurrentImageContext().CGImage);
+/* 3.1.82: host 有时是 407x223 的"最大展开容器", 真正可见的胶囊只是里面的一小块。
+   3.1.81 直接把画布铺满 host.bounds, 粒子就散到看不见的区域去了(用户看到的"左上角一小撮")。
+   这里改为取宿主子视图里最像"内容"的那块作为绘制区域; 都不可用时退回顶部横条。 */
+static CGRect diZGDrawRect(UIView *host) {
+    CGRect b = host.bounds;
+    if (b.size.width < 20 || b.size.height < 20) return b;
+    /* 尺寸本身就像胶囊/展开卡片, 直接用 */
+    if (b.size.height <= 130 && b.size.width <= 430) return b;
+    CGRect best = CGRectNull; CGFloat bestArea = 0; UIView *bestV = nil;
+    for (UIView *s in host.subviews) {
+        if (s.hidden || s.alpha < 0.05) continue;
+        if (s.bounds.size.width < 20 || s.bounds.size.height < 12) continue;
+        if (s.frame.size.height > 160) continue;
+        CGFloat a = s.frame.size.width * s.frame.size.height;
+        if (a > bestArea) { bestArea = a; best = s.frame; bestV = s; }
     }
-    UIGraphicsEndImageContext(); return img;
+    if (bestV) {
+        CGRect r = CGRectIntersection(best, b);
+        if (r.size.width >= 20 && r.size.height >= 12) return r;
+    }
+    /* 兜底: 顶部居中横条(灵动岛最大展开宽度 ~371, 高度按 100 封顶) */
+    CGFloat w = MIN(b.size.width, 371.0);
+    CGFloat h = MIN(b.size.height, 100.0);
+    return CGRectMake((b.size.width - w) * 0.5, 0, w, h);
 }
 
-/* 月球子层(非 emitter), 需要跟着 root 重排 */
-static void diZGMoonLayout(CALayer *moon, CGRect rb) {
-    CGFloat H = MAX(1.0, rb.size.height), W = MAX(1.0, rb.size.width);
-    CGFloat d = H * 0.94;
-    moon.bounds = CGRectMake(0, 0, d, d);
-    moon.position = CGPointMake(W * 0.72, H * 0.50);
-    moon.cornerRadius = d * 0.5;
-}
-
-/* 容器: 尺寸精确等于 host.bounds, 圆角按胶囊 */
+/* 容器: 尺寸精确等于绘制区域, 圆角按胶囊 */
 static CALayer *diZGRootMake(NSString *nm, CGRect b) {
     CALayer *root = [CALayer layer];
     root.name = nm;
@@ -8561,30 +8564,31 @@ static CALayer *diZGRootMake(NSString *nm, CGRect b) {
     return root;
 }
 
-/* 在 host 上构建款式 style(3..8) 的 layer; 已存在则只重排几何 */
+/* 在 host 上构建款式 style(3..5); 已存在则只重排几何 */
 static void diMeteorBuild(UIView *host, NSInteger style) {
     CALayer *hl = host.layer;
-    CGRect b = hl.bounds;
-    if (b.size.width < 20 || b.size.height < 20) return;
-    NSString *nm = [NSString stringWithFormat:@"%@381_%ld", kDIMeteorName, (long)style];
+    CGRect b = diZGDrawRect(host);
+    if (b.size.width < 20 || b.size.height < 12) return;
+    NSString *nm = [NSString stringWithFormat:@"%@382_%ld", kDIMeteorName, (long)style];
     CALayer *root = nil;
     for (CALayer *sl in [hl.sublayers copy]) if ([sl.name isEqualToString:nm]) { root = sl; break; }
 
     if (root) {
-        /* 已有: 尺寸变了就原地重排(展开/收起/通知弹开都会走到这里) */
+        /* 已有: 绘制区域变了就原地重排(展开/收起/通知弹开都会走到这里) */
         BOOL need = fabs(root.bounds.size.width - b.size.width) > 0.5 ||
-                    fabs(root.bounds.size.height - b.size.height) > 0.5;
+                    fabs(root.bounds.size.height - b.size.height) > 0.5 ||
+                    fabs(root.position.x - (b.origin.x + b.size.width * 0.5)) > 0.5 ||
+                    fabs(root.position.y - (b.origin.y + b.size.height * 0.5)) > 0.5;
         if (need) {
             [CATransaction begin]; [CATransaction setDisableActions:YES];
             root.bounds = CGRectMake(0, 0, MAX(1.0, b.size.width), MAX(1.0, b.size.height));
             root.position = CGPointMake(b.origin.x + b.size.width * 0.5, b.origin.y + b.size.height * 0.5);
             root.cornerRadius = MIN(b.size.height * 0.5, 30.0);
-            for (CALayer *sl in root.sublayers) {
+            for (CALayer *sl in root.sublayers)
                 if ([sl isKindOfClass:[DIZGGeoLayer class]]) diZGApplyGeo((DIZGGeoLayer *)sl, root.bounds);
-                else if ([sl.name isEqualToString:@"MeteorMoon381"]) diZGMoonLayout(sl, root.bounds);
-            }
             [CATransaction commit];
-            RLog(@"[星空381] 几何刷新 style=%ld W=%.1f H=%.1f", (long)style, b.size.width, b.size.height);
+            RLog(@"[星空382] 几何刷新 style=%ld 画布=%.1f,%.1f %.1fx%.1f host=%.1fx%.1f",
+                 (long)style, b.origin.x, b.origin.y, b.size.width, b.size.height, hl.bounds.size.width, hl.bounds.size.height);
         }
         return;
     }
@@ -8595,7 +8599,7 @@ static void diMeteorBuild(UIView *host, NSInteger style) {
     CGRect rb = rt.bounds;
 
     if (style == 3) {
-        /* 星空: 柔光点铺满, 只做明暗闪烁(不缩), 闪完重生 */
+        /* 星空闪烁: 柔光点铺满, 只做明暗闪烁(不缩), 闪完重生 */
         CAEmitterLayer *L = diZGLayer(rb, 2, 0.5f, 0.5f, 0, 1, 1, @"surface");
         NSMutableArray *cs = [NSMutableArray array];
         DIZGCellCfg q = {0,1,1,1,  16,3.5,1.5,  0,0,  0.16,0.10,0,  -0.55,1.0,  0,6.2832,  0,0,  0,0};
@@ -8605,31 +8609,6 @@ static void diMeteorBuild(UIView *host, NSInteger style) {
         q.r=0.85;q.g=1;q.b=0.95;    [cs addObject:diZGCell(q)];
         L.emitterCells = cs; [rt addSublayer:L];
     } else if (style == 4) {
-        /* 月球: 静态月面 + 呼吸明暗 + 细星点缀 */
-        CALayer *moon = [CALayer layer];
-        moon.name = @"MeteorMoon381";
-        moon.contents = (__bridge id)diZGShapeMoon();
-        moon.contentsGravity = @"resizeAspect";
-        diZGMoonLayout(moon, rb);
-        CABasicAnimation *br = [CABasicAnimation animationWithKeyPath:@"opacity"];
-        br.fromValue = @0.62; br.toValue = @1.0; br.duration = 3.4;
-        br.autoreverses = YES; br.repeatCount = HUGE_VALF;
-        [moon addAnimation:br forKey:@"breathe"];
-        [rt addSublayer:moon];
-        CAEmitterLayer *tw = diZGLayer(rb, 2, 0.5f, 0.5f, 0, 1, 1, @"surface");
-        DIZGCellCfg s = {0,0.88,0.93,1,  10,4,2,  0,0,  0.10,0.06,0,  -0.45,1.0,  0,6.2832,  0,0,  0,0};
-        tw.emitterCells = @[diZGCell(s)]; [rt addSublayer:tw];
-    } else if (style == 5) {
-        /* 流星雨: 拖尾长条从岛顶整条随机入场, 三组斜向 */
-        CAEmitterLayer *L = diZGLayer(rb, 2, 0.5f, 0.0f, -10, 1.0f, 0, @"volume");
-        NSMutableArray *cs = [NSMutableArray array];
-        float angles[3] = {0.72f, 1.15f, 2.42f};
-        for (int i = 0; i < 3; i++) {
-            DIZGCellCfg q = {2,0.92,0.96,1,  0.9,1.7,0.6,  110,40,  0.85,0.25,0,  -0.30,0.35,  angles[i],0.10,  0,22,  0,0};
-            [cs addObject:diZGCell(q)];
-        }
-        L.emitterCells = cs; [rt addSublayer:L];
-    } else if (style == 6) {
         /* 萤火微光: 黄绿小光点, 四处飘忽, 明灭 */
         CAEmitterLayer *L = diZGLayer(rb, 2, 0.5f, 0.5f, 0, 1, 1, @"surface");
         NSMutableArray *cs = [NSMutableArray array];
@@ -8637,15 +8616,7 @@ static void diMeteorBuild(UIView *host, NSInteger style) {
         [cs addObject:diZGCell(q)];
         q.r=0.5;q.g=1;q.b=0.6; [cs addObject:diZGCell(q)];
         L.emitterCells = cs; [rt addSublayer:L];
-    } else if (style == 7) {
-        /* 樱花飘落: 花瓣从岛顶整条落下, 自转 + 左右摇摆 */
-        CAEmitterLayer *L = diZGLayer(rb, 1, 0.5f, 0.0f, -12, 1.0f, 0, @"volume");
-        NSMutableArray *cs = [NSMutableArray array];
-        DIZGCellCfg q = {3,1,0.72,0.82,  3.5,7,2,  18,8,  0.45,0.15,0,  -0.14,0.3,  1.5708,0.6,  0,6,  2,3};
-        [cs addObject:diZGCell(q)];
-        q.r=1;q.g=0.6;q.b=0.75; [cs addObject:diZGCell(q)];
-        L.emitterCells = cs; [rt addSublayer:L];
-    } else if (style == 8) {
+    } else if (style == 5) {
         /* 光尘流动: 细小光粒左右两股横向流动, 低透明度 */
         CAEmitterLayer *L = diZGLayer(rb, 2, 0.5f, 0.5f, 0, 1, 1, @"surface");
         NSMutableArray *cs = [NSMutableArray array];
@@ -8656,7 +8627,9 @@ static void diMeteorBuild(UIView *host, NSInteger style) {
     }
 
     [hl insertSublayer:rt atIndex:0];
-    RLog(@"[星空381] 新建 style=%ld W=%.1f H=%.1f", (long)style, b.size.width, b.size.height);
+    RLog(@"[星空382] 新建 style=%ld 画布=%.1f,%.1f %.1fx%.1f host=%.1fx%.1f sub=%lu",
+         (long)style, b.origin.x, b.origin.y, b.size.width, b.size.height,
+         hl.bounds.size.width, hl.bounds.size.height, (unsigned long)host.subviews.count);
 }
 
 
@@ -8669,10 +8642,10 @@ static void diStarHookedLayout(id self, SEL _cmd) {
         UIView *v = (UIView *)self;
         BOOL on = diStarOn();
         NSInteger st = diStarStyle();
-        /* 八款互斥: 款式1清风岛(独立), 款式2 StarEmitter, 款式3-8 逐光6效果 */
+        /* 五款互斥: 1清风岛(独立) 2StarEmitter 3星空闪烁 4萤火 5光尘 */
         if (on && st == 2) {
             diStarEmitterBuild(v); diMeteorRemoveFrom(v.layer);
-        } else if (on && st >= 3 && st <= 8) {
+        } else if (on && st >= 3 && st <= 5) {
             diMeteorBuild(v, st); diStarEmitterRemoveFrom(v.layer);
         } else {
             diStarEmitterRemoveFrom(v.layer); diMeteorRemoveFrom(v.layer);
@@ -8718,11 +8691,11 @@ static void diStarGateApply(void) {
     diForEachWindow(^(UIWindow *w){ diStarQingfengWalk(w, showQ, 0); });
     int hits = gDIStarQFGHits;
     /* 款式二「繁星星空」/ 款式三「流星星空」: 由 hook 按当前款式建, 另两款全清 */
-    if (on && style >= 2 && style <= 8) diStarContentViewsLayout();
+    if (on && style >= 2 && style <= 5) diStarContentViewsLayout();
     else { diStarEmitterPurgeAll(); diMeteorPurgeAll(); }
     static BOOL lastOn = YES; static NSInteger lastStyle = 1; static CFTimeInterval lastLog = 0;
     if (on != lastOn || style != lastStyle || CACurrentMediaTime() - lastLog > 20) {
-        RLog(@"[星空380] 星空开关=%d 款式=%ld (1吹散 2繁星 3星空 4月球 5流星雨 6萤火 7樱花 8光尘), 命中=%d", on, (long)style, hits);
+        RLog(@"[星空382] 星空开关=%d 款式=%ld (1吹散 2繁星 3星空闪烁 4萤火 5光尘), 命中=%d", on, (long)style, hits);
         lastOn = on; lastStyle = style; lastLog = CACurrentMediaTime();
     }
 }
