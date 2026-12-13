@@ -892,6 +892,56 @@ static Class diStepSliderClass(void) {
 @interface DIMaterialsExpand : DIMaterialsController @end
 @interface DIFrameFolders : PSListController @end
 
+/* Only the home star-style row uses this native control. */
+@interface DIStarStyleCell372 : PSTableCell
+@property(nonatomic, strong) UILabel *styleLabel;
+@property(nonatomic, strong) UISegmentedControl *styleControl;
+@end
+
+@implementation DIStarStyleCell372
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)identifier specifier:(PSSpecifier *)specifier {
+    self = [super initWithStyle:style reuseIdentifier:identifier specifier:specifier];
+    if (!self) return nil;
+    self.selectionStyle = UITableViewCellSelectionStyleNone;
+    self.accessoryType = UITableViewCellAccessoryNone;
+    self.textLabel.text = nil;
+    self.detailTextLabel.text = nil;
+    _styleLabel = [UILabel new];
+    _styleLabel.text = @"星空款式";
+    _styleLabel.font = [UIFont systemFontOfSize:17];
+    _styleLabel.textColor = UIColor.labelColor;
+    _styleLabel.adjustsFontSizeToFitWidth = YES;
+    _styleLabel.minimumScaleFactor = 0.8;
+    [self.contentView addSubview:_styleLabel];
+    _styleControl = [[UISegmentedControl alloc] initWithItems:@[@"款式一", @"款式二"]];
+    _styleControl.accessibilityLabel = @"星空款式";
+    [_styleControl addTarget:self action:@selector(styleChanged:) forControlEvents:UIControlEventValueChanged];
+    [self.contentView addSubview:_styleControl];
+    [self refreshCellContentsWithSpecifier:specifier];
+    return self;
+}
+- (void)refreshCellContentsWithSpecifier:(PSSpecifier *)specifier {
+    [super refreshCellContentsWithSpecifier:specifier];
+    self.textLabel.text = nil;
+    self.detailTextLabel.text = nil;
+    self.styleControl.selectedSegmentIndex = readPrefInt(@"starBackgroundStyle", 1) == 2 ? 1 : 0;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat width = CGRectGetWidth(self.contentView.bounds);
+    CGFloat height = CGRectGetHeight(self.contentView.bounds);
+    CGFloat controlWidth = MIN(220, MAX(140, width * 0.56));
+    CGFloat x = MAX(16, width - controlWidth - 16);
+    self.styleLabel.frame = CGRectMake(16, 0, MAX(0, x - 28), height);
+    self.styleControl.frame = CGRectMake(x, MAX(0, (height - 32) * 0.5), controlWidth, 32);
+}
+- (void)styleChanged:(UISegmentedControl *)sender {
+    if (sender.selectedSegmentIndex < 0 || sender.selectedSegmentIndex > 1) return;
+    writePrefString(sender.selectedSegmentIndex == 1 ? @"2" : @"1", @"starBackgroundStyle");
+    postReload();
+}
+@end
+
 @interface DIPrefsController : PSListController {
     NSInteger _smallRow; /* 小岛素材选择 行号 */
     NSInteger _expandRow; /* 展开素材选择 行号 */
@@ -1648,9 +1698,14 @@ static void diWriteColors(NSArray<NSString *> *colors) {
         /* 3.1.70: 药丸黑底默认隐藏，不再提供独立开关。 */
         DI_ADD([self switchSpec:@"隐藏小岛" key:@"hideNoMusic" def:@NO]);
         DI_ADD([self switchSpec:@"星空背景" key:@"starBackgroundOn" def:@NO]);
-        PSSpecifier *starStyle371 = [self segmentedSpec:@"星空款式" key:@"starBackgroundStyle"
-            titles:@[@"款式一", @"款式二"] values:@[@"1", @"2"] def:@"1"];
-        DI_ADD(starStyle371);
+        PSSpecifier *starStyle372 = [PSSpecifier preferenceSpecifierNamed:@"星空款式" target:self
+            set:NULL get:NULL detail:nil cell:PSStaticTextCell edit:nil];
+        [starStyle372 setProperty:@"starBackgroundStyle" forKey:@"key"];
+        [starStyle372 setProperty:kDomain forKey:@"defaults"];
+        [starStyle372 setProperty:@"1" forKey:@"default"];
+        [starStyle372 setProperty:[DIStarStyleCell372 class] forKey:@"cellClass"];
+        [starStyle372 setProperty:@52 forKey:@"height"];
+        DI_ADD(starStyle372);
 
         /* ---- 小岛素材 ---- */
         DI_ADD([self groupSpec:@"小岛素材" footer:nil]);

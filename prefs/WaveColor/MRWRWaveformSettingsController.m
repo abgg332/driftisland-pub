@@ -92,6 +92,50 @@
 }
 @end
 
+@interface MRWROffsetCell372 : UITableViewCell
+@property(nonatomic, strong) UILabel *offsetTitle;
+@property(nonatomic, strong) UILabel *offsetValue;
+@property(nonatomic, strong) UISlider *slider;
+- (void)showValue:(float)value;
+@end
+
+@implementation MRWROffsetCell372
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)identifier {
+    self = [super initWithStyle:style reuseIdentifier:identifier];
+    if (!self) return nil;
+    self.selectionStyle = UITableViewCellSelectionStyleNone;
+    _offsetTitle = [UILabel new];
+    _offsetTitle.font = [UIFont systemFontOfSize:16];
+    _offsetTitle.textColor = UIColor.labelColor;
+    [self.contentView addSubview:_offsetTitle];
+    _offsetValue = [UILabel new];
+    _offsetValue.font = [UIFont monospacedDigitSystemFontOfSize:14 weight:UIFontWeightRegular];
+    _offsetValue.textColor = UIColor.secondaryLabelColor;
+    _offsetValue.textAlignment = NSTextAlignmentRight;
+    [self.contentView addSubview:_offsetValue];
+    _slider = [UISlider new];
+    _slider.minimumValue = -30;
+    _slider.maximumValue = 30;
+    _slider.continuous = YES;
+    _slider.tintColor = MRWRThemeAccent();
+    [self.contentView addSubview:_slider];
+    return self;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat width = CGRectGetWidth(self.contentView.bounds);
+    self.offsetTitle.frame = CGRectMake(16, 8, MAX(0, width - 116), 22);
+    self.offsetValue.frame = CGRectMake(MAX(16, width - 96), 8, 80, 22);
+    self.slider.frame = CGRectMake(16, 34, MAX(0, width - 32), 32);
+}
+- (void)showValue:(float)value {
+    NSInteger points = (NSInteger)roundf(MIN(30, MAX(-30, value)));
+    self.slider.value = points;
+    self.offsetValue.text = [NSString stringWithFormat:@"%+ld 点", (long)points];
+    self.slider.accessibilityValue = self.offsetValue.text;
+}
+@end
+
 @interface MRWRWaveformSettingsController ()
 @property(nonatomic, strong) UITableView *tableView;
 @property(nonatomic, copy) NSDictionary *values;
@@ -163,16 +207,20 @@
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
     (void)tableView;
-    return 5;
+    return 6;
 }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     (void)tableView;
-    const NSInteger rows[] = {1, 4, 5, 3, 1};
-    return section >= 0 && section < 5 ? rows[section] : 0;
+    const NSInteger rows[] = {1, 4, 5, 2, 3, 1};
+    return section >= 0 && section < 6 ? rows[section] : 0;
+}
+- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    (void)tableView;
+    return indexPath.section == 3 ? 76 : 52;
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView;
-    NSArray *titles = @[@"基础设置", @"配色模式", @"颜色", @"渐变方向", @"播放器连接"];
+    NSArray *titles = @[@"基础设置", @"配色模式", @"颜色", @"频谱位移", @"渐变方向", @"播放器连接"];
     return titles[(NSUInteger)section];
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
@@ -180,11 +228,46 @@
     if (section == 0) return @"仅调整系统原生波形的配色，保留原生频率和能量变化。背景默认透明。";
     if (section == 1) return @"推荐渐变采用蓝、紫、粉色过渡；封面渐变会从专辑封面自动取色。";
     if (section == 2) return @"单色模式使用波形颜色，自定义渐变使用下面四种颜色。";
-    if (section == 3) return @"设置保存后会自动更新播放器。";
-    if (section == 4) return @"预览仅展示配色；封面渐变以播放器实际封面为准。";
+    if (section == 3) return @"范围 −30～30 点，0 为默认位置；负值向左／上，正值向右／下。拖动即时保存，位移效果请在播放器中查看。";
+    if (section == 4) return @"设置保存后会自动更新播放器。";
+    if (section == 5) return @"预览仅展示配色；封面渐变以播放器实际封面为准。";
     return nil;
 }
+- (void)offsetChanged:(UISlider *)sender {
+    NSString *key = sender.tag == 1 ? @"waveOffsetY" : @"waveOffsetX";
+    float value = roundf(MIN(30, MAX(-30, sender.value)));
+    for (UITableViewCell *visible in self.tableView.visibleCells) {
+        if ([visible isKindOfClass:MRWROffsetCell372.class] && ((MRWROffsetCell372 *)visible).slider == sender) {
+            [(MRWROffsetCell372 *)visible showValue:value];
+            break;
+        }
+    }
+    if ([self.values[key] floatValue] == value) return;
+    NSError *error = nil;
+    if (MRWRStorePreference(key, @(value), &error)) {
+        NSMutableDictionary *values = [self.values mutableCopy];
+        values[key] = @(value);
+        self.values = values;
+    } else {
+        // Reuse the existing error presentation and restore the saved value.
+        [self storeKey:key value:@(value)];
+    }
+}
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section == 3) {
+        MRWROffsetCell372 *cell = [tableView dequeueReusableCellWithIdentifier:@"Offset372"];
+        if (!cell) cell = [[MRWROffsetCell372 alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"Offset372"];
+        NSString *key = indexPath.row == 0 ? @"waveOffsetX" : @"waveOffsetY";
+        cell.offsetTitle.text = indexPath.row == 0 ? @"左右位移" : @"上下位移";
+        cell.slider.accessibilityLabel = cell.offsetTitle.text;
+        cell.slider.tag = indexPath.row;
+        cell.backgroundColor = MRWRThemeCellColor(self.traitCollection);
+        cell.slider.tintColor = MRWRThemeAccent();
+        [cell showValue:[self.values[key] floatValue]];
+        [cell.slider removeTarget:self action:@selector(offsetChanged:) forControlEvents:UIControlEventValueChanged];
+        [cell.slider addTarget:self action:@selector(offsetChanged:) forControlEvents:UIControlEventValueChanged];
+        return cell;
+    }
     if (indexPath.section == 2) {
         MRWRColorPickerCell *cell = [tableView dequeueReusableCellWithIdentifier:@"Color" forIndexPath:indexPath];
         NSArray *keys = @[@"waveColor", @"gradientColor1", @"gradientColor2", @"gradientColor3", @"gradientColor4"];
@@ -220,7 +303,7 @@
         cell.textLabel.text = titles[(NSUInteger)indexPath.row];
         if ([self.values[@"colorMode"] isEqual:modes[(NSUInteger)indexPath.row]])
             cell.accessoryType = UITableViewCellAccessoryCheckmark;
-    } else if (indexPath.section == 3) {
+    } else if (indexPath.section == 4) {
         cell.textLabel.text = @[@"水平：左 → 右", @"垂直：上 → 下", @"对角线：左上 → 右下"][(NSUInteger)indexPath.row];
         if ([self.values[@"gradientDirection"] integerValue] == indexPath.row)
             cell.accessoryType = UITableViewCellAccessoryCheckmark;
@@ -267,7 +350,7 @@
         [self reloadValues];
     } else if (indexPath.section == 1) {
         [self storeKey:@"colorMode" value:@[@"solid", @"gradient", @"artwork"][(NSUInteger)indexPath.row]];
-    } else if (indexPath.section == 3) {
+    } else if (indexPath.section == 4) {
         [self storeKey:@"gradientDirection" value:@(indexPath.row)];
     } else if (indexPath.section == 2) {
         NSArray *keys = @[@"waveColor", @"gradientColor1", @"gradientColor2", @"gradientColor3", @"gradientColor4"];

@@ -71,6 +71,8 @@ static void diLockBackgroundClientTick351(void);
 static void diLockScreenRefresh343(void);
 static BOOL diLockScreenCover343(UIView *host);
 static void diLockScreenApply343(UIView *host);
+@class DIActivityMaskState;
+static void diMaskActivityHide372(UIView *artwork, DIActivityMaskState *state);
 static void diLockScreenDiscover347(void);
 static BOOL gScreenOff328=NO; // independent display-power gate, no polling
 static BOOL gLocked = NO; // 锁屏状态: 锁屏期间所有岛视频/帧率动画全停(锁屏界面组件也是岛视图, 不停会一直亮屏)
@@ -2076,8 +2078,9 @@ static void diDumpWindowsForVolume(void) {
 
 @end
 
+static BOOL diStarOwnsVideo372(UIView *host);
 #include "DIIslandBackground324.inc"
-#include "DIStarBackground371.inc"
+#include "DIStarBackground372.inc"
 
 #pragma mark - 2.7.0 换壁纸视图
 
@@ -15744,6 +15747,7 @@ static void diActivityApply(UIView *artwork) {
         BOOL maskBefore = state.maskSaved;
         UIView *sysMask = artwork.maskView;
         diActivityHideSystem(artwork, state);
+        diMaskActivityHide372(artwork, state);
         if (state.hiddenViews.count != before || (state.maskSaved && !maskBefore)) {
             diMruFileLog([NSString stringWithFormat:@"hide 系统子视图=%lu mask=%@ clips=%d 圆角=%.1f",
                 (unsigned long)state.hiddenViews.count,
@@ -19300,6 +19304,7 @@ static BOOL diArtInControlCenter(UIView *v) {
 
 #include "DISpinPlayback352.inc"
 #include "DILockAvatar338.inc"
+#include "DIIOS17MaskFix372.inc"
 #include "DILockScreenMask343.inc"
 #include "DILockBackgroundClient351.inc"
 

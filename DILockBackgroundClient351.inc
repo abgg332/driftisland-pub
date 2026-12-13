@@ -5,24 +5,19 @@
 @property(nonatomic,strong) UIImageView *mask;
 @property(nonatomic,strong) UIView *originalMask;
 @property(nonatomic,assign) BOOL installed;
+@property(nonatomic,copy) NSString *diagnostic372;
 @end
 @implementation DILockBackgroundArt351 @end
 static NSHashTable<UIImageView *> *diLockBackgroundImages351;
-static char diLockBackgroundState351;
+static char diLockBackgroundState351,diLockBackgroundDiagnostic372;
 static BOOL diLockBackgroundStarted351;
 static void diLockBackgroundApply351(UIImageView *image);
 static BOOL diLockBackgroundScene351(UIScene *scene){
     id fbs=diLockObject349(scene,@"_FBSScene");
     id spec=diLockObject349(fbs,@"specification");
     if(!spec)spec=diLockObject349(diLockObject349(fbs,@"definition"),@"specification");
-    if(!spec)return NO;
-    NSString *cn=NSStringFromClass([spec class]);
-    /* iOS16: SBUIBackgroundContentSceneSpecification
-       iOS17: ActivitySystemApertureSceneSpecification / ActivityListItemSceneSpecification
-       两代都匹配，锁屏大专辑遮罩才不丢。 */
-    return [cn containsString:@"BackgroundContentSceneSpecification"]
-        || [cn containsString:@"ActivitySystemApertureSceneSpecification"]
-        || [cn containsString:@"ActivityListItemSceneSpecification"];
+    if(diIsIOS17Up())return diMaskBackgroundScene372(scene);
+    return [NSStringFromClass([spec class]) containsString:@"BackgroundContentSceneSpecification"];
 }
 static void diLockBackgroundRestore351(UIImageView *image){
     DILockBackgroundArt351 *st=objc_getAssociatedObject(image,&diLockBackgroundState351);
@@ -33,10 +28,17 @@ static void diLockBackgroundRestore351(UIImageView *image){
 }
 static void diLockBackgroundApply351(UIImageView *image){
     if(!image)return;
-    BOOL scoped=diLockBackgroundScene351(image.window.windowScene);
+    BOOL scoped=diIsIOS17Up()?diMaskBackgroundImage372(image):diLockBackgroundScene351(image.window.windowScene);
     BOOL lock=NO,mask=NO;diLockScreenFlags343(&lock,&mask);
     BOOL visible=scoped&&lock&&!diLockScreenDisplayOff343&&image.image!=nil;
     for(UIView *p=image;p&&visible;p=p.superview)if(p.hidden||p.alpha<.01)visible=NO;
+    if(diIsIOS17Up()){
+        NSString *sig=[NSString stringWithFormat:@"%d/%d/%d/%d",scoped,lock,mask,visible];
+        if(![objc_getAssociatedObject(image,&diLockBackgroundDiagnostic372) isEqual:sig]){
+            objc_setAssociatedObject(image,&diLockBackgroundDiagnostic372,sig,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            diMruFileLog([NSString stringWithFormat:@"[锁屏状态372] build=%@ os=%@ pid=%d image=%p scene=%@ scope=%d lockAvatar=%d pmOn=%d visible=%d asset=%d",DI_BUILD_VER,NSProcessInfo.processInfo.operatingSystemVersionString,getpid(),image,NSStringFromClass(image.window.windowScene.class),scoped,lock,mask,visible,mask&&diArtMaskImage()!=nil]);
+        }
+    }
     if(!visible){diLockBackgroundRestore351(image);return;}
     DILockBackgroundArt351 *st=objc_getAssociatedObject(image,&diLockBackgroundState351);
     if(!st){st=[DILockBackgroundArt351 new];st.image=image;st.originalMask=image.maskView;st.mask=[UIImageView new];st.mask.userInteractionEnabled=NO;st.mask.opaque=NO;st.mask.backgroundColor=UIColor.clearColor;st.mask.contentMode=UIViewContentModeScaleToFill;st.mask.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;objc_setAssociatedObject(image,&diLockBackgroundState351,st,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
@@ -63,13 +65,15 @@ static void diLockBackgroundInspect351(UIScene *scene){
     static NSMutableSet *reported;if(!reported)reported=[NSMutableSet set];
     NSString *sig=[NSString stringWithFormat:@"%@:%d",identifier,scoped];
     if(![reported containsObject:sig]){[reported addObject:sig];diMruFileLog([NSString stringWithFormat:@"[背景场景351] id=%@ class=%@ spec=%@ eligible=%d windows=%lu",identifier,NSStringFromClass(scene.class),NSStringFromClass([spec class]),scoped,(unsigned long)((UIWindowScene *)scene).windows.count]);}
-    if(!scoped)return;
+    if(!scoped&&!diIsIOS17Up())return;
     for(UIWindow *window in ((UIWindowScene *)scene).windows){
         if(window.hidden||window.alpha<.01)continue;
+        if(!scoped&&(!diIsIOS17Up()||!diMaskNativeBackground372(window.rootViewController.view)))continue;
         NSMutableArray<UIView *> *queue=[NSMutableArray arrayWithObject:window];NSUInteger index=0;
         NSMutableArray<UIImageView *> *candidates=[NSMutableArray array];
         while(index<queue.count&&index<600){UIView *v=queue[index++];CGSize z=v.bounds.size;
-            if([v isKindOfClass:UIImageView.class]&&((UIImageView *)v).image&&z.width>=140&&z.height>=140&&fabs(z.width-z.height)<MAX(3,z.width*.04)){
+            if([v isKindOfClass:UIImageView.class]&&((UIImageView *)v).image&&z.width>=140&&z.height>=140&&fabs(z.width-z.height)<MAX(3,z.width*.04)
+               &&(!diIsIOS17Up()||diMaskBackgroundImage372((UIImageView *)v))){
                 BOOL shown=YES;for(UIView *p=v;p&&shown;p=p.superview)if(p.hidden||p.alpha<.01)shown=NO;
                 if(shown)[candidates addObject:(UIImageView *)v];
             }

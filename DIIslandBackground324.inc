@@ -328,7 +328,7 @@ static NSHashTable *diBackgrounds324;
     if(self.syncing326 || now326-self.lastSync326<.002)return;
     self.lastSync326=now326;
     UIView *host=self.host;
-    if(![self visibleHost]){[self stop];return;}
+    if(![self visibleHost] || diStarOwnsVideo372(host)){[self stop];return;}
     // Classification is committed by low-rate refresh; never stop a renderer
     // merely because the model/presentation dimensions disagree during a spring.
     BOOL compositor=NO;

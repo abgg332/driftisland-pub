@@ -23,10 +23,17 @@ static BOOL diLockScreenCover343(UIView *host){
     Class artClass=NSClassFromString(@"MRUArtworkView");
     if(!artClass||![host isKindOfClass:artClass])return NO;
     UIViewController *owner=diActivityAncestorVC(host);
-    if([NSStringFromClass(owner.class) isEqualToString:@"MRUActivityNowPlayingViewController"])return NO;
+    NSString *ownerName=diMaskLeaf372(owner);
+    if([ownerName isEqualToString:@"MRUActivityNowPlayingViewController"])return NO;
+    if(diIsIOS17Up()){
+        if(diMaskActivityArtwork372(host))return NO;
+        /* Native background UIImageView has one writer: the 351 adapter. */
+        if(diMaskBackgroundScene372(host.window.windowScene)||diMaskNativeBackground372(host))return NO;
+    }
     NSString *wn=NSStringFromClass(host.window.class);
     BOOL wallpaper=[wn isEqualToString:@"_SBWallpaperSecureWindow"];
-    BOOL cover=diInLockScreen(host)||wallpaper||[objc_getAssociatedObject(host,&diLockControllerContext349) boolValue],cc=NO;NSUInteger depth=0;
+    BOOL cover=diInLockScreen(host)||wallpaper||[objc_getAssociatedObject(host,&diLockControllerContext349) boolValue]
+        ||(diIsIOS17Up()&&diMaskNativeCover372(host)),cc=NO;NSUInteger depth=0;
     for(UIView *p=host;p&&depth++<24;p=p.superview){
         NSString *n=NSStringFromClass(p.class);
         if([n containsString:@"ControlCenter"]||[n containsString:@"Aperture"])cc=YES;
