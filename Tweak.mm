@@ -8708,11 +8708,16 @@ static void diStarGateApply(void) {
     gDIStarQFGHits = 0;
     diForEachWindow(^(UIWindow *w){ diStarQingfengWalk(w, showQ, 0); });
     int hits = gDIStarQFGHits;
-    /* 款式二「繁星星空」/ 款式三「流星星空」: 由 hook 按当前款式建, 另两款全清 */
-    if (on && style >= 2 && style <= 5) diStarContentViewsLayout();
-    else { diStarEmitterPurgeAll(); diMeteorPurgeAll(); }
     static BOOL lastOn = YES; static NSInteger lastStyle = 1; static CFTimeInterval lastLog = 0;
-    if (on != lastOn || style != lastStyle || CACurrentMediaTime() - lastLog > 20) {
+    BOOL changed = (on != lastOn || style != lastStyle);
+    /* 款式二~五: 由 hook 按当前款式建, 其它款全清。
+       3.1.86: 以前每 0.6 秒都调 diStarContentViewsLayout() —— 那是给所有岛容器
+       setNeedsLayout+layoutIfNeeded 的强制同步布局, 519 反馈"控制中心律动不实时"
+       就是它每 0.6 秒把系统布局钉一次。现在只在开关/款式真的变了时强制一次,
+       平时靠系统自己的 layout 触发 hook 重建(视图被换掉也一定会 layout)。 */
+    if (on && style >= 2 && style <= 5) { if (changed) diStarContentViewsLayout(); }
+    else { diStarEmitterPurgeAll(); diMeteorPurgeAll(); }
+    if (changed || CACurrentMediaTime() - lastLog > 20) {
         RLog(@"[星空385] 星空开关=%d 款式=%ld (1吹散 2繁星 3星空闪烁 4萤火 5光尘), 命中=%d", on, (long)style, hits);
         lastOn = on; lastStyle = style; lastLog = CACurrentMediaTime();
     }
