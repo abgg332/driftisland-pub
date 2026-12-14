@@ -1796,6 +1796,26 @@ static void diWriteColors(NSArray<NSString *> *colors) {
     return a;
 }
 
+/* 3.1.91: 列表行图标 —— 与九宫格卡片同一套图标/配色（顺序与 diGridItems 一致） */
+static NSDictionary *diHomeRowIconInfo(NSString *name) {
+    static NSArray *titles = nil, *icons = nil, *colors = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        titles = @[@"灵动背景", @"文字颜色", @"锁屏通知", @"专辑遮罩", @"频谱颜色", @"录屏功能",
+                   @"歌词位置", @"控制中心", @"组件隐藏", @"原生播放", @"录屏轨迹"];
+        icons  = @[@"sparkles", @"textformat", @"bell.fill", @"music.note", @"waveform", @"record.circle",
+                   @"quote.bubble", @"switch.2", @"square.grid.2x2", @"play.circle.fill", @"scribble.variable"];
+        colors = @[[UIColor systemBlueColor], [UIColor systemPinkColor], [UIColor systemPurpleColor],
+                   [UIColor systemOrangeColor], [UIColor systemGreenColor], [UIColor systemTealColor],
+                   [UIColor systemBlueColor], [UIColor systemPinkColor], [UIColor systemPurpleColor],
+                   [UIColor systemOrangeColor], [UIColor systemGreenColor]];
+    });
+    if (![name isKindOfClass:NSString.class]) return nil;
+    NSUInteger idx = [titles indexOfObject:name];
+    if (idx == NSNotFound) return nil;
+    return @{@"icon": icons[idx], @"color": colors[idx]};
+}
+
 /* 强制在箭头位置显示当前素材名（valueLabel / detailTextLabel 双保险） */
 - (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)indexPath {
     /* This method belongs to DIPrefsController. Start super lookup from its
@@ -1815,30 +1835,70 @@ static void diWriteColors(NSArray<NSString *> *colors) {
     /* 渐变行: 右侧一条渐变预览条 + 颜色数(图二风格) */
     PSSpecifier *sp = [self specifierAtIndexPath:indexPath];
 
-    /* 3.1.90: 灵动背景入口（diPageCls）—— 保持 PSButtonCell 可点击，但隐藏它自带的蓝色标题，
-       用自绘 label 画成与下方普通入口一致的 labelColor（黑/白）+ 系统灰色右箭头。 */
-    if ([sp propertyForKey:@"diPageCls"]) {
-        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-        cell.userInteractionEnabled = YES;
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        cell.tintColor = [UIColor tertiaryLabelColor];
-        cell.textLabel.hidden = YES;
-        cell.textLabel.textColor = [UIColor labelColor];
-        UILabel *pageLb = objc_getAssociatedObject(cell, "diPageTitleLabel");
-        if (!pageLb) {
-            pageLb = [UILabel new];
-            pageLb.translatesAutoresizingMaskIntoConstraints = NO;
-            pageLb.font = [UIFont systemFontOfSize:17];
-            pageLb.userInteractionEnabled = NO;
-            [cell.contentView addSubview:pageLb];
-            [NSLayoutConstraint activateConstraints:@[
-                [pageLb.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:16],
-                [pageLb.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
-            ]];
-            objc_setAssociatedObject(cell, "diPageTitleLabel", pageLb, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    /* 3.1.91: 主页列表 —— 附加功能各行文字前加图标（与九宫格同一套图标/配色），
+       灵动背景（diPageCls）同时保持可点击 + 与下方一致的黑/白标题 + 灰色箭头。 */
+    if ([self isMemberOfClass:[DIPrefsController class]]) {
+        NSDictionary *ii = diHomeRowIconInfo(sp.name);
+        UIView *rowIco = objc_getAssociatedObject(cell, "diRowIconBox");
+        UILabel *rowLb = objc_getAssociatedObject(cell, "diRowTitleLabel");
+        if (ii) {
+            if (!rowIco) {
+                rowIco = [[UIView alloc] init];
+                rowIco.translatesAutoresizingMaskIntoConstraints = NO;
+                rowIco.layer.cornerRadius = 8;
+                rowIco.layer.cornerCurve = kCACornerCurveContinuous;
+                rowIco.userInteractionEnabled = NO;
+                UIImageView *iv = [[UIImageView alloc] init];
+                iv.translatesAutoresizingMaskIntoConstraints = NO;
+                iv.tag = 501;
+                iv.contentMode = UIViewContentModeScaleAspectFit;
+                [rowIco addSubview:iv];
+                [cell.contentView addSubview:rowIco];
+                rowLb = [UILabel new];
+                rowLb.translatesAutoresizingMaskIntoConstraints = NO;
+                rowLb.font = [UIFont systemFontOfSize:17];
+                rowLb.userInteractionEnabled = NO;
+                [cell.contentView addSubview:rowLb];
+                [NSLayoutConstraint activateConstraints:@[
+                    [rowIco.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:16],
+                    [rowIco.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+                    [rowIco.widthAnchor constraintEqualToConstant:28],
+                    [rowIco.heightAnchor constraintEqualToConstant:28],
+                    [iv.centerXAnchor constraintEqualToAnchor:rowIco.centerXAnchor],
+                    [iv.centerYAnchor constraintEqualToAnchor:rowIco.centerYAnchor],
+                    [iv.widthAnchor constraintEqualToConstant:16],
+                    [iv.heightAnchor constraintEqualToConstant:16],
+                    [rowLb.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:54],
+                    [rowLb.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+                ]];
+                objc_setAssociatedObject(cell, "diRowIconBox", rowIco, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(cell, "diRowTitleLabel", rowLb, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            UIColor *c = ii[@"color"];
+            rowIco.hidden = NO;
+            rowIco.backgroundColor = [c colorWithAlphaComponent:0.16];
+            UIImageView *iv = (UIImageView *)[rowIco viewWithTag:501];
+            UIImage *img = [UIImage systemImageNamed:ii[@"icon"]] ?: [UIImage systemImageNamed:@"square.grid.2x2.fill"];
+            iv.image = img;
+            iv.tintColor = c;
+            rowLb.hidden = NO;
+            rowLb.text = sp.name;
+            rowLb.textColor = [UIColor labelColor];
+            cell.textLabel.hidden = YES;
+        } else {
+            if (rowIco) {
+                rowIco.hidden = YES;
+                rowLb.hidden = YES;
+                cell.textLabel.hidden = NO;
+            }
         }
-        pageLb.text = sp.name;
-        pageLb.textColor = [UIColor labelColor];
+        if ([sp propertyForKey:@"diPageCls"]) {
+            cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+            cell.userInteractionEnabled = YES;
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            cell.tintColor = [UIColor tertiaryLabelColor];
+            cell.textLabel.textColor = [UIColor labelColor];
+        }
     }
 
     /* 2.6.25: 底部"漂流岛"横幅 —— 居中大字号 + 渐变彩色 + 右侧箭头(点箭头进关于页) */
