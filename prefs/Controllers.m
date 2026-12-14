@@ -1007,8 +1007,8 @@ static Class diStepSliderClass(void) {
 - (void)diOpenPage:(PSSpecifier *)spec;
 /* 3.1.89: 主页九宫格布局切换 */
 - (void)diToggleGridMode:(id)sender;
-- (void)diUpdateGridButton;
 - (void)diApplyGridMode;
+- (void)diInstallListHeader;
 - (void)diRebuildGrid;
 - (void)diGridCardTap:(UIButton *)btn;
 @end
@@ -1073,20 +1073,13 @@ static void diPrefsReloadCB(CFNotificationCenterRef center, void *observer, CFSt
     diStep(@"[设置] DIPrefsController viewDidLoad (类=%@)", NSStringFromClass(self.class));
     [super viewDidLoad];
     if (!self.title.length) self.title = @"漂流岛";
-    /* 3.1.89: 主页右上角「九宫格 / 原版」布局切换按钮（仅根主页，灵动背景子页不显示） */
-    if ([self isMemberOfClass:[DIPrefsController class]]) {
-        UIBarButtonItem *it = [[UIBarButtonItem alloc] initWithTitle:@"九宫格"
-            style:UIBarButtonItemStylePlain target:self action:@selector(diToggleGridMode:)];
-        self.navigationItem.rightBarButtonItem = it;
-        [self diUpdateGridButton];
-    }
+    /* 3.1.90: 右上角不再放切换按钮 —— 布局切换改为点击页头「Custom made」文字（与参考视频一致）。 */
 }
 
-/* 3.1.89: 根主页布局切换 —— 原版列表 / 九宫格卡片。返回主页时保持当前样式。 */
+/* 3.1.90: 根主页布局切换 —— 原版列表 / 九宫格卡片。返回主页时保持当前样式。 */
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     if (![self isMemberOfClass:[DIPrefsController class]]) return;
-    [self diUpdateGridButton];
     [self diApplyGridMode];
 }
 
@@ -1101,6 +1094,13 @@ static void diPrefsReloadCB(CFNotificationCenterRef center, void *observer, CFSt
         if (lw && fabs(lw.doubleValue - w) > 0.5) {
             objc_setAssociatedObject(self, "diGridBuiltW", @(w), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             [self diRebuildGrid];
+        }
+    } else {
+        /* 原版列表: 页头宽度变化时重建 tableHeaderView */
+        CGFloat w = self.view.bounds.size.width;
+        NSNumber *lw = objc_getAssociatedObject(self, "diHeaderBuiltW");
+        if (w > 10 && lw && fabs(lw.doubleValue - w) > 0.5) {
+            [self diInstallListHeader];
         }
     }
 }
@@ -1815,11 +1815,30 @@ static void diWriteColors(NSArray<NSString *> *colors) {
     /* 渐变行: 右侧一条渐变预览条 + 颜色数(图二风格) */
     PSSpecifier *sp = [self specifierAtIndexPath:indexPath];
 
-    /* 3.1.89: 灵动背景入口（diPageCls）文字颜色与下方普通入口一致（黑/白 labelColor）+ 右箭头 */
+    /* 3.1.90: 灵动背景入口（diPageCls）—— 保持 PSButtonCell 可点击，但隐藏它自带的蓝色标题，
+       用自绘 label 画成与下方普通入口一致的 labelColor（黑/白）+ 系统灰色右箭头。 */
     if ([sp propertyForKey:@"diPageCls"]) {
-        cell.textLabel.textColor = [UIColor labelColor];
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        cell.userInteractionEnabled = YES;
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         cell.tintColor = [UIColor tertiaryLabelColor];
+        cell.textLabel.hidden = YES;
+        cell.textLabel.textColor = [UIColor labelColor];
+        UILabel *pageLb = objc_getAssociatedObject(cell, "diPageTitleLabel");
+        if (!pageLb) {
+            pageLb = [UILabel new];
+            pageLb.translatesAutoresizingMaskIntoConstraints = NO;
+            pageLb.font = [UIFont systemFontOfSize:17];
+            pageLb.userInteractionEnabled = NO;
+            [cell.contentView addSubview:pageLb];
+            [NSLayoutConstraint activateConstraints:@[
+                [pageLb.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:16],
+                [pageLb.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+            ]];
+            objc_setAssociatedObject(cell, "diPageTitleLabel", pageLb, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        pageLb.text = sp.name;
+        pageLb.textColor = [UIColor labelColor];
     }
 
     /* 2.6.25: 底部"漂流岛"横幅 —— 居中大字号 + 渐变彩色 + 右侧箭头(点箭头进关于页) */
@@ -4730,10 +4749,10 @@ static void diOpenHomeBarPickWindow(void) {
 /* 2.7.20: 这个 hook 从来没被调用过, 且引用了已删除的 diUncaught —— 一并清掉,
    保证 prefs 二进制的外部符号与 2.7.13 完全一致(不再多出任何 libexecinfo 符号)。 */
 - (PSSpecifier *)pageSpec:(NSString *)name cls:(Class)cls {
-    /* 3.1.89: 用 PSLinkCell（与下面 linkSpec 完全一致的黑色标题 + 右箭头），
-       不再用 PSButtonCell（按钮 cell 会把标题染成蓝色）。点击仍走 diOpenPage: 手动 push。 */
+    /* 3.1.90: 恢复 PSButtonCell 保证可点击（PSLinkCell + detail:nil 会被系统置灰点不动）；
+       标题颜色/箭头由 willDisplayCell 用独立 label 重画成与下方入口一致的黑字 + 箭头。 */
     PSSpecifier *s = [PSSpecifier preferenceSpecifierNamed:name target:self
-        set:NULL get:NULL detail:nil cell:PSLinkCell edit:nil];
+        set:NULL get:NULL detail:nil cell:PSButtonCell edit:nil];
     [s setButtonAction:@selector(diOpenPage:)];
     [s setProperty:NSStringFromClass(cls) forKey:@"diPageCls"];
     return s;
@@ -4781,11 +4800,12 @@ static void diOpenHomeBarPickWindow(void) {
 
 @end
 
-/* ===== 3.1.89: 根主页「原版列表 / 九宫格」切换 =====
-   参考视频样式: 右上角按钮在「原版」与「九宫格」之间切换。
-   - 原版: 完全保持原有 PSListController 列表（所有功能/滑杆不变）。
-   - 九宫格: 隐藏原表格, 在主页上盖一层滚动卡片网格（3 列，图标 + 标题），
-     卡片直接复用各自原来的页面入口 / 动作 / 开关键，功能不变。
+/* ===== 3.1.90: 根主页「原版列表 / 九宫格」切换 =====
+   参考视频:
+   - 页头: 插件图标 + 名字 "Custom made"（点击名字切换布局）+ 换行欢迎语。
+   - 原版: 原有 PSListController 列表 + 页头。
+   - 九宫格: 仅「附加功能」下的入口（灵动背景…录屏轨迹）变为 3 列卡片网格;
+     总开关 / 工具 / 日志开关不放进九宫格。
    选择记忆在 prefsGridMode，返回主页仍保持上次样式。 */
 @implementation DIPrefsController (DIGridHome)
 
@@ -4795,31 +4815,20 @@ static void diOpenHomeBarPickWindow(void) {
     return [v boolValue];
 }
 
-- (void)diUpdateGridButton {
-    UIBarButtonItem *it = self.navigationItem.rightBarButtonItem;
-    if (!it) {
-        it = [[UIBarButtonItem alloc] initWithTitle:@"九宫格"
-            style:UIBarButtonItemStylePlain target:self action:@selector(diToggleGridMode:)];
-        self.navigationItem.rightBarButtonItem = it;
-    }
-    it.title = [self diGridMode] ? @"原版" : @"九宫格";
-}
-
 - (void)diToggleGridMode:(id)sender {
     BOOL on = ![self diGridMode];
     CFPreferencesSetAppValue(CFSTR("prefsGridMode"), (__bridge CFPropertyListRef)(on ? @YES : @NO),
                              (__bridge CFStringRef)kDomain);
     CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
-    [self diUpdateGridButton];
     [self diApplyGridMode];
-    diStep(@"[布局389] 切换为 %@", on ? @"九宫格" : @"原版列表");
+    diStep(@"[布局390] 切换为 %@", on ? @"九宫格" : @"原版列表");
 }
 
+/* 3.1.90: 只保留「附加功能」组里的 11 个入口卡片 */
 - (NSArray *)diGridItems {
     NSArray *colors = @[[UIColor systemBlueColor], [UIColor systemPinkColor], [UIColor systemPurpleColor],
                         [UIColor systemOrangeColor], [UIColor systemGreenColor], [UIColor systemTealColor]];
     NSArray *raw = @[
-        @{@"title":@"总开关",     @"icon":@"power",                     @"kind":@"switch", @"value":@"enabled", @"def":@NO},
         @{@"title":@"灵动背景",   @"icon":@"sparkles",                  @"kind":@"page",   @"value":@"DILingdongBackgroundPage"},
         @{@"title":@"文字颜色",   @"icon":@"textformat",                @"kind":@"page",   @"value":@"DITextStylePage"},
         @{@"title":@"锁屏通知",   @"icon":@"bell.fill",                 @"kind":@"page",   @"value":@"DILockScreenPage"},
@@ -4831,9 +4840,6 @@ static void diOpenHomeBarPickWindow(void) {
         @{@"title":@"组件隐藏",   @"icon":@"square.grid.2x2",           @"kind":@"page",   @"value":@"DIWidgetHidePage"},
         @{@"title":@"原生播放",   @"icon":@"play.circle.fill",          @"kind":@"page",   @"value":@"DIPlayerEntryPage"},
         @{@"title":@"录屏轨迹",   @"icon":@"scribble.variable",         @"kind":@"page",   @"value":@"DIRecordingTrailEmbeddedPage314"},
-        @{@"title":@"素材目录",   @"icon":@"folder.fill",               @"kind":@"act",    @"value":@"openMaterialDir"},
-        @{@"title":@"帧率目录",   @"icon":@"folder.badge.gearshape",    @"kind":@"act",    @"value":@"openFrameDir"},
-        @{@"title":@"日志开关",   @"icon":@"doc.text.fill",             @"kind":@"switch", @"value":@"logging", @"def":@NO},
     ];
     NSMutableArray *out = [NSMutableArray array];
     for (NSUInteger i = 0; i < raw.count; i++) {
@@ -4844,10 +4850,55 @@ static void diOpenHomeBarPickWindow(void) {
     return out;
 }
 
-- (BOOL)diGridSwitchState:(NSString *)key def:(BOOL)def {
-    CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
-    id v = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key, (__bridge CFStringRef)kDomain));
-    return v ? [v boolValue] : def;
+/* 3.1.90: 页头 —— 插件图标 + Custom made（点击切换布局）+ 欢迎语 */
+- (UIView *)diMakeHomeHeaderWidth:(CGFloat)w {
+    CGFloat H = 190.0;
+    UIView *h = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, H)];
+    h.backgroundColor = [UIColor clearColor];
+    h.clipsToBounds = NO;
+
+    UIImage *iconImg = nil;
+    NSBundle *b = [NSBundle bundleForClass:self.class];
+    NSString *p = [b pathForResource:@"icon_hd" ofType:@"png"] ?: [b pathForResource:@"icon" ofType:@"png"];
+    if (p) iconImg = [UIImage imageWithContentsOfFile:p];
+    UIImageView *icon = [[UIImageView alloc] initWithFrame:CGRectMake((w - 76) / 2.0, 14, 76, 76)];
+    icon.image = iconImg;
+    icon.contentMode = UIViewContentModeScaleAspectFill;
+    icon.layer.cornerRadius = 18;
+    icon.layer.cornerCurve = kCACornerCurveContinuous;
+    icon.clipsToBounds = YES;
+    icon.backgroundColor = [UIColor systemBlueColor];
+    [h addSubview:icon];
+
+    UIButton *title = [UIButton buttonWithType:UIButtonTypeCustom];
+    title.frame = CGRectMake(16, 98, w - 32, 34);
+    [title setTitle:@"Custom made" forState:UIControlStateNormal];
+    [title setTitleColor:[UIColor labelColor] forState:UIControlStateNormal];
+    title.titleLabel.font = [UIFont systemFontOfSize:24 weight:UIFontWeightBold];
+    [title addTarget:self action:@selector(diToggleGridMode:) forControlEvents:UIControlEventTouchUpInside];
+    title.accessibilityHint = @"点击切换布局";
+    [h addSubview:title];
+
+    UILabel *welcome = [[UILabel alloc] initWithFrame:CGRectMake(16, 136, w - 32, 20)];
+    welcome.text = @"好久不见，欢迎回来";
+    welcome.font = [UIFont systemFontOfSize:13 weight:UIFontWeightRegular];
+    welcome.textColor = [UIColor secondaryLabelColor];
+    welcome.textAlignment = NSTextAlignmentCenter;
+    welcome.userInteractionEnabled = NO;
+    [h addSubview:welcome];
+    return h;
+}
+
+- (void)diInstallListHeader {
+    if (![self isMemberOfClass:[DIPrefsController class]]) return;
+    UITableView *tv = self.table;
+    if (!tv) return;
+    CGFloat w = tv.bounds.size.width;
+    if (w < 10) w = self.view.bounds.size.width;
+    if (w < 10) w = [UIScreen mainScreen].bounds.size.width;
+    UIView *h = [self diMakeHomeHeaderWidth:w];
+    objc_setAssociatedObject(self, "diHeaderBuiltW", @(w), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    tv.tableHeaderView = h;
 }
 
 - (UIScrollView *)diEnsureGridOverlay {
@@ -4876,6 +4927,7 @@ static void diOpenHomeBarPickWindow(void) {
     } else {
         sv.hidden = YES;
         tv.hidden = NO;
+        [self diInstallListHeader];
         [tv reloadData];
     }
 }
@@ -4889,10 +4941,15 @@ static void diOpenHomeBarPickWindow(void) {
     CGFloat W = sv.bounds.size.width;
     if (W < 10) W = [UIScreen mainScreen].bounds.size.width;
     objc_setAssociatedObject(self, "diGridBuiltW", @(W), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    UIView *header = [self diMakeHomeHeaderWidth:W];
+    header.frame = CGRectMake(0, 0, W, 190.0);
+    [sv addSubview:header];
+
     CGFloat margin = 16.0, gap = 12.0, ch = 112.0;
     NSInteger cols = 3;
     CGFloat cw = floor((W - margin * 2 - gap * (cols - 1)) / cols);
-    CGFloat top = 14.0;
+    CGFloat top = 196.0;
     for (NSUInteger i = 0; i < items.count; i++) {
         NSDictionary *it = items[i];
         NSInteger r = (NSInteger)(i / cols), c = (NSInteger)(i % cols);
@@ -4922,24 +4979,13 @@ static void diOpenHomeBarPickWindow(void) {
         [icoBg addSubview:iv];
         [card addSubview:icoBg];
 
-        UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(4, 15 + side + 7, cw - 8, 19)];
+        UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(4, 15 + side + 9, cw - 8, 19)];
         lb.text = it[@"title"];
         lb.textAlignment = NSTextAlignmentCenter;
         lb.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
         lb.textColor = [UIColor labelColor];
         lb.userInteractionEnabled = NO;
         [card addSubview:lb];
-
-        if ([it[@"kind"] isEqualToString:@"switch"]) {
-            BOOL on = [self diGridSwitchState:it[@"value"] def:[it[@"def"] boolValue]];
-            UILabel *st = [[UILabel alloc] initWithFrame:CGRectMake(4, 15 + side + 27, cw - 8, 14)];
-            st.text = on ? @"已开启" : @"未开启";
-            st.textAlignment = NSTextAlignmentCenter;
-            st.font = [UIFont systemFontOfSize:11];
-            st.textColor = on ? [UIColor systemGreenColor] : [UIColor tertiaryLabelColor];
-            st.userInteractionEnabled = NO;
-            [card addSubview:st];
-        }
         [sv addSubview:card];
     }
     NSInteger rows = (NSInteger)((items.count + cols - 1) / cols);
@@ -4951,34 +4997,13 @@ static void diOpenHomeBarPickWindow(void) {
     NSInteger i = btn.tag;
     if (i < 0 || i >= (NSInteger)items.count) return;
     NSDictionary *it = items[(NSUInteger)i];
-    NSString *kind = it[@"kind"];
     @try {
-        if ([kind isEqualToString:@"page"]) {
-            PSSpecifier *s = [PSSpecifier preferenceSpecifierNamed:it[@"title"] target:self
-                set:NULL get:NULL detail:nil cell:PSLinkCell edit:nil];
-            [s setProperty:it[@"value"] forKey:@"diPageCls"];
-            [self diOpenPage:s];
-        } else if ([kind isEqualToString:@"act"]) {
-            SEL sel = NSSelectorFromString(it[@"value"]);
-            if ([self respondsToSelector:sel]) {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
-                [self performSelector:sel];
-#pragma clang diagnostic pop
-            }
-        } else if ([kind isEqualToString:@"switch"]) {
-            NSString *key = it[@"value"];
-            BOOL cur = [self diGridSwitchState:key def:[it[@"def"] boolValue]];
-            BOOL nv = !cur;
-            CFPreferencesSetAppValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)(nv ? @YES : @NO),
-                                     (__bridge CFStringRef)kDomain);
-            CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
-            postReload();
-            diStep(@"[布局389] 开关[%@] → %@", key, nv ? @"开" : @"关");
-            [self diRebuildGrid];
-        }
+        PSSpecifier *s = [PSSpecifier preferenceSpecifierNamed:it[@"title"] target:self
+            set:NULL get:NULL detail:nil cell:PSButtonCell edit:nil];
+        [s setProperty:it[@"value"] forKey:@"diPageCls"];
+        [self diOpenPage:s];
     } @catch (NSException *e) {
-        diStep(@"[布局389] 卡片点击异常: %@ — %@", e.name, e.reason);
+        diStep(@"[布局390] 卡片点击异常: %@ — %@", e.name, e.reason);
     }
 }
 
