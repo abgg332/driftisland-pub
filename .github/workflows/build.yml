@@ -38,16 +38,25 @@ jobs:
         run: echo "VERSION=$(awk '/^Version:/{print $2; exit}' control)" >> "$GITHUB_ENV"
 
       - name: Install dependencies
-        # 2026-12: Intel runner 上 `brew install` 因自动 update 卡死(20min+ updated_at 不动)。
-        # 禁用 auto-update + 已装则跳过 + 超时保护, 避免整条流水线干等。
-        timeout-minutes: 20
+        # 2026-12: Intel runner 上 `brew install` 反复卡死(20min+ updated_at 不动,
+        # 连 HOMEBREW_NO_AUTO_UPDATE=1 也无效 —— 是 binary 源/formulae 拉取挂住)。
+        # GitHub macOS runner 已预装 dpkg-deb; Theos 打包只需 dpkg-deb + 自带 ldid。
+        # 这里只做检测; 万一缺失再用带超时的 brew 兜底, 且整步 continue-on-error 不阻塞。
+        timeout-minutes: 8
+        continue-on-error: true
         run: |
-          export HOMEBREW_NO_AUTO_UPDATE=1
-          export HOMEBREW_NO_INSTALL_CLEANUP=1
-          export HOMEBREW_NO_ANALYTICS=1
-          command -v dpkg-deb >/dev/null 2>&1 || brew install dpkg
-          command -v ldid >/dev/null 2>&1 || brew install ldid
-          command -v dpkg-deb && command -v ldid
+          echo "dpkg-deb: $(command -v dpkg-deb || echo MISSING)"
+          echo "ldid: $(command -v ldid || echo MISSING)"
+          if ! command -v dpkg-deb >/dev/null 2>&1; then
+            export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ANALYTICS=1
+            timeout 180 brew install dpkg || echo "brew dpkg failed, will try theos tools"
+          fi
+          if ! command -v ldid >/dev/null 2>&1; then
+            export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ANALYTICS=1
+            timeout 180 brew install ldid || echo "brew ldid failed, theos ships its own"
+          fi
+          command -v dpkg-deb || true
+          command -v ldid || true
 
       - name: Install Theos (standard)
         run: |
