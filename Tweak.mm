@@ -20,6 +20,9 @@
 #include <dispatch/dispatch.h>
 #include "DIVersion.h"   /* 3.0.28: 版本号唯一来源(与 prefs 共用) */
 #include <vector>
+#if defined(THEOS_PACKAGE_SCHEME_ROOTHIDE)
+#import <roothide.h>   /* 3.1.84: 读频谱颜色页的共享 plist 要走 jbroot 路径 */
+#endif
 
 /* 3.1.10 compile-order repair: canonical private audio/beat state must precede early helpers. */
 #define DI_AU_BANDS 24
@@ -8528,28 +8531,50 @@ static CAEmitterLayer *diZGLayer(CGRect b, int shape, float px, float py, float 
 }
 
 /* 3.1.82: host 有时是 407x223 的"最大展开容器", 真正可见的胶囊只是里面的一小块。
-   3.1.81 直接把画布铺满 host.bounds, 粒子就散到看不见的区域去了(用户看到的"左上角一小撮")。
-   这里改为取宿主子视图里最像"内容"的那块作为绘制区域; 都不可用时退回顶部横条。 */
+   3.1.84: 517 反馈展开后星空只铺了上面一半 —— 老版兜底高度写死 100,
+   而展开岛实际高约 160; 子视图过滤又卡在 160, 真实内容框(160~170)刚好被挡掉。
+   这里: 子视图高度上限放宽到 190(超过 190 的是外层容器, 会溢出岛外, 排除);
+   platter / 背景 / material 类加分; 兜底高度从 100 提到 160。 */
 static CGRect diZGDrawRect(UIView *host) {
     CGRect b = host.bounds;
     if (b.size.width < 20 || b.size.height < 20) return b;
     /* 尺寸本身就像胶囊/展开卡片, 直接用 */
     if (b.size.height <= 130 && b.size.width <= 430) return b;
-    CGRect best = CGRectNull; CGFloat bestArea = 0; UIView *bestV = nil;
+    CGRect best = CGRectZero; CGFloat bestScore = 0; UIView *bestV = nil;
     for (UIView *s in host.subviews) {
         if (s.hidden || s.alpha < 0.05) continue;
-        if (s.bounds.size.width < 20 || s.bounds.size.height < 12) continue;
-        if (s.frame.size.height > 160) continue;
-        CGFloat a = s.frame.size.width * s.frame.size.height;
-        if (a > bestArea) { bestArea = a; best = s.frame; bestV = s; }
+        CGRect f = s.frame;
+        if (f.size.width < 60 || f.size.height < 30) continue;
+        if (f.size.height > 190) continue;      /* 外层容器, 画进去会溢出岛外 */
+        CGFloat score = f.size.width * MIN(f.size.height, 200.0);
+        if (f.size.width >= b.size.width * 0.8) score *= 1.7;
+        NSString *cn = NSStringFromClass(s.class);
+        if ([cn containsString:@"Platter"] || [cn containsString:@"Material"] ||
+            [cn containsString:@"Background"]) score *= 2.0;
+        if (score > bestScore) { bestScore = score; best = f; bestV = s; }
     }
     if (bestV) {
         CGRect r = CGRectIntersection(best, b);
-        if (r.size.width >= 20 && r.size.height >= 12) return r;
+        if (r.size.width >= 60 && r.size.height >= 30) {
+            static CFTimeInterval lastC = 0;
+            if (CACurrentMediaTime() - lastC > 2.0) {
+                lastC = CACurrentMediaTime();
+                RLog(@"[星空384] 画布取子视图 %@ %.0fx%.0f (host %.0fx%.0f sub=%lu)",
+                     NSStringFromClass(bestV.class), r.size.width, r.size.height,
+                     b.size.width, b.size.height, (unsigned long)host.subviews.count);
+            }
+            return r;
+        }
     }
-    /* 兜底: 顶部居中横条(灵动岛最大展开宽度 ~371, 高度按 100 封顶) */
+    /* 兜底: 顶部横向铺满(展开岛最大宽 ~371), 高度 160 */
     CGFloat w = MIN(b.size.width, 371.0);
-    CGFloat h = MIN(b.size.height, 100.0);
+    CGFloat h = MIN(b.size.height, 160.0);
+    static CFTimeInterval lastF = 0;
+    if (CACurrentMediaTime() - lastF > 2.0) {
+        lastF = CACurrentMediaTime();
+        RLog(@"[星空384] 画布兜底 %.0fx%.0f (host %.0fx%.0f sub=%lu)",
+             w, h, b.size.width, b.size.height, (unsigned long)host.subviews.count);
+    }
     return CGRectMake((b.size.width - w) * 0.5, 0, w, h);
 }
 
@@ -8560,7 +8585,8 @@ static CALayer *diZGRootMake(NSString *nm, CGRect b) {
     root.bounds = CGRectMake(0, 0, MAX(1.0, b.size.width), MAX(1.0, b.size.height));
     root.position = CGPointMake(b.origin.x + b.size.width * 0.5, b.origin.y + b.size.height * 0.5);
     root.masksToBounds = YES;
-    root.cornerRadius = MIN(b.size.height * 0.5, 30.0);
+    /* 3.1.84: 展开岛圆角约 44, 老版固定 30 会让星空四角"方"出去; 小岛仍是胶囊(h/2) */
+    root.cornerRadius = MIN(b.size.height * 0.5, 44.0);
     return root;
 }
 
@@ -8583,7 +8609,7 @@ static void diMeteorBuild(UIView *host, NSInteger style) {
             [CATransaction begin]; [CATransaction setDisableActions:YES];
             root.bounds = CGRectMake(0, 0, MAX(1.0, b.size.width), MAX(1.0, b.size.height));
             root.position = CGPointMake(b.origin.x + b.size.width * 0.5, b.origin.y + b.size.height * 0.5);
-            root.cornerRadius = MIN(b.size.height * 0.5, 30.0);
+            root.cornerRadius = MIN(b.size.height * 0.5, 44.0);
             for (CALayer *sl in root.sublayers)
                 if ([sl isKindOfClass:[DIZGGeoLayer class]]) diZGApplyGeo((DIZGGeoLayer *)sl, root.bounds);
             [CATransaction commit];
@@ -8634,30 +8660,61 @@ static void diMeteorBuild(UIView *host, NSInteger style) {
 
 
 /* ===== 3.1.83: 频谱颜色 —— 小岛 / 展开岛手动位移 =====
-   用户在「附加功能 → 频谱颜色」页拖位移滑杆, 这里读同一个域
-   (org.local.mruwavecolorrebuild) 并给岛 ContentView 叠加 translate。
-   只动视觉位置, 不改 bounds/center: 系统展开/收起、hitTest、我们的贴合层
-   都还按原坐标走, 不会把岛"移出"系统布局。
-   全 0 时一律不碰 transform(默认状态零影响, 也不会打断系统自带的动画)。 */
+   设置在「附加功能 → 频谱颜色 → 位移」, 该页写 org.local.mruwavecolorrebuild 域。
+   3.1.84 修掉两个实测问题:
+     ① SpringBoard 里的 CFPreferences 有缓存, 自定义 Darwin 通知不会让它失效,
+        所以 517 日志一直打 偏移=(0.0, 0.0) —— 改为直读设置页写的那份 plist。
+     ② 位移加在 _SBSystemApertureContainerViewContentView 上时, 系统黑底(platter)
+        不在这一层, 内容会滑出黑底 —— 改为加到它的父容器(SBSystemApertureContainerView),
+        整座岛(黑底+内容+素材+星空)一起移。
+   全 0 时不碰 transform(默认零影响, 也不打断系统自带动画)。 */
 static double gDIWaveShift[4] = {0, 0, 0, 0};   /* 小岛x 小岛y 展开x 展开y */
 static BOOL gDIWaveShiftLoaded = NO;
-static double diWaveShiftCfg(NSString *key) {
-    id v = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key,
-                                                       CFSTR("org.local.mruwavecolorrebuild")));
-    double d = [v respondsToSelector:@selector(doubleValue)] ? [v doubleValue] : 0.0;
-    if (!isfinite(d)) d = 0.0;
-    if (d < -30.0) d = -30.0;
-    if (d > 30.0) d = 30.0;
-    return d;
+static NSString *diWaveShiftPlistPath(void) {
+#if defined(THEOS_PACKAGE_SCHEME_ROOTHIDE)
+    return jbroot(@"/var/mobile/Library/Preferences/org.local.mruwavecolorrebuild.plist");
+#else
+    return @"/var/mobile/Library/Preferences/org.local.mruwavecolorrebuild.plist";
+#endif
+}
+static double diWaveShiftNum(NSDictionary *d, NSString *key) {
+    id v = d[key];
+    if (!v) v = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key,
+                                                            CFSTR("org.local.mruwavecolorrebuild")));
+    double x = [v respondsToSelector:@selector(doubleValue)] ? [v doubleValue] : 0.0;
+    if (!isfinite(x)) x = 0.0;
+    if (x < -30.0) x = -30.0;
+    if (x > 30.0) x = 30.0;
+    return x;
 }
 static void diWaveShiftReload(void) {
-    gDIWaveShift[0] = diWaveShiftCfg(@"islandShiftX");
-    gDIWaveShift[1] = diWaveShiftCfg(@"islandShiftY");
-    gDIWaveShift[2] = diWaveShiftCfg(@"islandShiftXExpanded");
-    gDIWaveShift[3] = diWaveShiftCfg(@"islandShiftYExpanded");
+    NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:diWaveShiftPlistPath()];
+    if (![d isKindOfClass:NSDictionary.class]) d = @{};
+    gDIWaveShift[0] = diWaveShiftNum(d, @"islandShiftX");
+    gDIWaveShift[1] = diWaveShiftNum(d, @"islandShiftY");
+    gDIWaveShift[2] = diWaveShiftNum(d, @"islandShiftXExpanded");
+    gDIWaveShift[3] = diWaveShiftNum(d, @"islandShiftYExpanded");
     gDIWaveShiftLoaded = YES;
+    static CFTimeInterval lastLog = 0;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now - lastLog > 1.0) {
+        lastLog = now;
+        RLog(@"[位移384] 读取 小岛=(%.1f,%.1f) 展开=(%.1f,%.1f) 源=%@",
+             gDIWaveShift[0], gDIWaveShift[1], gDIWaveShift[2], gDIWaveShift[3],
+             d.count ? @"plist" : @"CFPrefs");
+    }
 }
-static void diApplyIslandShift(UIView *v) {
+/* 位移落在哪一层: 优先父容器(整座岛含黑底), 拿不到就退回内容视图 */
+static UIView *diShiftTargetOf(UIView *content) {
+    UIView *sup = content.superview;
+    if (sup) {
+        NSString *cn = NSStringFromClass(sup.class);
+        if ([cn containsString:@"SystemApertureContainerView"] &&
+            ![cn containsString:@"ContentView"]) return sup;
+    }
+    return content;
+}
+static void diApplyIslandShift(UIView *v, BOOL force) {
     if (!v || !v.layer) return;
     CGFloat h = v.bounds.size.height;
     if (h < 8.0) return;                       /* 还没布局出来 */
@@ -8665,20 +8722,24 @@ static void diApplyIslandShift(UIView *v) {
     BOOL exp = (h > 46.0);                     /* 小岛高约 37, 展开 51~223 */
     CGFloat x = exp ? gDIWaveShift[2] : gDIWaveShift[0];
     CGFloat y = exp ? gDIWaveShift[3] : gDIWaveShift[1];
+    UIView *target = diShiftTargetOf(v);
+    if (!target.layer) target = v;
     BOOL want = (fabs(x) > 0.01 || fabs(y) > 0.01);
-    if (!want && CATransform3DIsIdentity(v.layer.transform)) return;
+    if (!want && CATransform3DIsIdentity(target.layer.transform)) return;
     /* 系统正在做自己的 transform 动画时不抢, 交给下一次 layout/巡检补 */
-    if (v.layer.animationKeys.count) return;
+    if (!force && target.layer.animationKeys.count) return;
     CATransform3D t = want ? CATransform3DMakeTranslation(x, y, 0) : CATransform3DIdentity;
-    if (CATransform3DEqualToTransform(v.layer.transform, t)) return;
+    if (CATransform3DEqualToTransform(target.layer.transform, t)) return;
     [CATransaction begin]; [CATransaction setDisableActions:YES];
-    v.layer.transform = t;
+    target.layer.transform = t;
     [CATransaction commit];
     static CFTimeInterval last = 0;
     CFTimeInterval now = CACurrentMediaTime();
     if (now - last > 1.0) {
         last = now;
-        RLog(@"[位移383] %@ H=%.1f 偏移=(%.1f, %.1f)", exp ? @"展开岛" : @"小岛", h, x, y);
+        RLog(@"[位移384] %@ H=%.1f 偏移=(%.1f, %.1f) 层=%@ %.0fx%.0f",
+             exp ? @"展开岛" : @"小岛", h, x, y, NSStringFromClass(target.class),
+             target.bounds.size.width, target.bounds.size.height);
     }
 }
 static void diApplyIslandShiftAll(void) {
@@ -8690,7 +8751,7 @@ static void diApplyIslandShiftAll(void) {
         while (q.count && budget-- > 0) {
             UIView *n = q.firstObject;
             [q removeObjectAtIndex:0];
-            if ([n isKindOfClass:c]) diApplyIslandShift(n);
+            if ([n isKindOfClass:c]) diApplyIslandShift(n, YES);
             for (UIView *s in n.subviews) [q addObject:s];
         }
     });
@@ -8723,7 +8784,7 @@ static void diStarHookedLayout(id self, SEL _cmd) {
             diStarEmitterRemoveFrom(v.layer); diMeteorRemoveFrom(v.layer);
         }
         /* 3.1.83: 位移独立于星空开关, 每次 layout 都跟随(系统改尺寸时也不会丢) */
-        diApplyIslandShift(v);
+        diApplyIslandShift(v, NO);
     } @catch (__unused NSException *e) {}
 }
 static void diStarHookInstall(void) {
