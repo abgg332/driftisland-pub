@@ -1679,13 +1679,11 @@ static void diWriteColors(NSArray<NSString *> *colors) {
 
         DI_ADD([self groupSpec:@"开启灵动岛定制" footer:nil]);
         DI_ADD([self switchSpec:@"总开关" key:@"enabled" def:@NO]);
-        /* 3.1.70: 药丸黑底默认隐藏，不再提供独立开关。 */
-        DI_ADD([self switchSpec:@"隐藏小岛" key:@"hideNoMusic" def:@NO]);
+        /* 3.1.87: 「隐藏小岛」开关按要求去除; Tweak 侧读取逻辑保留(默认 NO, 不影响功能)。 */
 
-        /* ---- 3.1.82: 星空背景 —— 独立一组(与小岛素材/展开素材平级), 开关+5款式按钮 ----
-           1吹散星空 2繁星星空 3星空闪烁 4萤火微光 5光尘流动。
-           3.1.82: 按用户要求删掉月球/流星雨/樱花飘落三款。 */
-        DI_ADD([self groupSpec:@"星空背景" footer:@"点击款式切换，当前款打✓"]);
+        /* ---- 3.1.87: 布局重构 —— 星空背景/小岛素材/展开素材/录屏素材 整合为一组「灵动背景」,
+           放在「附加功能 → 文字颜色」上面。所有键/action/款式原样保留, 仅合并分组 + 去隐藏小岛。 */
+        DI_ADD([self groupSpec:@"灵动背景" footer:@"星空: 点击款式切换, 当前款打✓; 录屏素材右侧独立小岛也用它"]);
         DI_ADD([self switchSpec:@"星空背景显示" key:@"starBackgroundOn" def:@NO]);
         {
             NSInteger cur = [self starStyleValue];
@@ -1697,14 +1695,14 @@ static void diWriteColors(NSArray<NSString *> *colors) {
         }
 
         /* ---- 小岛素材 ---- */
-        DI_ADD([self groupSpec:@"小岛素材" footer:nil]);
         PSSpecifier *smallMat = [self buttonSpec:@"素材选择" action:@selector(openSmallGrid:)];
+        [smallMat setProperty:@0 forKey:@"diMatMode"];   /* 3.1.87: 素材名定位改用标记 */
         DI_ADD([self switchSpec:@"小岛显示素材" key:@"smallOn" def:@YES]);
         DI_ADD(smallMat);
 
         /* ---- 展开素材 ---- */
-        DI_ADD([self groupSpec:@"展开素材" footer:nil]);
         PSSpecifier *expandMat = [self buttonSpec:@"素材选择" action:@selector(openExpandGrid:)];
+        [expandMat setProperty:@1 forKey:@"diMatMode"];
         DI_ADD([self switchSpec:@"展开显示素材" key:@"expandOn" def:@YES]);
         DI_ADD(expandMat);
 
@@ -1713,8 +1711,8 @@ static void diWriteColors(NSArray<NSString *> *colors) {
 
         /* ---- 2.9.13: 录屏素材(旧版录屏岛: 加载视频 + 调大小)恢复 ----
            2.9 误删了整块, 用户要的只是删掉"录屏岛左右两格帧率"那个二级页。 */
-        DI_ADD([self groupSpec:@"录屏岛素材" footer:@"右侧独立小岛也使用此处选择的素材，不需要开启录屏。"]);
         PSSpecifier *recMat = [self buttonSpec:@"素材选择" action:@selector(openRecGrid:)];
+        [recMat setProperty:@2 forKey:@"diMatMode"];
         DI_ADD([self switchSpec:@"启用录屏岛素材" key:@"recOn" def:@NO]);
         DI_ADD(recMat);
         DI_ADD([self stepSlider:@"素材大小" key:@"recScale" def:100 mn:50 mx:200]);
@@ -1981,17 +1979,16 @@ static void diWriteColors(NSArray<NSString *> *colors) {
     /* 2.2.52: 动态定位组 section —— 之前硬编码 indexPath.section == 2/3/4,
        一旦插入/移动"录屏素材"组, 帧率/素材名的 section 全部错位(2.2.51 的教训)。
        现在按组名(PSGroupCell 的 name)实时算 section, 组顺序怎么调都不失效。 */
-    NSInteger secSmall = -1, secExpand = -1, secRec = -1, secFrame = -1;
+    /* 3.1.87: 素材名改按 diMatMode 标记定位, 不再需要小岛/展开/录屏三个 section;
+       帧率组仍按组名算(在别的子页, 主页此值为 -1, 逻辑保留不影响)。 */
+    NSInteger secFrame = -1;
     {
         NSInteger sec = -1;
         for (PSSpecifier *gs in self.specifiers) {
             if (gs.cellType != PSGroupCell) continue;
             sec++;
             NSString *gnm = gs.name ?: @"";
-            if ([gnm isEqualToString:@"小岛素材"]) secSmall = sec;
-            else if ([gnm isEqualToString:@"展开素材"]) secExpand = sec;
-            else if ([gnm isEqualToString:@"录屏素材"]) secRec = sec;
-            else if ([gnm isEqualToString:@"帧率"]) secFrame = sec;
+            if ([gnm isEqualToString:@"帧率"]) secFrame = sec;
         }
     }
 
@@ -2052,9 +2049,10 @@ static void diWriteColors(NSArray<NSString *> *colors) {
         box.hidden = NO;
     }
     NSString *name = nil;
-    if (indexPath.section == secSmall && secSmall >= 0 && indexPath.row == 1) name = [self nameForMode:0];
-    if (indexPath.section == secExpand && secExpand >= 0 && indexPath.row == 1) name = [self nameForMode:1];
-    if (indexPath.section == secRec && secRec >= 0 && indexPath.row == 1) name = [self nameForMode:2];   /* 2.9.14: 录屏素材行右侧显示当前文件名 */
+    /* 3.1.87: 四组合并为「灵动背景」后组名不再唯一 —— 改按按钮自身的 diMatMode 标记定位素材名,
+       不再依赖 section/row。键与 nameForMode 全部不变, 老设置照旧生效。 */
+    id matMode = [sp propertyForKey:@"diMatMode"];
+    if (matMode) name = [self nameForMode:[matMode integerValue]];
     if (indexPath.section == secFrame && secFrame >= 0 && indexPath.row == 6) name = [self frameStatusName];
     if (name) {
         if ([cell respondsToSelector:@selector(setValue:)])
