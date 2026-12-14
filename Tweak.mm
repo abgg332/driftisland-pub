@@ -8836,6 +8836,219 @@ static void diShowPreview(void) {
     });
     DLog(@"文字预览: 浮层已弹出(3 秒, 小窗 %0.f×56), 右上角✕可提前关", cw);
 }
+/* ===== 3.3: 灵动上岛 —— 通知到达时在灵动岛位置弹出通知卡片 =====
+   参考逐光 1.1.9「灵动通知」机制: 观察系统通知呈现 -> 抓取标题/正文/图标 -> 上岛显示。
+   逐光原实现用私有 System Aperture element API(随 iOS 版本变化, 逆向包未给出可编译源码);
+   这里用不依赖脆弱私有 ABI 的稳妥做法 —— 在通知视图 didMoveToWindow 时抓内容,
+   用自绘浮层卡片显示在屏幕顶部灵动岛区域, 到时自动淡出、点击可提前关闭。
+   结构化优先走 request.content(title/message), 失败回退遍历视图树抓 UILabel/UIImageView。 */
+
+static BOOL diIslandNotifyOn(void) { return pBool(@"islandNotifyOn", YES); }
+static double diIslandNotifyDuration(void) { return pDouble(@"islandNotifyDuration", 4.0); }
+static BOOL diIslandNotifyIconOn(void) { return pBool(@"islandNotifyIconOn", YES); }
+
+static char kDINIFloat;
+static char kDINITap;
+static NSString *gDINILastSig = nil;
+static CFTimeInterval gDINILastAt = 0;
+static NSInteger gDINISeq = 0;
+
+@interface DINITapTarget : NSObject
+@property (nonatomic, copy) void (^blk)(void);
+- (void)fire;
+@end
+@implementation DINITapTarget
+- (void)fire { if (self.blk) self.blk(); }
+@end
+
+static UIWindow *diNIKeyWindow(void) {
+    UIWindow *win = nil;
+    for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
+        if (![sc isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *w in ((UIWindowScene *)sc).windows) {
+            if (w.isKeyWindow) { win = w; break; }
+            if (!win) win = w;
+        }
+        if (win.isKeyWindow) break;
+    }
+    return win;
+}
+
+/* 遍历视图树抓文字和图标 */
+static void diNIGather(UIView *v, NSMutableArray<NSString *> *texts, NSMutableArray<UIImageView *> *imgs, int depth) {
+    if (depth > 10 || !v || v.hidden || v.alpha < 0.05) return;
+    if ([v isKindOfClass:[UILabel class]]) {
+        NSString *t = ((UILabel *)v).text;
+        if (t.length > 0 && t.length < 400) [texts addObject:t];
+    } else if ([v isKindOfClass:[UIImageView class]]) {
+        UIImageView *iv = (UIImageView *)v;
+        CGFloat w = iv.bounds.size.width;
+        if (iv.image && w >= 16 && w <= 120) [imgs addObject:iv];
+    }
+    for (UIView *sub in v.subviews) diNIGather(sub, texts, imgs, depth + 1);
+}
+
+/* 优先从通知 request 的结构化 content 取标题/正文/app/图标 */
+static BOOL diNIStructuredFromView(UIView *v, NSString **title, NSString **body, NSString **app, UIImage **icon) {
+    id req = nil;
+    @try {
+        req = [v valueForKey:@"request"];
+        if (!req) req = [v valueForKey:@"notificationRequest"];
+    } @catch (__unused NSException *e) {}
+    if (!req) return NO;
+    BOOL ok = NO;
+    @try {
+        id content = [req valueForKey:@"content"];
+        NSString *t = [content valueForKey:@"title"];
+        NSString *b = [content valueForKey:@"message"];
+        if (!b.length) b = [content valueForKey:@"subtitle"];
+        NSString *a = [req valueForKey:@"sectionIdentifier"];
+        if (t.length || b.length) {
+            *title = t ?: @"";
+            *body = b ?: @"";
+            *app = a ?: @"";
+            ok = YES;
+        }
+    } @catch (__unused NSException *e) {}
+    return ok;
+}
+
+static void diNIpresent(NSString *title, NSString *body, NSString *app, UIImage *icon) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ diNIpresent(title, body, app, icon); });
+        return;
+    }
+    UIWindow *win = diNIKeyWindow();
+    if (!win) return;
+    UIView *old = objc_getAssociatedObject(win, &kDINIFloat);
+    if (old) [old removeFromSuperview];
+
+    CGFloat W = win.bounds.size.width;
+    CGFloat cw = MIN(W - 32, 360);
+    BOOL expanded = (body.length > 28 || title.length > 40);
+    CGFloat ch = expanded ? 104 : 74;
+    UIView *wrap = [[UIView alloc] initWithFrame:CGRectMake((W - cw) / 2.0, 8, cw, ch)];
+    wrap.layer.cornerRadius = 22;
+    wrap.layer.cornerCurve = kCACornerCurveContinuous;
+    wrap.clipsToBounds = NO;
+    wrap.layer.shadowColor = [UIColor blackColor].CGColor;
+    wrap.layer.shadowOpacity = 0.4;
+    wrap.layer.shadowRadius = 18;
+    wrap.layer.shadowOffset = CGSizeMake(0, 6);
+
+    UIVisualEffectView *blur = [[UIVisualEffectView alloc]
+        initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleDark]];
+    blur.frame = wrap.bounds;
+    blur.layer.cornerRadius = 22;
+    blur.layer.cornerCurve = kCACornerCurveContinuous;
+    blur.clipsToBounds = YES;
+    [wrap addSubview:blur];
+
+    CGFloat ix = 14, iy = (ch - 46) / 2.0;
+    UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(ix, iy, 46, 46)];
+    iv.contentMode = UIViewContentModeScaleAspectFill;
+    iv.layer.cornerRadius = 12;
+    iv.layer.cornerCurve = kCACornerCurveContinuous;
+    iv.clipsToBounds = YES;
+    iv.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
+    iv.image = icon ?: [UIImage systemImageNamed:@"bell.badge.fill"];
+    iv.tintColor = [UIColor whiteColor];
+    [wrap addSubview:iv];
+
+    CGFloat tx = 70, tw = cw - tx - 14;
+    NSString *head = app.length ? [NSString stringWithFormat:@"%@  ·  现在", app] : @"现在";
+    UILabel *hl = [[UILabel alloc] initWithFrame:CGRectMake(tx, 11, tw, 16)];
+    hl.text = head;
+    hl.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+    hl.textColor = [UIColor colorWithWhite:0.72 alpha:1];
+    [wrap addSubview:hl];
+
+    UILabel *tl = [[UILabel alloc] initWithFrame:CGRectMake(tx, 28, tw, 20)];
+    tl.text = title.length ? title : @"新通知";
+    tl.font = [UIFont boldSystemFontOfSize:15];
+    tl.textColor = [UIColor whiteColor];
+    [wrap addSubview:tl];
+
+    UILabel *bl = [[UILabel alloc] initWithFrame:CGRectMake(tx, 50, tw, ch - 56)];
+    bl.text = body ?: @"";
+    bl.font = [UIFont systemFontOfSize:13];
+    bl.textColor = [UIColor colorWithWhite:0.86 alpha:1];
+    bl.numberOfLines = expanded ? 3 : 1;
+    bl.lineBreakMode = NSLineBreakByTruncatingTail;
+    [wrap addSubview:bl];
+
+    [win addSubview:wrap];
+    objc_setAssociatedObject(win, &kDINIFloat, wrap, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    DINITapTarget *tt = [DINITapTarget new];
+    __weak UIView *ww = wrap;
+    tt.blk = ^{ [UIView animateWithDuration:0.25 animations:^{ ww.alpha = 0; } completion:^(BOOL f) { [ww removeFromSuperview]; }]; };
+    objc_setAssociatedObject(wrap, &kDINITap, tt, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:tt action:@selector(fire)];
+    [wrap addGestureRecognizer:tap];
+
+    NSInteger seq = ++gDINISeq;
+    double dur = diIslandNotifyDuration();
+    if (dur < 1) dur = 1;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(dur * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (seq != gDINISeq) return;
+        [UIView animateWithDuration:0.35 animations:^{
+            ww.alpha = 0;
+            ww.transform = CGAffineTransformMakeTranslation(0, -28);
+        } completion:^(BOOL f) { [ww removeFromSuperview]; }];
+    });
+    RLog(@"[上岛33] 卡片已弹出 title=%@ body=%@ app=%@ dur=%.1f", title, body, app, dur);
+}
+
+/* 通知视图进入窗口时调用: 抓内容 -> 去重 -> 上岛 */
+static void diIslandNotifyFromView(UIView *v) {
+    if (!diIslandNotifyOn() || !v) return;
+    if (gLocked) return;   /* 锁屏用系统原生样式, 不弹自绘卡片 */
+    __weak UIView *wv = v;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.10 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UIView *vv = wv;
+        if (!vv || !vv.window) return;
+        NSString *title = nil, *body = nil, *app = nil;
+        UIImage *icon = nil;
+        BOOL structured = diNIStructuredFromView(vv, &title, &body, &app, &icon);
+        if (!structured) {
+            NSMutableArray<NSString *> *texts = [NSMutableArray array];
+            NSMutableArray<UIImageView *> *imgs = [NSMutableArray array];
+            diNIGather(vv, texts, imgs, 0);
+            [texts sortUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+                return [@(b.length) compare:@(a.length)];
+            }];
+            if (texts.count > 0) body = texts[0];
+            if (texts.count > 1) title = texts[1];
+            if (texts.count > 2) app = texts.lastObject;
+            if (diIslandNotifyIconOn() && imgs.count) {
+                UIImageView *best = imgs[0];
+                CGFloat ba = best.bounds.size.width * best.bounds.size.height;
+                for (UIImageView *i in imgs) {
+                    CGFloat a = i.bounds.size.width * i.bounds.size.height;
+                    if (a > ba) { ba = a; best = i; }
+                }
+                icon = best.image;
+            }
+        }
+        if (!body.length && !title.length) return;
+        NSString *sig = [NSString stringWithFormat:@"%@|%@", title ?: @"", body ?: @""];
+        CFTimeInterval now = CACurrentMediaTime();
+        if ([sig isEqualToString:gDINILastSig] && now - gDINILastAt < 3.0) return;
+        gDINILastSig = sig;
+        gDINILastAt = now;
+        diNIpresent(title, body, app, icon);
+    });
+}
+
+/* 设置页「预览上岛」按钮 -> Darwin 通知 -> 这里弹示范卡片 */
+static void diNIPreviewNotify(CFNotificationCenterRef, void *, CFStringRef, const void *, CFDictionaryRef) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        diNIpresent(@"微信", @"这是一条「灵动上岛」预览通知：收到消息时会在灵动岛区域弹出通知卡片。", @"微信",
+                    [UIImage systemImageNamed:@"bubble.left.and.bubble.right.fill"]);
+    });
+}
+
 static dispatch_source_t gFlowTicker;   /* 2.8.4: 全局持有, 供降频函数复用 */
 static float gFlowTickerInterval = 0.06f;   /* 没有公开 getter, 自己记账 */
 static void diFlowTickerSetInterval(float sec) {
@@ -11142,6 +11355,7 @@ static void diBreathHookIMP(UIView *self, SEL _cmd) {
         if (found) break;
     }
     diBreathKick(self);
+    diIslandNotifyFromView(self);   /* 3.3: 灵动上岛 —— 通知视图进窗口时抓内容 */
 }
 
 static void installBreathKick(void) {
@@ -20249,6 +20463,10 @@ __attribute__((constructor)) static void init(void) {
                 CFNotificationSuspensionBehaviorDeliverImmediately);
             CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
                 diPreviewNotify, CFSTR("com.abgg332.driftisland.preview"), NULL,
+                CFNotificationSuspensionBehaviorDeliverImmediately);
+            /* 3.3: 灵动上岛预览 */
+            CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
+                diNIPreviewNotify, CFSTR("com.abgg332.driftisland.islandnotifypreview"), NULL,
                 CFNotificationSuspensionBehaviorDeliverImmediately);
             CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
                 lockStateChanged, CFSTR("com.apple.springboard.lockstate"), NULL,

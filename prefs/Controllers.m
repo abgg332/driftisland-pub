@@ -904,6 +904,8 @@ static Class diStepSliderClass(void) {
    继承 DIPrefsController 以复用星空款式按钮(onStarStyle*)、素材网格(open*Grid)、
    素材名定位(靠组名)与 stepSlider 全部逻辑; 只 override specifiers 返回这四组。 */
 @interface DILingdongBackgroundPage : DIPrefsController @end
+/* 3.3: 灵动上岛子页(通知上岛) */
+@interface DIIslandNotifyPage : DIPrefsController @end
 
 @interface DIMiniBaseController : PSListController
 - (NSArray *)buildSpecifiers;
@@ -1736,6 +1738,7 @@ static void diWriteColors(NSArray<NSString *> *colors) {
         /* ---- 2.6.29: 附加功能 —— 文字颜色 / 锁屏通知 / 专辑遮罩 统一进页 ---- */
         DI_ADD([self groupSpec:@"附加功能" footer:nil]);
         DI_ADD([self pageSpec:@"灵动背景" cls:[DILingdongBackgroundPage class]]);   /* 3.1.88: DIPrefsController 子类走手动 push, 避免 linkSpec 自动实例化闪退 */
+        DI_ADD([self pageSpec:@"灵动上岛" cls:[DIIslandNotifyPage class]]);          /* 3.3: 灵动上岛(通知上岛) */
         DI_ADD([self linkSpec:@"文字颜色" detail:[DITextStylePage class]]);
         DI_ADD([self linkSpec:@"锁屏通知" detail:[DILockScreenPage class]]);
         /* 2.8.22: "歌词岛"更名"专辑遮罩"(左侧专辑帧率 + 右侧音频帧率 + 专辑遮罩) */
@@ -1809,14 +1812,14 @@ static NSDictionary *diHomeRowIconInfo(NSString *name) {
     static NSArray *titles = nil, *icons = nil, *colors = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        titles = @[@"总开关", @"灵动背景", @"文字颜色", @"锁屏通知", @"专辑遮罩",
+        titles = @[@"总开关", @"灵动背景", @"灵动上岛", @"文字颜色", @"锁屏通知", @"专辑遮罩",
                    @"频谱颜色", @"录屏功能", @"歌词位置", @"控制中心", @"组件隐藏", @"原生播放",
                    @"录屏轨迹", @"跳转素材目录", @"跳转帧率目录", @"日志开关"];
-        icons  = @[@"power", @"sparkles", @"textformat", @"bell.fill", @"music.note",
+        icons  = @[@"power", @"sparkles", @"bell.badge.fill", @"textformat", @"bell.fill", @"music.note",
                    @"waveform", @"record.circle", @"quote.bubble", @"switch.2", @"square.grid.2x2",
                    @"play.circle.fill", @"scribble.variable", @"folder.fill",
                    @"folder.badge.gearshape", @"doc.text.fill"];
-        colors = @[[UIColor systemBlueColor], [UIColor systemBlueColor],
+        colors = @[[UIColor systemBlueColor], [UIColor systemBlueColor], [UIColor systemIndigoColor],
                    [UIColor systemPinkColor], [UIColor systemPurpleColor], [UIColor systemOrangeColor],
                    [UIColor systemGreenColor], [UIColor systemTealColor], [UIColor systemBlueColor],
                    [UIColor systemPinkColor], [UIColor systemPurpleColor], [UIColor systemOrangeColor],
@@ -4899,10 +4902,13 @@ static void diOpenHomeBarPickWindow(void) {
 
 /* 3.1.90: 只保留「附加功能」组里的 11 个入口卡片 */
 - (NSArray *)diGridItems {
-    NSArray *colors = @[[UIColor systemBlueColor], [UIColor systemPinkColor], [UIColor systemPurpleColor],
-                        [UIColor systemOrangeColor], [UIColor systemGreenColor], [UIColor systemTealColor]];
+    NSArray *colors = @[[UIColor systemBlueColor], [UIColor systemIndigoColor], [UIColor systemPinkColor],
+                        [UIColor systemPurpleColor], [UIColor systemOrangeColor], [UIColor systemGreenColor],
+                        [UIColor systemTealColor], [UIColor systemBlueColor], [UIColor systemPinkColor],
+                        [UIColor systemPurpleColor], [UIColor systemOrangeColor], [UIColor systemGreenColor]];
     NSArray *raw = @[
         @{@"title":@"灵动背景",   @"icon":@"sparkles",                  @"kind":@"page",   @"value":@"DILingdongBackgroundPage"},
+        @{@"title":@"灵动上岛",   @"icon":@"bell.badge.fill",            @"kind":@"page",   @"value":@"DIIslandNotifyPage"},
         @{@"title":@"文字颜色",   @"icon":@"textformat",                @"kind":@"page",   @"value":@"DITextStylePage"},
         @{@"title":@"锁屏通知",   @"icon":@"bell.fill",                 @"kind":@"page",   @"value":@"DILockScreenPage"},
         @{@"title":@"专辑遮罩",   @"icon":@"music.note",                @"kind":@"page",   @"value":@"DILyricsIslandSettings"},
@@ -5150,6 +5156,30 @@ static void diOpenHomeBarPickWindow(void) {
         _specifiers = specs;
     }
     return _specifiers;
+}
+@end
+
+/* ===== 3.3: 灵动上岛子页(通知上岛) =====
+   基于逐光 1.1.9「灵动通知」机制重写: 通知到达时在灵动岛区域弹出通知卡片。
+   安装后无需注销, 开关实时生效。 */
+@implementation DIIslandNotifyPage
+- (NSArray *)specifiers {
+    if (!_specifiers) {
+        NSMutableArray *specs = [NSMutableArray array];
+        [specs addObject:[self groupSpec:@"灵动上岛"
+            footer:@"开启后，收到通知会在灵动岛区域弹出通知卡片（图标 + 标题 + 内容），到时自动收起。系统横幅本身不受影响。"]];
+        [specs addObject:[self switchSpec:@"启用灵动上岛" key:@"islandNotifyOn" def:@YES]];
+        [specs addObject:[self switchSpec:@"显示应用图标" key:@"islandNotifyIconOn" def:@YES]];
+        [specs addObject:[self stepSlider:@"显示时长(秒)" key:@"islandNotifyDuration" def:4 mn:2 mx:10]];
+        [specs addObject:[self groupSpec:nil footer:nil]];
+        [specs addObject:[self buttonSpec:@"预览上岛效果" action:@selector(diPreviewIslandNotify:)]];
+        _specifiers = specs;
+    }
+    return _specifiers;
+}
+- (void)diPreviewIslandNotify:(PSSpecifier *)spec {
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+        CFSTR("com.abgg332.driftisland.islandnotifypreview"), NULL, NULL, true);
 }
 @end
 
