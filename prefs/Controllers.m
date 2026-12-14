@@ -23,6 +23,212 @@
 #define DI_FIELD_BG  [UIColor tertiarySystemGroupedBackgroundColor]
 
 static NSString *const kDomain = @"com.abgg332.driftisland";
+
+
+/* ===== 3.1.93: 设置界面液态玻璃主题 =====
+   页面上盖一层"彩色柔和液态色团 + 系统超薄材质模糊"的静态背景；
+   表格透明、行改成带圆角/描边的磨砂玻璃卡片；根主页九宫格卡片同步玻璃化。 */
+static UIColor *diGlassDyn(UIColor *light, UIColor *dark) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+        return tc.userInterfaceStyle == UIUserInterfaceStyleDark ? dark : light;
+    }];
+}
+
+@interface DIGlassCellBgView : UIView
+@property (nonatomic, strong) UIView *card;
+@end
+@implementation DIGlassCellBgView
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.backgroundColor = [UIColor clearColor];
+        self.userInteractionEnabled = NO;
+        _card = [[UIView alloc] initWithFrame:CGRectZero];
+        _card.userInteractionEnabled = NO;
+        _card.layer.cornerRadius = 15.0;
+        _card.layer.cornerCurve = kCACornerCurveContinuous;
+        _card.layer.borderWidth = 0.8;
+        [self addSubview:_card];
+    }
+    return self;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    self.card.frame = CGRectInset(self.bounds, 8.0, 2.0);
+    BOOL dark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    self.card.backgroundColor = dark ? [UIColor colorWithWhite:1.0 alpha:0.085] : [UIColor colorWithWhite:1.0 alpha:0.58];
+    self.card.layer.borderColor = (dark ? [UIColor colorWithWhite:1.0 alpha:0.15] : [UIColor colorWithWhite:1.0 alpha:0.72]).CGColor;
+}
+@end
+
+@interface DIBGlassBackdropView : UIView
+@end
+@implementation DIBGlassBackdropView {
+    CAGradientLayer *_gl;
+    UIView *_b1, *_b2, *_b3;
+    UIVisualEffectView *_blur;
+}
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.backgroundColor = [UIColor clearColor];
+        self.userInteractionEnabled = NO;
+        self.clipsToBounds = YES;
+        _gl = [CAGradientLayer layer];
+        _gl.startPoint = CGPointMake(0.0, 0.0);
+        _gl.endPoint = CGPointMake(1.0, 1.0);
+        [self.layer addSublayer:_gl];
+        _b1 = [UIView new]; _b2 = [UIView new]; _b3 = [UIView new];
+        for (UIView *b in @[_b1, _b2, _b3]) {
+            b.userInteractionEnabled = NO;
+            [self addSubview:b];
+        }
+        _blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial]];
+        _blur.userInteractionEnabled = NO;
+        [self addSubview:_blur];
+        [self diApplyTraitColors];
+    }
+    return self;
+}
+- (void)diApplyTraitColors {
+    BOOL dark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    if (dark) {
+        _gl.colors = @[(id)[UIColor colorWithRed:0.05 green:0.08 blue:0.18 alpha:1].CGColor,
+                       (id)[UIColor colorWithRed:0.11 green:0.06 blue:0.22 alpha:1].CGColor,
+                       (id)[UIColor colorWithRed:0.04 green:0.14 blue:0.17 alpha:1].CGColor,
+                       (id)[UIColor colorWithRed:0.09 green:0.06 blue:0.18 alpha:1].CGColor];
+        _b1.backgroundColor = [[UIColor systemBlueColor] colorWithAlphaComponent:0.38];
+        _b2.backgroundColor = [[UIColor systemPurpleColor] colorWithAlphaComponent:0.36];
+        _b3.backgroundColor = [[UIColor systemTealColor] colorWithAlphaComponent:0.30];
+    } else {
+        _gl.colors = @[(id)[UIColor colorWithRed:0.84 green:0.91 blue:1.0 alpha:1].CGColor,
+                       (id)[UIColor colorWithRed:0.92 green:0.87 blue:1.0 alpha:1].CGColor,
+                       (id)[UIColor colorWithRed:0.84 green:0.96 blue:1.0 alpha:1].CGColor,
+                       (id)[UIColor colorWithRed:1.0 green:0.89 blue:0.94 alpha:1].CGColor];
+        _b1.backgroundColor = [[UIColor systemBlueColor] colorWithAlphaComponent:0.46];
+        _b2.backgroundColor = [[UIColor systemPurpleColor] colorWithAlphaComponent:0.42];
+        _b3.backgroundColor = [[UIColor systemTealColor] colorWithAlphaComponent:0.38];
+    }
+    _gl.locations = @[@0.0, @0.38, @0.72, @1.0];
+}
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    [self diApplyTraitColors];
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGRect b = self.bounds;
+    _gl.frame = b;
+    CGFloat w = MAX(b.size.width, 1.0), h = MAX(b.size.height, 1.0);
+    CGFloat s = MAX(w, h);
+    CGFloat d1 = s * 0.85, d2 = s * 0.78, d3 = s * 0.70;
+    _b1.frame = CGRectMake(-d1 * 0.35, -d1 * 0.20, d1, d1); _b1.layer.cornerRadius = d1 / 2.0;
+    _b2.frame = CGRectMake(w - d2 * 0.62, h * 0.10, d2, d2); _b2.layer.cornerRadius = d2 / 2.0;
+    _b3.frame = CGRectMake(w * 0.10, h - d3 * 0.62, d3, d3); _b3.layer.cornerRadius = d3 / 2.0;
+    _blur.frame = b;
+}
+@end
+
+static void diGlassStyleCell(UITableViewCell *cell) {
+    if (![cell isKindOfClass:UITableViewCell.class]) return;
+    if (![cell.backgroundView isKindOfClass:DIGlassCellBgView.class]) {
+        DIGlassCellBgView *bg = [[DIGlassCellBgView alloc] initWithFrame:cell.bounds];
+        cell.backgroundView = bg;
+    }
+    cell.backgroundColor = [UIColor clearColor];
+    if (![cell.contentView.backgroundColor isEqual:[UIColor clearColor]]) {
+        cell.contentView.backgroundColor = [UIColor clearColor];
+    }
+}
+
+static void diInstallGlassTheme(UIViewController *vc) {
+    if (![vc isKindOfClass:UIViewController.class]) return;
+    if (![vc respondsToSelector:@selector(table)]) return;
+    UITableView *tv = nil;
+    @try { tv = [(id)vc table]; } @catch (__unused NSException *e) { tv = nil; }
+    if (![tv isKindOfClass:UITableView.class]) return;
+    if (!tv) return;
+    if (tv.bounds.size.width < 1) tv.frame = vc.view.bounds;
+    /* 背景玻璃层：垫在 vc.view 最底下（表格与九宫格都透明） */
+    UIView *bg = [vc.view viewWithTag:0xD193];
+    if (!bg) {
+        bg = [[DIBGlassBackdropView alloc] initWithFrame:vc.view.bounds];
+        bg.tag = 0xD193;
+        bg.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        if (vc.view.subviews.count) [vc.view insertSubview:bg atIndex:0];
+        else [vc.view addSubview:bg];
+    }
+    tv.backgroundColor = [UIColor clearColor];
+    tv.separatorStyle = UITableViewCellSeparatorStyleNone;
+    if (tv.backgroundView && ![tv.backgroundView isKindOfClass:DIBGlassBackdropView.class]) {
+        tv.backgroundView = nil;
+    }
+    if ([tv respondsToSelector:@selector(setSectionHeaderTopPadding:)]) {
+        @try { [(id)tv setSectionHeaderTopPadding:8.0]; } @catch (__unused NSException *e) {}
+    }
+    objc_setAssociatedObject(tv, "diGlassOn", @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static IMP gDIGlassOrigViewDidLoad = NULL;
+static void diGlassViewDidLoadImp(id self, SEL _cmd) {
+    if (gDIGlassOrigViewDidLoad) ((void (*)(id, SEL))gDIGlassOrigViewDidLoad)(self, _cmd);
+    @try {
+        NSString *cn = NSStringFromClass([self class]) ?: @"";
+        if ([cn hasPrefix:@"DI"] || [cn hasPrefix:@"MRWR"] || [cn hasPrefix:@"Drift"]) {
+            diInstallGlassTheme((UIViewController *)self);
+        }
+    } @catch (__unused NSException *e) {}
+}
+
+static IMP gDIGlassOrigViewWillAppear = NULL;
+static void diGlassViewWillAppearImp(id self, SEL _cmd, BOOL animated) {
+    if (gDIGlassOrigViewWillAppear) ((void (*)(id, SEL, BOOL))gDIGlassOrigViewWillAppear)(self, _cmd, animated);
+    @try {
+        NSString *cn = NSStringFromClass([self class]) ?: @"";
+        if ([cn hasPrefix:@"DI"] || [cn hasPrefix:@"MRWR"] || [cn hasPrefix:@"Drift"]) {
+            diInstallGlassTheme((UIViewController *)self);
+        }
+    } @catch (__unused NSException *e) {}
+}
+
+static IMP gDIGlassOrigWillDisplay = NULL;
+static void diGlassWillDisplayImp(id self, SEL _cmd, UITableView *tableView, UITableViewCell *cell, NSIndexPath *indexPath) {
+    @try {
+        if ([tableView isKindOfClass:UITableView.class] && objc_getAssociatedObject(tableView, "diGlassOn")) {
+            diGlassStyleCell(cell);
+        }
+    } @catch (__unused NSException *e) {}
+    if (gDIGlassOrigWillDisplay) {
+        ((void (*)(id, SEL, id, id, id))gDIGlassOrigWillDisplay)(self, _cmd, tableView, cell, indexPath);
+    }
+}
+
+@interface DIGlassPrefsHook : NSObject
+@end
+@implementation DIGlassPrefsHook
++ (void)load {
+    Class ps = NSClassFromString(@"PSListController");
+    if (!ps) return;
+    SEL vsel = @selector(viewDidLoad);
+    Method vm = class_getInstanceMethod(ps, vsel);
+    if (vm) {
+        gDIGlassOrigViewDidLoad = method_getImplementation(vm);
+        class_replaceMethod(ps, vsel, (IMP)diGlassViewDidLoadImp, method_getTypeEncoding(vm));
+    }
+    SEL wasel = @selector(viewWillAppear:);
+    Method wam = class_getInstanceMethod(ps, wasel);
+    if (wam) {
+        gDIGlassOrigViewWillAppear = method_getImplementation(wam);
+        class_replaceMethod(ps, wasel, (IMP)diGlassViewWillAppearImp, method_getTypeEncoding(wam));
+    }
+    SEL wsel = @selector(tableView:willDisplayCell:forRowAtIndexPath:);
+    Method wm = class_getInstanceMethod(ps, wsel);
+    if (wm) {
+        gDIGlassOrigWillDisplay = method_getImplementation(wm);
+        class_replaceMethod(ps, wsel, (IMP)diGlassWillDisplayImp, method_getTypeEncoding(wm));
+    } else {
+        class_addMethod(ps, wsel, (IMP)diGlassWillDisplayImp, "v@:@@@");
+    }
+}
+@end
 /* 2.6.25: 设置页底部显示的版本号 —— 3.0.28 起统一取 DIVersion.h, 不再单独写死 */
 static NSString *const DI_VERSION_STR = DI_VERSION;
 /* 2.6.10: 专辑光晕遮罩 —— 与 Tweak 侧 DIAlbumMask.h 保持一致 */
@@ -5010,7 +5216,7 @@ static void diOpenHomeBarPickWindow(void) {
     if (sv) return sv;
     sv = [[UIScrollView alloc] initWithFrame:self.view.bounds];
     sv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    sv.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    sv.backgroundColor = [UIColor clearColor];
     sv.alwaysBounceVertical = YES;
     sv.showsVerticalScrollIndicator = YES;
     [self.view addSubview:sv];
@@ -5060,9 +5266,14 @@ static void diOpenHomeBarPickWindow(void) {
         UIButton *card = [UIButton buttonWithType:UIButtonTypeCustom];
         card.frame = CGRectMake(margin + c * (cw + gap), top + r * (ch + gap), cw, ch);
         card.tag = (NSInteger)i;
-        card.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+        card.backgroundColor = diGlassDyn([UIColor colorWithWhite:1.0 alpha:0.58],
+                                          [UIColor colorWithWhite:1.0 alpha:0.085]);
         card.layer.cornerRadius = 16;
         card.layer.cornerCurve = kCACornerCurveContinuous;
+        card.layer.borderWidth = 0.8;
+        card.layer.borderColor = [diGlassDyn([UIColor colorWithWhite:1.0 alpha:0.72],
+                                             [UIColor colorWithWhite:1.0 alpha:0.15])
+                                  resolvedColorWithTraitCollection:self.traitCollection].CGColor;
         card.clipsToBounds = YES;
         [card addTarget:self action:@selector(diGridCardTap:) forControlEvents:UIControlEventTouchUpInside];
         card.accessibilityLabel = it[@"title"];
@@ -5121,11 +5332,23 @@ static void diOpenHomeBarPickWindow(void) {
 - (NSArray *)specifiers {
     if (!_specifiers) {
         NSMutableArray *specs = [NSMutableArray array];
-        [specs addObject:[self groupSpec:@"全局弹窗" footer:@"开启后，系统弹窗会以居中玻璃磨砂卡片显示（需重启应用或注销后生效）。"]];
+        [specs addObject:[self groupSpec:@"全局弹窗" footer:@"开启后，系统弹窗会以居中液态玻璃卡片显示。安装后需注销一次让插件载入，开关本身实时生效。"]];
         [specs addObject:[self switchSpec:@"启用全局弹窗" key:@"glassAlertOn" def:@NO]];
+        [specs addObject:[self buttonSpec:@"预览弹窗效果" action:NSSelectorFromString(@"diPreviewAlert")]];
         _specifiers = specs;
     }
     return _specifiers;
+}
+- (void)diPreviewAlert {
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"液态玻璃弹窗"
+        message:@"这是全局弹窗的磨砂玻璃效果预览。"
+        preferredStyle:UIAlertControllerStyleAlert];
+    [a addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"输入框也会变成玻璃样式";
+    }];
+    [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [a addAction:[UIAlertAction actionWithTitle:@"好的" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
 }
 @end
 
