@@ -17,6 +17,7 @@ static NSHashTable<UIView *> *gWaveViews;
 static NSMutableSet<NSString *> *gHookedClasses;
 static NSMutableDictionary *gRuntime;
 static char kRendererKey;
+static char kMRWRGiveUpKey;   /* 3.1.86: 该波形连续画不出东西就永久放手, 保留原生 */
 static int gInstallQueued;
 
 static BOOL MRWREnabled(void) {
@@ -221,6 +222,7 @@ static NSArray<UIColor *> *MRWRSampleArtwork(id artwork) {
 @property(nonatomic, copy) NSArray<UIColor *> *artworkColors;
 @property(nonatomic) BOOL active, updating, reportedNoBars, visibilityCheckQueued;
 @property(nonatomic) CFTimeInterval lastReport;
+@property(nonatomic) NSInteger failStreak;   /* 3.1.86: 连续失败计数, 兜底放回原生波形 */
 - (instancetype)initWithWave:(UIView *)wave bars:(CALayer *)bars;
 - (void)waitForVisibility;
 - (void)pauseForVisibility;
@@ -306,6 +308,10 @@ static void MRWRCollectBarLeaves(CALayer *parent, CALayer *overlay, CGSize size,
     MRWRDisplayProxy *proxy = [MRWRDisplayProxy new];
     proxy.renderer = self;
     self.displayLink = [CADisplayLink displayLinkWithTarget:proxy selector:@selector(tick:)];
+    /* 3.1.86: 30fps 足够(波形本身也就这个刷新感), 把主线程让一半给律动/动画 ——
+       519: "控制中心律动不是实时了, 一直一个样子在跳", 就是这里 60fps 每帧重建
+       mask path 抢主线程导致的。 */
+    self.displayLink.preferredFramesPerSecond = 30;
     [self.displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
 
@@ -339,9 +345,23 @@ static void MRWRCollectBarLeaves(CALayer *parent, CALayer *overlay, CGSize size,
     [CATransaction commit];
 }
 
+/* 3.1.86: 连续 ~3 秒拿不到可画几何就彻底放手, 把原生波形放回来。
+   宁可没有自定义颜色, 也不能让"频谱消失"变成一个不可恢复的状态。 */
+- (void)noteFailureWithWave:(UIView *)wave {
+    if (!wave) return;
+    if (++self.failStreak < 90) return;
+    self.failStreak = 0;
+    [self stop];
+    objc_setAssociatedObject(wave, &kMRWRGiveUpKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSLog(@"[MRUWaveColorRebuild] give up on %@ — keep native waveform", NSStringFromClass(wave.class));
+    MRWRReport(@"hooked", @{@"result": @"gaveUpKeepNative",
+                            @"waveClass": NSStringFromClass(wave.class)});
+}
+
 - (void)stop {
     if (!self.active) return;
     self.active = NO;
+    self.failStreak = 0;
     [self.displayLink invalidate];
     self.displayLink = nil;
     [self clearOverlay];
@@ -366,6 +386,7 @@ static void MRWRCollectBarLeaves(CALayer *parent, CALayer *overlay, CGSize size,
     }
     if (sources.count < 2 || !MRWRFiniteRect(wave.bounds)) {
         [self clearOverlay];
+        [self noteFailureWithWave:wave];
         if (!self.reportedNoBars) {
             self.reportedNoBars = YES;
             NSLog(@"[MRUWaveColorRebuild] %@ found %@, waiting for animated bar layers (%lu)",
@@ -423,11 +444,13 @@ static void MRWRCollectBarLeaves(CALayer *parent, CALayer *overlay, CGSize size,
     }
     if (visibleSources.count < 2) {
         [self clearOverlay];
+        [self noteFailureWithWave:wave];
         MRWRReport(@"hooked", @{@"result": @"waitingForVisibleBars",
                                  @"waveClass": NSStringFromClass(wave.class)});
         self.updating = NO;
         return;
     }
+    self.failStreak = 0;
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -446,13 +469,11 @@ static void MRWRCollectBarLeaves(CALayer *parent, CALayer *overlay, CGSize size,
     if (self.overlay.superlayer != waveLayer) [waveLayer addSublayer:self.overlay];
     NSHashTable<CALayer *> *suppress = [NSHashTable weakObjectsHashTable];
     for (CALayer *source in visibleSources) [suppress addObject:source];
-    for (NSString *name in @[@"artworkLayer", @"artworkDimLayer", @"artworkLightenLayer", @"fallbackLayer", @"contentLayer"]) {
-        id layer = MRWRObjectGetter(wave, name.UTF8String);
-        // Native content may itself hold the square bitmap. Once our independent
-        // waveform is ready, hide that native backing without hiding the overlay.
-        if ([layer isKindOfClass:CALayer.class] && layer != waveLayer &&
-            !MRWRIsAncestor(layer, self.overlay)) [suppress addObject:layer];
-    }
+    /* 3.1.86: 只压制真正的柱子源层。
+       以前顺手把 artworkLayer / artworkDimLayer / artworkLightenLayer / fallbackLayer /
+       contentLayer 也 opacity=0 —— iOS17 上 contentLayer 是整块岛内容容器, 一压就
+       "频谱没了、遮罩没了、素材也没了"(519 反馈)。画面里只该藏原生柱子的颜色,
+       其它层由系统自己管。 */
     for (CALayer *old in self.snapshots.keyEnumerator.allObjects) {
         if (![suppress containsObject:old]) [self restoreLayer:old];
     }
@@ -473,6 +494,11 @@ static void MRWRCollectBarLeaves(CALayer *parent, CALayer *overlay, CGSize size,
 
 static void MRWRRefresh(UIView *wave) {
     if (!wave) return;
+    if (objc_getAssociatedObject(wave, &kMRWRGiveUpKey)) {
+        MRWRWaveRenderer *r = objc_getAssociatedObject(wave, &kRendererKey);
+        [r stop];
+        return;
+    }
     if (!NSThread.isMainThread) {
         __weak UIView *weakWave = wave;
         dispatch_async(dispatch_get_main_queue(), ^{ MRWRRefresh(weakWave); });
@@ -586,6 +612,8 @@ static void MRWRPreferencesChanged(CFNotificationCenterRef center, void *observe
     dispatch_async(dispatch_get_main_queue(), ^{
         gPreferences = MRWRReadPreferences();
         for (UIView *wave in gWaveViews.allObjects) {
+            /* 改设置 = 重新给一次机会 */
+            objc_setAssociatedObject(wave, &kMRWRGiveUpKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             MRWRRefresh(wave);
             [wave setNeedsLayout];
         }

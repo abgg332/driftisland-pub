@@ -55,6 +55,13 @@
 - (void)apply {
     UIView *wave = self.wave;
     if (!wave) return;
+    /* 3.1.86: iOS17 上彻底不做背景改造。
+       519 反馈: 展开大岛遮罩失效 / 锁屏遮罩失效 / 展开大岛素材不加载 —— 三个同时出现,
+       共同点就是这里的 "把 contentLayer / artworkLayer / fallbackLayer 背景清空"。
+       iOS17 的 contentLayer 是整块岛内容容器(封面、素材、遮罩都在里面), 清背景 + 后面
+       renderer 再把它们 opacity 置 0, 等于把岛里内容整层抹掉。iOS16 层级不同, 所以没事。
+       16 系统保持原逻辑(那边一直是好的), 17+ 直接返回, 系统外观完全原样。 */
+    if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 17) return;
     NSMutableArray<UIView *> *views = [NSMutableArray arrayWithObject:wave];
     NSMutableArray<CALayer *> *layers = [NSMutableArray array];
     NSArray<CALayer *> *bars = MRWRExplicitBars(wave);
@@ -147,6 +154,8 @@ static void MRWRRestoreTransparentBackground(UIView *wave) {
 
 static void MRWRApplyTransparentBackground(UIView *wave) {
     if (!wave) return;
+    /* 3.1.86: iOS17 整个流程不参与(见 apply 里的说明), 这里直接短路, 连状态对象都不建 */
+    if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 17) return;
     if (!NSThread.isMainThread) {
         __weak UIView *weakWave = wave;
         dispatch_async(dispatch_get_main_queue(), ^{ MRWRApplyTransparentBackground(weakWave); });

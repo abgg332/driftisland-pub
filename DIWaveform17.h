@@ -205,11 +205,19 @@ static void diW17KeepAlive(void){
 }
 static void diW17Install(void){
  if(NSProcessInfo.processInfo.operatingSystemVersion.majorVersion<17)return;
- Class cls=NSClassFromString(@"MRUWaveformData");if(!cls)return;
+ static int diW17Try386=0;
+ Class cls=NSClassFromString(@"MRUWaveformData");if(!cls){
+  if(diW17Try386<3){diW17Try386++;RLog(@"[波形386] 类 MRUWaveformData 不存在(尝试%d)",diW17Try386);}
+  return;
+ }
  static BOOL initDone=NO,ampDone=NO;
  SEL init=NSSelectorFromString(@"initWithFFTSamples:count:sampleRate:settings:");Method m=class_getInstanceMethod(cls,init);
  if(!initDone && m && method_getNumberOfArguments(m)==6 && diW17Arg(m,2,"^f") && diW17Arg(m,3,"Q") && diW17Arg(m,4,"f") && diW17Arg(m,5,"@")){
   MSHookMessageEx(cls,init,(IMP)diW17Init,(IMP *)&diW17InitOrig);initDone=YES;
+  RLog(@"[波形386] FFT hook 已装 (initWithFFTSamples:count:sampleRate:settings:)");
+ }else if(!initDone && diW17Try386<6){
+  diW17Try386++;
+  RLog(@"[波形386] FFT 选择器未匹配: m=%d argc=%d", m?1:0, m?(int)method_getNumberOfArguments(m):-1);
  }
  SEL amp=NSSelectorFromString(@"setAmplitudes:");m=class_getInstanceMethod(cls,amp);
  if(!ampDone && m && method_getNumberOfArguments(m)==3 && diW17Arg(m,2,"@")){
