@@ -902,6 +902,8 @@ static Class diStepSliderClass(void) {
    继承 DIPrefsController 以复用星空款式按钮(onStarStyle*)、素材网格(open*Grid)、
    素材名定位(靠组名)与 stepSlider 全部逻辑; 只 override specifiers 返回这四组。 */
 @interface DILingdongBackgroundPage : DIPrefsController @end
+/* 3.1.92: 全局弹窗子页(玻璃磨砂弹窗开关) */
+@interface DIGlobalAlertPage : DIPrefsController @end
 
 @interface DIMiniBaseController : PSListController
 - (NSArray *)buildSpecifiers;
@@ -1010,6 +1012,7 @@ static Class diStepSliderClass(void) {
 - (void)diApplyGridMode;
 - (void)diInstallListHeader;
 - (void)diRebuildGrid;
+- (void)diEditWelcomeTapped:(id)sender;
 - (void)diGridCardTap:(UIButton *)btn;
 @end
 
@@ -1718,7 +1721,12 @@ static void diWriteColors(NSArray<NSString *> *colors) {
            因为 willDisplayCell 靠组名("小岛素材/展开素材/录屏素材/帧率")定位滑杆与素材名。
            唯一新增: 锁屏区改成一行"锁屏设置"进页, 页内是 2.6.21 原有的全部锁屏项。 */
 
-        DI_ADD([self groupSpec:@"开启灵动岛定制" footer:nil]);
+        /* 3.1.92: 按反馈去掉「开启灵动岛定制」这段说明文字，并压紧顶部间距 */
+        {
+            PSSpecifier *topG = [self groupSpec:@"" footer:nil];
+            [topG setProperty:@6 forKey:@"height"];
+            DI_ADD(topG);
+        }
         DI_ADD([self switchSpec:@"总开关" key:@"enabled" def:@NO]);
         /* 3.1.88: 「隐藏小岛」开关按要求去除; Tweak 侧读取逻辑保留(默认 NO, 不影响功能)。 */
 
@@ -1728,6 +1736,7 @@ static void diWriteColors(NSArray<NSString *> *colors) {
         /* ---- 2.6.29: 附加功能 —— 文字颜色 / 锁屏通知 / 专辑遮罩 统一进页 ---- */
         DI_ADD([self groupSpec:@"附加功能" footer:nil]);
         DI_ADD([self pageSpec:@"灵动背景" cls:[DILingdongBackgroundPage class]]);   /* 3.1.88: DIPrefsController 子类走手动 push, 避免 linkSpec 自动实例化闪退 */
+        DI_ADD([self pageSpec:@"全局弹窗" cls:[DIGlobalAlertPage class]]);           /* 3.1.92: 全局弹窗(玻璃磨砂) */
         DI_ADD([self linkSpec:@"文字颜色" detail:[DITextStylePage class]]);
         DI_ADD([self linkSpec:@"锁屏通知" detail:[DILockScreenPage class]]);
         /* 2.8.22: "歌词岛"更名"专辑遮罩"(左侧专辑帧率 + 右侧音频帧率 + 专辑遮罩) */
@@ -1801,14 +1810,19 @@ static NSDictionary *diHomeRowIconInfo(NSString *name) {
     static NSArray *titles = nil, *icons = nil, *colors = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        titles = @[@"灵动背景", @"文字颜色", @"锁屏通知", @"专辑遮罩", @"频谱颜色", @"录屏功能",
-                   @"歌词位置", @"控制中心", @"组件隐藏", @"原生播放", @"录屏轨迹"];
-        icons  = @[@"sparkles", @"textformat", @"bell.fill", @"music.note", @"waveform", @"record.circle",
-                   @"quote.bubble", @"switch.2", @"square.grid.2x2", @"play.circle.fill", @"scribble.variable"];
-        colors = @[[UIColor systemBlueColor], [UIColor systemPinkColor], [UIColor systemPurpleColor],
-                   [UIColor systemOrangeColor], [UIColor systemGreenColor], [UIColor systemTealColor],
-                   [UIColor systemBlueColor], [UIColor systemPinkColor], [UIColor systemPurpleColor],
-                   [UIColor systemOrangeColor], [UIColor systemGreenColor]];
+        titles = @[@"总开关", @"灵动背景", @"全局弹窗", @"文字颜色", @"锁屏通知", @"专辑遮罩",
+                   @"频谱颜色", @"录屏功能", @"歌词位置", @"控制中心", @"组件隐藏", @"原生播放",
+                   @"录屏轨迹", @"跳转素材目录", @"跳转帧率目录", @"日志开关"];
+        icons  = @[@"power", @"sparkles", @"macwindow", @"textformat", @"bell.fill", @"music.note",
+                   @"waveform", @"record.circle", @"quote.bubble", @"switch.2", @"square.grid.2x2",
+                   @"play.circle.fill", @"scribble.variable", @"folder.fill",
+                   @"folder.badge.gearshape", @"doc.text.fill"];
+        colors = @[[UIColor systemBlueColor], [UIColor systemBlueColor], [UIColor systemIndigoColor],
+                   [UIColor systemPinkColor], [UIColor systemPurpleColor], [UIColor systemOrangeColor],
+                   [UIColor systemGreenColor], [UIColor systemTealColor], [UIColor systemBlueColor],
+                   [UIColor systemPinkColor], [UIColor systemPurpleColor], [UIColor systemOrangeColor],
+                   [UIColor systemGreenColor], [UIColor systemOrangeColor], [UIColor systemTealColor],
+                   [UIColor systemPurpleColor]];
     });
     if (![name isKindOfClass:NSString.class]) return nil;
     NSUInteger idx = [titles indexOfObject:name];
@@ -4886,10 +4900,13 @@ static void diOpenHomeBarPickWindow(void) {
 
 /* 3.1.90: 只保留「附加功能」组里的 11 个入口卡片 */
 - (NSArray *)diGridItems {
-    NSArray *colors = @[[UIColor systemBlueColor], [UIColor systemPinkColor], [UIColor systemPurpleColor],
-                        [UIColor systemOrangeColor], [UIColor systemGreenColor], [UIColor systemTealColor]];
+    NSArray *colors = @[[UIColor systemBlueColor], [UIColor systemIndigoColor], [UIColor systemPinkColor],
+                        [UIColor systemPurpleColor], [UIColor systemOrangeColor], [UIColor systemGreenColor],
+                        [UIColor systemTealColor], [UIColor systemBlueColor], [UIColor systemPinkColor],
+                        [UIColor systemPurpleColor], [UIColor systemOrangeColor], [UIColor systemGreenColor]];
     NSArray *raw = @[
         @{@"title":@"灵动背景",   @"icon":@"sparkles",                  @"kind":@"page",   @"value":@"DILingdongBackgroundPage"},
+        @{@"title":@"全局弹窗",   @"icon":@"macwindow",                 @"kind":@"page",   @"value":@"DIGlobalAlertPage"},
         @{@"title":@"文字颜色",   @"icon":@"textformat",                @"kind":@"page",   @"value":@"DITextStylePage"},
         @{@"title":@"锁屏通知",   @"icon":@"bell.fill",                 @"kind":@"page",   @"value":@"DILockScreenPage"},
         @{@"title":@"专辑遮罩",   @"icon":@"music.note",                @"kind":@"page",   @"value":@"DILyricsIslandSettings"},
@@ -4911,8 +4928,34 @@ static void diOpenHomeBarPickWindow(void) {
 }
 
 /* 3.1.90: 页头 —— 插件图标 + Custom made（点击切换布局）+ 欢迎语 */
+- (NSString *)diWelcomeText {
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
+    id v = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("homeWelcomeText"), (__bridge CFStringRef)kDomain));
+    if ([v isKindOfClass:NSString.class] && [(NSString *)v length]) return v;
+    return @"好久不见，欢迎回来";
+}
+
+- (void)diEditWelcomeTapped:(id)sender {
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"修改欢迎语"
+        message:@"留空保存可恢复默认文字" preferredStyle:UIAlertControllerStyleAlert];
+    [a addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.text = [self diWelcomeText];
+        tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+    [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [a addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
+        NSString *txt = [a.textFields.firstObject.text ?: @"" stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        CFPreferencesSetAppValue(CFSTR("homeWelcomeText"), (__bridge CFPropertyListRef)txt,
+                                 (__bridge CFStringRef)kDomain);
+        CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
+        diStep(@"[布局392] 欢迎语已修改: %@", txt);
+        if ([self diGridMode]) [self diRebuildGrid]; else [self diInstallListHeader];
+    }]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+
 - (UIView *)diMakeHomeHeaderWidth:(CGFloat)w {
-    CGFloat H = 190.0;
+    CGFloat H = 150.0;
     UIView *h = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, H)];
     h.backgroundColor = [UIColor clearColor];
     h.clipsToBounds = NO;
@@ -4921,17 +4964,17 @@ static void diOpenHomeBarPickWindow(void) {
     NSBundle *b = [NSBundle bundleForClass:self.class];
     NSString *p = [b pathForResource:@"icon_hd" ofType:@"png"] ?: [b pathForResource:@"icon" ofType:@"png"];
     if (p) iconImg = [UIImage imageWithContentsOfFile:p];
-    UIImageView *icon = [[UIImageView alloc] initWithFrame:CGRectMake((w - 76) / 2.0, 14, 76, 76)];
+    UIImageView *icon = [[UIImageView alloc] initWithFrame:CGRectMake((w - 72) / 2.0, 4, 72, 72)];
     icon.image = iconImg;
     icon.contentMode = UIViewContentModeScaleAspectFill;
-    icon.layer.cornerRadius = 18;
+    icon.layer.cornerRadius = 17;
     icon.layer.cornerCurve = kCACornerCurveContinuous;
     icon.clipsToBounds = YES;
     icon.backgroundColor = [UIColor systemBlueColor];
     [h addSubview:icon];
 
     UIButton *title = [UIButton buttonWithType:UIButtonTypeCustom];
-    title.frame = CGRectMake(16, 98, w - 32, 34);
+    title.frame = CGRectMake(16, 82, w - 32, 34);
     [title setTitle:@"Custom made" forState:UIControlStateNormal];
     [title setTitleColor:[UIColor labelColor] forState:UIControlStateNormal];
     title.titleLabel.font = [UIFont systemFontOfSize:24 weight:UIFontWeightBold];
@@ -4939,12 +4982,13 @@ static void diOpenHomeBarPickWindow(void) {
     title.accessibilityHint = @"点击切换布局";
     [h addSubview:title];
 
-    UILabel *welcome = [[UILabel alloc] initWithFrame:CGRectMake(16, 136, w - 32, 20)];
-    welcome.text = @"好久不见，欢迎回来";
-    welcome.font = [UIFont systemFontOfSize:13 weight:UIFontWeightRegular];
-    welcome.textColor = [UIColor secondaryLabelColor];
-    welcome.textAlignment = NSTextAlignmentCenter;
-    welcome.userInteractionEnabled = NO;
+    UIButton *welcome = [UIButton buttonWithType:UIButtonTypeCustom];
+    welcome.frame = CGRectMake(16, 118, w - 32, 20);
+    [welcome setTitle:[self diWelcomeText] forState:UIControlStateNormal];
+    [welcome setTitleColor:[UIColor secondaryLabelColor] forState:UIControlStateNormal];
+    welcome.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightRegular];
+    [welcome addTarget:self action:@selector(diEditWelcomeTapped:) forControlEvents:UIControlEventTouchUpInside];
+    welcome.accessibilityHint = @"点击修改欢迎语";
     [h addSubview:welcome];
     return h;
 }
@@ -5003,13 +5047,13 @@ static void diOpenHomeBarPickWindow(void) {
     objc_setAssociatedObject(self, "diGridBuiltW", @(W), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     UIView *header = [self diMakeHomeHeaderWidth:W];
-    header.frame = CGRectMake(0, 0, W, 190.0);
+    header.frame = CGRectMake(0, 0, W, 150.0);
     [sv addSubview:header];
 
     CGFloat margin = 16.0, gap = 12.0, ch = 112.0;
     NSInteger cols = 3;
     CGFloat cw = floor((W - margin * 2 - gap * (cols - 1)) / cols);
-    CGFloat top = 196.0;
+    CGFloat top = 156.0;
     for (NSUInteger i = 0; i < items.count; i++) {
         NSDictionary *it = items[i];
         NSInteger r = (NSInteger)(i / cols), c = (NSInteger)(i % cols);
@@ -5067,6 +5111,22 @@ static void diOpenHomeBarPickWindow(void) {
     }
 }
 
+@end
+
+/* ===== 3.1.92: 全局弹窗子页 =====
+   移植 GlassAlertX 思路: 拦截系统 UIAlertController, 把系统弹窗改成屏幕居中的
+   玻璃磨砂卡片(UIBlurEffect + UIVisualEffectView + 半透明 tint + 连续圆角 + 阴影)。
+   这里只放开关, 真正生效由独立注入的 DIGlassAlert.dylib 完成(见 DIGlassAlert.mm)。 */
+@implementation DIGlobalAlertPage
+- (NSArray *)specifiers {
+    if (!_specifiers) {
+        NSMutableArray *specs = [NSMutableArray array];
+        [specs addObject:[self groupSpec:@"全局弹窗" footer:@"开启后，系统弹窗会以居中玻璃磨砂卡片显示（需重启应用或注销后生效）。"]];
+        [specs addObject:[self switchSpec:@"启用全局弹窗" key:@"glassAlertOn" def:@NO]];
+        _specifiers = specs;
+    }
+    return _specifiers;
+}
 @end
 
 /* ===== 3.1.88: 灵动背景子页 =====
