@@ -38,7 +38,16 @@ jobs:
         run: echo "VERSION=$(awk '/^Version:/{print $2; exit}' control)" >> "$GITHUB_ENV"
 
       - name: Install dependencies
-        run: brew install ldid dpkg
+        # 2026-12: Intel runner 上 `brew install` 因自动 update 卡死(20min+ updated_at 不动)。
+        # 禁用 auto-update + 已装则跳过 + 超时保护, 避免整条流水线干等。
+        timeout-minutes: 20
+        run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          export HOMEBREW_NO_INSTALL_CLEANUP=1
+          export HOMEBREW_NO_ANALYTICS=1
+          command -v dpkg-deb >/dev/null 2>&1 || brew install dpkg
+          command -v ldid >/dev/null 2>&1 || brew install ldid
+          command -v dpkg-deb && command -v ldid
 
       - name: Install Theos (standard)
         run: |
