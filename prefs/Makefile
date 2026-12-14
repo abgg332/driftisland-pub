@@ -13,7 +13,7 @@ DriftIslandPrefs_CFLAGS += -DTHEOS_PACKAGE_SCHEME_ROOTHIDE=1
 DriftIslandPrefs_LIBRARIES += roothide
 endif
 DriftIslandPrefs_INSTALL_PATH = /Library/PreferenceBundles
-DriftIslandPrefs_BUNDLE_RESOURCES = Root.plist icon.png
+DriftIslandPrefs_BUNDLE_RESOURCES = Root.plist icon.png icon_hd.png
 
 # Install explicit bundle metadata. A bare Mach-O + Root.plist does not provide
 # NSBundle with the correct root controller; never inherit the Touch-Viz principal.
