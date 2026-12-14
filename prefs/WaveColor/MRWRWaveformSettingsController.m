@@ -92,71 +92,6 @@
 }
 @end
 
-/* ===== 3.1.83: 位移滑杆 cell (标题 + 滑杆 + 数值) =====
-   直接写 org.local.mruwavecolorrebuild 域, SpringBoard 侧由该域的 prefs-updated
-   通知即时应用, 所以这里不能走 storeKey:(会 reloadData 打断拖动)。 */
-@interface MRWRSliderCell : UITableViewCell
-@property(nonatomic, strong) UISlider *slider;
-@property(nonatomic, strong) UILabel *numberLabel;
-@property(nonatomic, copy) NSString *key;
-@property(nonatomic, copy) void (^onCommit)(NSString *key, double value);
-@end
-@implementation MRWRSliderCell {
-    double _lastValue;
-}
-- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
-    self = [super initWithStyle:style reuseIdentifier:reuseIdentifier];
-    if (!self) return nil;
-    self.selectionStyle = UITableViewCellSelectionStyleNone;
-    _numberLabel = [UILabel new];
-    _numberLabel.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightMedium];
-    _numberLabel.textAlignment = NSTextAlignmentRight;
-    _numberLabel.textColor = UIColor.secondaryLabelColor;
-    [self.contentView addSubview:_numberLabel];
-    _slider = [UISlider new];
-    _slider.continuous = YES;
-    [_slider addTarget:self action:@selector(sliderChanged:) forControlEvents:UIControlEventValueChanged];
-    [self.contentView addSubview:_slider];
-    return self;
-}
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    CGRect b = self.contentView.bounds;
-    CGFloat labelW = b.size.width * 0.40;
-    self.textLabel.frame = CGRectMake(16, 0, labelW, b.size.height);
-    CGFloat valueW = 44;
-    CGFloat sliderW = MAX(80, b.size.width - labelW - valueW - 16 - 16 - 8);
-    self.slider.frame = CGRectMake(labelW + 24, (b.size.height - 31) * 0.5, sliderW, 31);
-    self.numberLabel.frame = CGRectMake(b.size.width - 16 - valueW, 0, valueW, b.size.height);
-}
-- (NSString *)textFor:(double)v {
-    NSInteger i = (NSInteger)llround(v);
-    if (i > 0) return [NSString stringWithFormat:@"+%ld", (long)i];
-    return [NSString stringWithFormat:@"%ld", (long)i];
-}
-- (void)configureTitle:(NSString *)title key:(NSString *)key min:(double)mn max:(double)mx value:(double)v {
-    self.textLabel.text = title;
-    self.key = key;
-    self.slider.minimumValue = mn;
-    self.slider.maximumValue = mx;
-    self.slider.value = v;
-    _lastValue = v;
-    self.numberLabel.text = [self textFor:v];
-    self.backgroundColor = MRWRThemeCellColor(self.traitCollection);
-    self.tintColor = MRWRThemeAccent();
-    self.slider.minimumTrackTintColor = MRWRThemeAccent();
-    self.slider.maximumTrackTintColor = [UIColor.separatorColor colorWithAlphaComponent:0.5];
-}
-- (void)sliderChanged:(UISlider *)s {
-    double v = round(s.value);
-    if (fabs(s.value - v) > 0.001) [s setValue:(float)v animated:NO];
-    self.numberLabel.text = [self textFor:v];
-    if (fabs(v - _lastValue) < 0.001) return;
-    _lastValue = v;
-    if (self.onCommit) self.onCommit(self.key, v);
-}
-@end
-
 @interface MRWRWaveformSettingsController ()
 @property(nonatomic, strong) UITableView *tableView;
 @property(nonatomic, copy) NSDictionary *values;
@@ -191,7 +126,6 @@
     self.preview.values = self.values;
     self.tableView.tableHeaderView = self.preview;
     [self.tableView registerClass:MRWRColorPickerCell.class forCellReuseIdentifier:@"Color"];
-    [self.tableView registerClass:MRWRSliderCell.class forCellReuseIdentifier:@"Shift"];
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
@@ -229,16 +163,16 @@
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
     (void)tableView;
-    return 6;
+    return 5;
 }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     (void)tableView;
-    const NSInteger rows[] = {1, 4, 5, 3, 4, 1};
-    return section >= 0 && section < 6 ? rows[section] : 0;
+    const NSInteger rows[] = {1, 4, 5, 3, 1};
+    return section >= 0 && section < 5 ? rows[section] : 0;
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView;
-    NSArray *titles = @[@"基础设置", @"配色模式", @"颜色", @"渐变方向", @"位移", @"播放器连接"];
+    NSArray *titles = @[@"基础设置", @"配色模式", @"颜色", @"渐变方向", @"播放器连接"];
     return titles[(NSUInteger)section];
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
@@ -247,24 +181,10 @@
     if (section == 1) return @"推荐渐变采用蓝、紫、粉色过渡；封面渐变会从专辑封面自动取色。";
     if (section == 2) return @"单色模式使用波形颜色，自定义渐变使用下面四种颜色。";
     if (section == 3) return @"设置保存后会自动更新播放器。";
-    if (section == 4) return @"位移只移动灵动岛本身（背景和内容一起走），系统点击区域不变；小岛与展开岛分别生效，拖回 0 即复位。";
-    if (section == 5) return @"预览仅展示配色；封面渐变以播放器实际封面为准。";
+    if (section == 4) return @"预览仅展示配色；封面渐变以播放器实际封面为准。";
     return nil;
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (indexPath.section == 4) {
-        MRWRSliderCell *cell = [tableView dequeueReusableCellWithIdentifier:@"Shift" forIndexPath:indexPath];
-        NSArray *titles = @[@"小岛 · 左右", @"小岛 · 上下", @"展开岛 · 左右", @"展开岛 · 上下"];
-        NSArray *keys = @[@"islandShiftX", @"islandShiftY", @"islandShiftXExpanded", @"islandShiftYExpanded"];
-        NSUInteger row = (NSUInteger)indexPath.row;
-        if (row >= keys.count) return cell;
-        double v = [self.values[keys[row]] respondsToSelector:@selector(doubleValue)]
-                 ? [self.values[keys[row]] doubleValue] : 0.0;
-        [cell configureTitle:titles[row] key:keys[row] min:-30 max:30 value:v];
-        __weak typeof(self) weakSelf = self;
-        cell.onCommit = ^(NSString *key, double value) { [weakSelf commitShiftValue:key value:value]; };
-        return cell;
-    }
     if (indexPath.section == 2) {
         MRWRColorPickerCell *cell = [tableView dequeueReusableCellWithIdentifier:@"Color" forIndexPath:indexPath];
         NSArray *keys = @[@"waveColor", @"gradientColor1", @"gradientColor2", @"gradientColor3", @"gradientColor4"];
@@ -311,18 +231,6 @@
     }
     return cell;
 }
-/* 3.1.83: 位移滑杆专用 —— 只写盘+发通知, 不 reloadData(否则拖动被打断) */
-- (void)commitShiftValue:(NSString *)key value:(double)value {
-    if (!key.length) return;
-    NSError *error = nil;
-    if (!MRWRStorePreference(key, @(value), &error)) {
-        NSLog(@"[MRUWaveColorRebuild] Cannot save %@: %@", key, error);
-        return;
-    }
-    NSMutableDictionary *m = [self.values mutableCopy];
-    m[key] = @(value);
-    self.values = m;
-}
 - (BOOL)storeKey:(NSString *)key value:(id)value {
     NSError *error = nil;
     BOOL saved = MRWRStorePreference(key, value, &error);
@@ -347,7 +255,6 @@
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (indexPath.section == 4) return;   /* 位移: 滑杆直接生效, 不响应点选 */
     if (indexPath.section == 1 && indexPath.row == 3) {
         NSError *error = nil;
         if (!MRWRStorePreferences(MRWRRecommendedGradient(), &error)) {
