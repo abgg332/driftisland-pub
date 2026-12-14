@@ -3,7 +3,7 @@ ARCHS = arm64 arm64e
 
 include $(THEOS)/makefiles/common.mk
 
-TWEAK_NAME = DriftIsland DIWidgetHide DIAudio DIGlassAlert
+TWEAK_NAME = DriftIsland DIWidgetHide DIAudio
 DriftIsland_FILES = Tweak.mm DIAlbumMask.mm DIRecordingFrames364.mm DIWaveColor370.mm
 DriftIsland_CFLAGS = -fobjc-arc -std=c++17
 
@@ -28,12 +28,6 @@ DIAudio_CFLAGS = -fobjc-arc
 DIAudio_FRAMEWORKS = Foundation AudioToolbox
 DIAudio_LDFLAGS = -F$(THEOS_VENDOR_LIBRARY_PATH) -framework CydiaSubstrate
 
-# 3.1.92: 全局弹窗(玻璃磨砂) —— 只注入含 UIAlertController 的进程, 与灵动岛互不干扰
-DIGlassAlert_FILES = DIGlassAlert.mm
-DIGlassAlert_CFLAGS = -fobjc-arc
-DIGlassAlert_FRAMEWORKS = UIKit Foundation QuartzCore CoreFoundation
-DIGlassAlert_LDFLAGS = -F$(THEOS_VENDOR_LIBRARY_PATH) -framework CydiaSubstrate
-
 include $(THEOS_MAKE_PATH)/tweak.mk
 
 SUBPROJECTS += prefs touchviz
@@ -46,7 +40,6 @@ after-stage::
 	@cp DriftIsland.plist "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/DriftIsland.plist"
 	@cp DIWidgetHide.plist "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/DIWidgetHide.plist"
 	@cp DIAudio.plist "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/DIAudio.plist"
-	@cp DIGlassAlert.plist "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/DIGlassAlert.plist"
 	@echo "==> 3.0.3 捆绑原生播放器 (0.3.20 原版二进制 + 启动自禁用两条指令补丁; 保留 rootless/roothide 双 rpath)"
 	@mkdir -p "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/"
 	@mkdir -p "$(THEOS_STAGING_DIR)/Library/Application Support/NativePlayerOriginal/"
