@@ -40,23 +40,28 @@ jobs:
       - name: Install dependencies
         # 2026-12: Intel runner 上 `brew install` 反复卡死(20min+ updated_at 不动,
         # 连 HOMEBREW_NO_AUTO_UPDATE=1 也无效 —— 是 binary 源/formulae 拉取挂住)。
-        # GitHub macOS runner 已预装 dpkg-deb; Theos 打包只需 dpkg-deb + 自带 ldid。
-        # 这里只做检测; 万一缺失再用带超时的 brew 兜底, 且整步 continue-on-error 不阻塞。
-        timeout-minutes: 8
-        continue-on-error: true
+        # 改为: dpkg-deb 用 runner 预装; ldid 直接从 Procursus release 下静态二进制, 完全不走 brew。
+        timeout-minutes: 10
         run: |
-          echo "dpkg-deb: $(command -v dpkg-deb || echo MISSING)"
-          echo "ldid: $(command -v ldid || echo MISSING)"
-          if ! command -v dpkg-deb >/dev/null 2>&1; then
-            export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ANALYTICS=1
-            timeout 180 brew install dpkg || echo "brew dpkg failed, will try theos tools"
-          fi
+          echo "dpkg-deb before: $(command -v dpkg-deb || echo MISSING)"
           if ! command -v ldid >/dev/null 2>&1; then
-            export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ANALYTICS=1
-            timeout 180 brew install ldid || echo "brew ldid failed, theos ships its own"
+            echo "ldid missing, fetching prebuilt static binary from Procursus release…"
+            ARCH_BIN="ldid_macosx_x86_64"
+            [ "$(uname -m)" = "arm64" ] && ARCH_BIN="ldid_macosx_arm64"
+            for VER in v2.1.5-procursus8 v2.1.5-procursus7; do
+              URL="https://github.com/ProcursusTeam/ldid/releases/download/$VER/$ARCH_BIN"
+              echo "try $URL"
+              if curl -fL --retry 3 --connect-timeout 20 --max-time 180 "$URL" -o /usr/local/bin/ldid \
+                 && chmod +x /usr/local/bin/ldid \
+                 && /usr/local/bin/ldid -v >/dev/null 2>&1; then
+                echo "ldid installed from $URL"; break
+              fi
+              rm -f /usr/local/bin/ldid
+            done
           fi
-          command -v dpkg-deb || true
-          command -v ldid || true
+          echo "dpkg-deb after: $(command -v dpkg-deb || echo MISSING)"
+          echo "ldid after: $(command -v ldid || echo MISSING)"
+          command -v ldid
 
       - name: Install Theos (standard)
         run: |
