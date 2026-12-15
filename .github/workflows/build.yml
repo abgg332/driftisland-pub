@@ -2,7 +2,7 @@ name: Build DriftIsland
 
 on:
   push:
-    branches: [feat/3.1.70-wave-colors, feat/3.1.74-qingfeng-star, feat/3.1.75-star-styles, feat/3.1.76-fix-star, feat/3.1.77-style-buttons, feat/3.1.78-meteor-sky, feat/3.1.79-layout-merge, feat/3.1.80-zhuguang-effects, feat/3.1.81-star-geometry, feat/3.1.82-star-5styles, feat/3.1.83-wave-shift, feat/3.1.84-shift-fix, feat/3.1.85-star-fit, feat/3.1.86-wavecolor-fix, feat/3.1.87-layout-rebuild, feat/3.1.88-lingdong-entry, feat/3.1.89-grid-layout, feat/3.1.90-header-grid, feat/3.1.91-list-icons, feat/3.1.92-glass-alert, feat/3.1.93-liquid-glass, feat/3.2-clean, feat/3.3-island-notify, feat/3.4-notify-fx, feat/3.2.1-notify-fx-fix]
+    branches: [feat/3.1.70-wave-colors, feat/3.1.74-qingfeng-star, feat/3.1.75-star-styles, feat/3.1.76-fix-star, feat/3.1.77-style-buttons, feat/3.1.78-meteor-sky, feat/3.1.79-layout-merge, feat/3.1.80-zhuguang-effects, feat/3.1.81-star-geometry, feat/3.1.82-star-5styles, feat/3.1.83-wave-shift, feat/3.1.84-shift-fix, feat/3.1.85-star-fit, feat/3.1.86-wavecolor-fix, feat/3.1.87-layout-rebuild, feat/3.1.88-lingdong-entry, feat/3.1.89-grid-layout, feat/3.1.90-header-grid, feat/3.1.91-list-icons, feat/3.1.92-glass-alert, feat/3.1.93-liquid-glass, feat/3.2-clean, feat/3.3-island-notify, feat/3.4-notify-fx, feat/3.2.1-notify-fx-fix, feat/3.2.2-notify-ui]
   workflow_dispatch:
     inputs:
       build-rootless:
