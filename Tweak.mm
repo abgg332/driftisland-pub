@@ -7096,18 +7096,20 @@ static UIView *islandRoot(UIView *v) {
     return best;
 }
 
-/* ===== 3.2.12: 灵动岛增强 —— 跟随岛形的渐变边框 + 背部发光(仅音乐岛) =====
-   3.2.11 的两个问题:
-   ① 边框: 渐变层是 clip.layer 的子层, 被 clip 的 masksToBounds/圆角裁掉一半,
-      展开收回时圆角/尺寸一动画就对不上 → 看起来"边框不跟随岛"。
-      现在把渐变描边层放到岛的父层(parent), 用 clip 转过去的 rect + 当前圆角画,
-      每次 layout 无条件重排 → 展开/收回逐帧跟随, 也不被任何裁剪。
-   ② 发光: 之前只插在 container.layer 下面, 仍可能被同父层的兄弟层盖住 → "在前面";
-      且系统重排层级后 backer 会掉出父层, 关联还在 → "切换几次就不显示"。
-      现在永远插到同父层 index 0 + 负 zPosition(最底层), 每次检查归属并在缺失时重插。
-   另: 发光位置改为角度(0~360°), 新增距离/强度; 音乐岛判定改用系统专辑门户结构
-      (ProvidedViewContainer 左右成对 / DynamicAnimationView), 不再用 CALayerHost 尺寸猜。
-   3.5.0 蓝框清理与 3.6.0 流光删除保持不变。 */
+/* ===== 3.2.14: 灵动岛增强 —— 逐帧跟随岛形的渐变边框 + 真正的背部发光 =====
+   3.2.13 的两个根因:
+   ① 边框: 渐变层挂在 container.layer.superlayer 上, 岛展开/收起用的是容器自身的
+      bounds/transform 动画, 挂在父层根本不继承容器变换, layoutSubviews 又只在动画
+      开始时调一次(model 值直接跳到终值) → 展开/收回边框与岛彻底错位。
+      现在: 渐变层作为 clip.layer 的【子层】(自然继承岛的所有 position/transform),
+      再用一个 CADisplayLink 每帧读取 clip.layer.presentationLayer 的实时 bounds/
+      cornerRadius 同步描边路径 → 逐帧严格贴合, 包括弹簧/缩放/展开收回。
+   ② 发光: 挂在 container.layer.superlayer(日志: parent=CALayer idx=0/3) — 该父层
+      带裁剪(masksToBounds) 或尺寸和容器一样, shadow 全部被裁掉 → 完全看不见。
+      现在: 向上找到第一个"不裁剪且比岛四周大 30pt 以上"的祖先层(通常是窗口根层),
+      把发光层插在祖先层里【直系子链之下】, 每帧用 presentation 逐层换算矩形同步,
+      保证一直在岛背后且不被任何父层裁掉。
+   发光仍只用音乐岛; 边框/发光参数全部实时生效。 */
 
 /* KVC 取视图: 按顺序尝试候选 key, @try 兜底。 */
 static UIView *diEnhKVCView(id owner, NSArray<NSString *> *keys) {
@@ -7129,7 +7131,6 @@ static NSArray<NSString *> *diEnhKeyLineKeys(void) {
              @"lightBkgKeyLineView", @"_keyLineView", @"_keylineView"];
 }
 
-/* 找内框 view: KVC 优先, 失败则在子树里按类名含 Clipping 兜底 */
 static UIView *diEnhFindClip(UIView *container) {
     UIView *clip = diEnhKVCView(container, diEnhClipKeys());
     if (clip) return clip;
@@ -7145,8 +7146,7 @@ static UIView *diEnhFindClip(UIView *container) {
     return nil;
 }
 
-/* 清蓝框: 把 3.5.0 给 keyline 上过的背景色恢复系统默认。
-   只在被我们标记过(kDIEnhLayerKey)时才动, 绝不碰系统原本的 keyline 颜色。 */
+/* 清蓝框(3.5.0 残留): 只在我们标记过时才还原系统默认 */
 static void diEnhClearBlueFrame(UIView *container) {
     if (!container) return;
     @try {
@@ -7162,29 +7162,29 @@ static void diEnhClearBlueFrame(UIView *container) {
     } @catch (__unused NSException *e) {}
 }
 
-/* 圆角: 优先系统 clip 的 cornerRadius; 兜底按高度估(展开大岛 44, 小岛胶囊半高) */
-static CGFloat diEnhCornerRadius(UIView *clip, CGSize sz) {
-    CGFloat cr = clip ? clip.layer.cornerRadius : 0;
+/* 圆角: 用当前(presentation)cornerRadius; 兜底按高度估 */
+static CGFloat diEnhCornerRadiusFor(CALayer *lay, CGSize sz) {
+    CGFloat cr = lay ? lay.cornerRadius : 0;
     if (cr > 0.5) return MIN(cr, sz.height / 2.0);
     if (sz.height >= 100.0) return MIN(44.0, sz.height / 2.0);
     return MIN(sz.height / 2.0, 26.0);
 }
 
-/* 移除边框: 清掉新层(挂 container)与 3.2.11 旧层(挂 clip 内部) */
+/* 移除边框(挂 clip 内部的新层 + container 上的 3.2.12 旧层) */
 static void diEnhRemoveBorder(UIView *container) {
     if (!container) return;
     @try {
-        CALayer *grad = objc_getAssociatedObject(container, &kDIEnhGradLayerKey);
-        if (grad) {
-            [grad removeFromSuperlayer];
+        CALayer *oldOnC = objc_getAssociatedObject(container, &kDIEnhGradLayerKey);
+        if (oldOnC) {
+            [oldOnC removeFromSuperlayer];
             objc_setAssociatedObject(container, &kDIEnhGradLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         objc_setAssociatedObject(container, &kDIEnhBorderSigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         UIView *clip = diEnhFindClip(container);
         if (clip) {
-            CALayer *oldG = objc_getAssociatedObject(clip, &kDIEnhGradLayerKey);
-            if (oldG) {
-                [oldG removeFromSuperlayer];
+            CALayer *g = objc_getAssociatedObject(clip, &kDIEnhGradLayerKey);
+            if (g) {
+                [g removeFromSuperlayer];
                 objc_setAssociatedObject(clip, &kDIEnhGradLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 objc_setAssociatedObject(clip, &kDIEnhBorderSigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
@@ -7193,24 +7193,25 @@ static void diEnhRemoveBorder(UIView *container) {
     } @catch (__unused NSException *e) {}
 }
 
-/* 渐变边框: 在岛的父层上叠一层 CAGradientLayer(A→B 横扫), mask = 圆角矩形描边。
-   几何每次按 clip→parent 的当前 rect 与当前圆角重排, 展开收回逐帧跟随;
-   描边内缩 w/2, 整条线都在岛形内部, 不会被外层裁剪。 */
+/* 渐变边框(逐帧跟随):
+   渐变层挂 clip.layer 内部(继承岛的全部位置/缩放/变换), 圆角描边 mask;
+   每帧读 clip.layer.presentationLayer 的实时 size/cornerRadius 重建 path。 */
 static void diEnhApplyBorder(UIView *container) {
     UIView *clip = diEnhFindClip(container);
     if (!clip) return;
-    CALayer *parent = container.layer.superlayer;
-    if (!parent) return;
-    CGRect r = [clip.layer convertRect:clip.layer.bounds toLayer:parent];
-    if (r.size.width < 8 || r.size.height < 8) return;
+    CALayer *cl = clip.layer;
+    CALayer *pl = cl.presentationLayer ?: cl;
+    CGSize sz = pl.bounds.size;
+    if (sz.width < 8 || sz.height < 8) return;
+
     CGFloat w = (CGFloat)diEnhBorderW;
     if (w < 0.3) w = 0.3;
     if (w > 8.0) w = 8.0;
     UIColor *ca = diEnhColorA ?: [UIColor colorWithRed:0.65 green:0.30 blue:1.00 alpha:1.0];
     UIColor *cb = diEnhColorB ?: [UIColor colorWithRed:0.65 green:0.30 blue:1.00 alpha:1.0];
-    CGFloat cr = diEnhCornerRadius(clip, r.size);
+    CGFloat cr = diEnhCornerRadiusFor(pl, sz);
 
-    CAGradientLayer *grad = objc_getAssociatedObject(container, &kDIEnhGradLayerKey);
+    CAGradientLayer *grad = objc_getAssociatedObject(clip, &kDIEnhGradLayerKey);
     if (!grad) {
         grad = [CAGradientLayer layer];
         grad.startPoint = CGPointMake(0.0, 0.5);
@@ -7218,45 +7219,50 @@ static void diEnhApplyBorder(UIView *container) {
         CAShapeLayer *mask = [CAShapeLayer layer];
         mask.fillColor = UIColor.clearColor.CGColor;
         mask.strokeColor = UIColor.whiteColor.CGColor;
-        mask.lineCap = kCALineCapRound;
         grad.mask = mask;
-        objc_setAssociatedObject(container, &kDIEnhGradLayerKey, grad, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        grad.zPosition = 1000.0;
+        objc_setAssociatedObject(clip, &kDIEnhGradLayerKey, grad, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         static BOOL logged = NO;
-        if (!logged) { logged = YES; RLog(@"[灵动岛增强] 渐变边框: 命中 %@", NSStringFromClass(clip.class)); }
+        if (!logged) { logged = YES; RLog(@"[灵动岛增强] 渐变边框: 命中 %@ (挂 clip 内部, 逐帧跟随)", NSStringFromClass(clip.class)); }
     }
-    /* 系统重排层级后把我们的层甩出父层时重新挂上 */
-    if (grad.superlayer != parent) [parent addSublayer:grad];
-    grad.zPosition = 5.0;
+    if (grad.superlayer != cl) {
+        [cl addSublayer:grad];
+        objc_setAssociatedObject(clip, &kDIEnhBorderSigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    grad.zPosition = 1000.0;
 
-    NSString *sig = [NSString stringWithFormat:@"%.1f,%.1f %.1fx%.1f-%.2f-%.2f-%@-%@",
-                     r.origin.x, r.origin.y, r.size.width, r.size.height, cr, w,
+    NSString *sig = [NSString stringWithFormat:@"%.1fx%.1f-%.2f-%.2f-%@-%@",
+                     sz.width, sz.height, cr, w,
                      diHexFromUIColor(ca) ?: @"A", diHexFromUIColor(cb) ?: @"B"];
-    NSString *last = objc_getAssociatedObject(container, &kDIEnhBorderSigKey);
+    NSString *last = objc_getAssociatedObject(clip, &kDIEnhBorderSigKey);
     if (last && [last isEqualToString:sig]) return;
-    objc_setAssociatedObject(container, &kDIEnhBorderSigKey, sig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(clip, &kDIEnhBorderSigKey, sig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     CAShapeLayer *mask = (CAShapeLayer *)grad.mask;
     [CATransaction begin]; [CATransaction setDisableActions:YES];
-    grad.frame = r;
+    grad.frame = CGRectMake(0.0, 0.0, sz.width, sz.height);
     grad.colors = @[(id)ca.CGColor, (id)cb.CGColor];
-    mask.frame = CGRectMake(0.0, 0.0, r.size.width, r.size.height);
+    mask.frame = CGRectMake(0.0, 0.0, sz.width, sz.height);
     CGFloat inset = w / 2.0;
     CGRect pr = CGRectInset(mask.bounds, inset, inset);
+    if (pr.size.width < 1.0) pr.size.width = 1.0;
+    if (pr.size.height < 1.0) pr.size.height = 1.0;
     CGFloat mr = cr - inset; if (mr < 0) mr = 0;
     mask.path = [UIBezierPath bezierPathWithRoundedRect:pr cornerRadius:mr].CGPath;
     mask.lineWidth = w;
     [CATransaction commit];
+    /* 不用原生 border, 避免和渐变叠出双线 */
+    if (cl.borderWidth > 0.0) { cl.borderWidth = 0.0; cl.borderColor = nil; }
 }
 
-/* 音乐岛判定: 与系统小岛判定同源 —— 左槽专辑门户(ProvidedViewContainer, 18~40 宽)
-   与右槽音频门户成对, 或存在 30~44 的 DynamicAnimationView 专辑动效层。
-   不看播放状态(暂停时音乐岛仍在, 仍应发光), 只看结构; 0.15s 缓存避免 layout 高频遍历。 */
+/* 音乐岛判定: 左槽专辑门户 + 右槽音频门户/专辑动效层 成对,
+   未命中时退回 CALayerHost 满高判定(音乐岛独有的 407x488 跨进程内容层)。 */
 static BOOL diEnhIsMusicContainer(UIView *container) {
     if (!container) return NO;
     static __weak UIView *sCache; static BOOL sRes; static CFAbsoluteTime sT; static CGSize sSz;
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     CGSize hs = container.bounds.size;
-    if (sCache == container && now - sT < 0.15 && CGSizeEqualToSize(sSz, hs)) return sRes;
+    if (sCache == container && now - sT < 0.25 && CGSizeEqualToSize(sSz, hs)) return sRes;
     BOOL hasAlbum = NO, hasAudio = NO, hasAlbumAnim = NO;
     NSMutableArray<UIView *> *vs = [NSMutableArray arrayWithObject:container];
     int gv = 0;
@@ -7278,7 +7284,6 @@ static BOOL diEnhIsMusicContainer(UIView *container) {
     }
     BOOL res = (hasAlbum && (hasAudio || hasAlbumAnim));
     if (!res) {
-        /* 3.2.13: 结构判定未命中时退回 3.2.11 的 CALayerHost 满高判定(之前证明有效) */
         NSMutableArray<CALayer *> *stack = [NSMutableArray arrayWithObject:container.layer];
         int guard = 0;
         while (stack.count && guard++ < 400) {
@@ -7286,7 +7291,8 @@ static BOOL diEnhIsMusicContainer(UIView *container) {
             for (CALayer *sub in l.sublayers) {
                 if ([NSStringFromClass(sub.class) containsString:@"CALayerHost"]) {
                     CGSize bs = sub.bounds.size;
-                    if (bs.height >= 150.0 && bs.width >= 120.0) { res = YES; break; }
+                    /* 与 diMiniMusicActive 同阈值: 407x488 级别满高内容层 */
+                    if (bs.height >= 200.0 && bs.width >= 150.0) { res = YES; break; }
                 }
                 [stack addObject:sub];
             }
@@ -7307,68 +7313,110 @@ static void diEnhRemoveShadow(UIView *container) {
     objc_setAssociatedObject(container, &kDIEnhShadowSigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-/* 背部发光: 岛形同尺寸的 CAShapeLayer, 透明填充, 只靠 shadowPath 投出同形光晕。
-   永远压在同父层最底部(index 0 + 负 zPosition) → 一定在岛背后, 不会盖住岛内容;
-   角度/距离/强度/颜色实时可调。只在音乐岛容器生效, 其他岛立即撤掉。 */
+/* 用每层自己的 presentationLayer 把 layer 的 bounds 矩形逐层换算到祖先层坐标,
+   这样岛展开/收起的 bounds/position/transform 弹簧动画都能逐帧跟住。 */
+static CGRect diEnhPresentationRect(CALayer *layer, CALayer *ancestor) {
+    if (!layer || !ancestor) return CGRectZero;
+    NSMutableArray<CALayer *> *chain = [NSMutableArray array];
+    CALayer *l = layer;
+    while (l && l != ancestor) { [chain addObject:l]; l = l.superlayer; }
+    if (l != ancestor) return [layer convertRect:layer.bounds toLayer:ancestor];
+    CALayer *p0 = layer.presentationLayer ?: layer;
+    CGRect r = CGRectMake(0.0, 0.0, p0.bounds.size.width, p0.bounds.size.height);
+    for (CALayer *L in chain) {
+        CALayer *pl = L.presentationLayer ?: L;
+        CGSize bs = pl.bounds.size;
+        CGPoint ap = pl.anchorPoint;
+        CGAffineTransform t = CATransform3DGetAffineTransform(pl.transform);
+        CGPoint pts[4] = {
+            CGPointMake(r.origin.x, r.origin.y),
+            CGPointMake(CGRectGetMaxX(r), r.origin.y),
+            CGPointMake(r.origin.x, CGRectGetMaxY(r)),
+            CGPointMake(CGRectGetMaxX(r), CGRectGetMaxY(r))
+        };
+        CGFloat minx = CGFLOAT_MAX, miny = CGFLOAT_MAX, maxx = -CGFLOAT_MAX, maxy = -CGFLOAT_MAX;
+        for (int i = 0; i < 4; i++) {
+            CGPoint q = CGPointMake(pts[i].x - ap.x * bs.width, pts[i].y - ap.y * bs.height);
+            q = CGPointApplyAffineTransform(q, t);
+            q.x += pl.position.x; q.y += pl.position.y;
+            if (q.x < minx) minx = q.x; if (q.x > maxx) maxx = q.x;
+            if (q.y < miny) miny = q.y; if (q.y > maxy) maxy = q.y;
+        }
+        r = CGRectMake(minx, miny, maxx - minx, maxy - miny);
+    }
+    return r;
+}
+
+/* 背部发光: CAShapeLayer 透明填充, 只用 shadowPath 投出同形光晕。
+   挂到"不裁剪且四周留有余量"的祖先层(通常是窗口根层), 插在通往岛的那条子链正下方:
+   既一定在岛背后, 又不会被岛的父层 masksToBounds 裁掉(3.2.13 完全看不见的根因)。 */
 static void diEnhApplyShadow(UIView *container) {
     if (!container) return;
     if (!diEnhShadowOn || !diEnhIsMusicContainer(container)) {
         diEnhRemoveShadow(container);
         return;
     }
-    CALayer *parent = container.layer.superlayer;
-    if (!parent) { diEnhRemoveShadow(container); return; }
+    CALayer *cl = container.layer;
+    CALayer *anc = cl.superlayer;
+    CALayer *child = cl;
+    int guard = 0;
+    while (anc && guard++ < 16) {
+        CGRect r = [cl convertRect:cl.bounds toLayer:anc];
+        if (!anc.masksToBounds
+            && anc.bounds.size.width >= r.size.width + 30.0
+            && anc.bounds.size.height >= r.size.height + 30.0) break;
+        child = anc;
+        anc = anc.superlayer;
+    }
+    if (!anc) { diEnhRemoveShadow(container); return; }
 
     CAShapeLayer *backer = objc_getAssociatedObject(container, &kDIEnhShadowLayerKey);
     if (!backer) {
         backer = [CAShapeLayer layer];
         backer.fillColor = UIColor.clearColor.CGColor;
-        backer.zPosition = -1000.0;
+        backer.zPosition = 0.0;
         objc_setAssociatedObject(container, &kDIEnhShadowLayerKey, backer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(container, &kDIEnhShadowSigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    /* 3.2.13: 3.2.12 的 index 0 + zPosition -1000 会被同父层的不透明层盖住导致完全看不见;
-       回到 3.2.11 证明可见的"插在 container.layer 正下方", 同时每次统一检查位置
-       (系统重排/重建父层后把它甩出或排到 container 之上时重新插回) → 修复切换多次消失。 */
-    if (backer.superlayer != parent) {
-        [parent insertSublayer:backer below:container.layer];
-    } else {
-        NSArray<CALayer *> *subs = parent.sublayers;
+    /* 确保挂在祖先层的目标子链正下方 */
+    BOOL ok = NO;
+    if (backer.superlayer == anc) {
+        NSArray<CALayer *> *subs = anc.sublayers;
         NSUInteger bi = [subs indexOfObject:backer];
-        NSUInteger ci = [subs indexOfObject:container.layer];
-        if (bi == NSNotFound || (ci != NSNotFound && bi > ci)) {
-            [parent insertSublayer:backer below:container.layer];
-        }
+        NSUInteger ci = [subs indexOfObject:child];
+        if (bi != NSNotFound && (ci == NSNotFound || bi < ci)) ok = YES;
     }
-    backer.zPosition = container.layer.zPosition - 1.0;
-    {
-        static int sLogged = 0;
-        if (sLogged < 3) {
-            sLogged++;
-            RLog(@"[灵动岛增强] 背部发光: 已挂 parent=%@ idx=%lu/%lu z=%.1f",
-                 NSStringFromClass(parent.class),
-                 (unsigned long)[parent.sublayers indexOfObject:backer],
-                 (unsigned long)parent.sublayers.count, (double)backer.zPosition);
-        }
+    if (!ok) {
+        if (child.superlayer == anc) [anc insertSublayer:backer below:child];
+        else [anc insertSublayer:backer atIndex:0];
+        objc_setAssociatedObject(container, &kDIEnhShadowSigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    backer.zPosition = 0.0;
 
-    CGRect r = [container.layer convertRect:container.layer.bounds toLayer:parent];
-    if (r.size.width < 8 || r.size.height < 8) { backer.hidden = YES; return; }
+    CGRect r = diEnhPresentationRect(cl, anc);
+    if (r.size.width < 8 || r.size.height < 8 || isnan(r.origin.x) || isnan(r.origin.y)) {
+        backer.hidden = YES; return;
+    }
     backer.hidden = NO;
     UIView *clip = diEnhFindClip(container);
-    CGFloat cr = diEnhCornerRadius(clip, r.size);
+    CALayer *clPl = clip ? (clip.layer.presentationLayer ?: clip.layer) : nil;
+    CGFloat cr = diEnhCornerRadiusFor(clPl ?: cl, r.size);
     UIColor *sc = diEnhShadowColor ?: [UIColor colorWithRed:0.55 green:0.30 blue:1.00 alpha:1.0];
     CGFloat power = (CGFloat)diEnhShadowPower / 100.0;
     if (power < 0) power = 0; if (power > 1) power = 1;
     CGFloat dist = (CGFloat)diEnhShadowDist;
     double ang = diEnhShadowAngle * M_PI / 180.0;
     CGSize off = CGSizeMake(cos(ang) * dist, sin(ang) * dist);
-    CGFloat radius = MAX(4.0, dist * 0.9 + 4.0);
+    CGFloat radius = MAX(6.0, dist * 1.1 + 6.0);
+    /* 强度滑杆直接放大可见程度: shadow 0~1 在暗背景上偏淡, 用 0.75+ 系数提升 */
+    CGFloat op = power * 0.95;
+    if (op > 1.0) op = 1.0;
 
-    NSString *sig = [NSString stringWithFormat:@"%.1f,%.1f %.1fx%.1f-%.2f-a%.0f-d%.1f-p%.0f-%@-%d",
+    NSString *sig = [NSString stringWithFormat:@"%.1f,%.1f %.1fx%.1f-%.2f-a%.0f-d%.1f-p%.0f-%@-%d-%ld",
                      r.origin.x, r.origin.y, r.size.width, r.size.height, cr,
                      diEnhShadowAngle, diEnhShadowDist, diEnhShadowPower,
-                     diHexFromUIColor(sc) ?: @"S", diEnhShadowBreath ? 1 : 0];
+                     diHexFromUIColor(sc) ?: @"S", diEnhShadowBreath ? 1 : 0,
+                     (long)anc.hash];
     NSString *last = objc_getAssociatedObject(container, &kDIEnhShadowSigKey);
     if (last && [last isEqualToString:sig]) return;
     objc_setAssociatedObject(container, &kDIEnhShadowSigKey, sig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -7381,34 +7429,78 @@ static void diEnhApplyShadow(UIView *container) {
     backer.shadowColor = sc.CGColor;
     backer.shadowOffset = off;
     backer.shadowRadius = radius;
-    backer.shadowOpacity = power;
+    backer.shadowOpacity = op;
     [CATransaction commit];
 
     [backer removeAnimationForKey:@"diEnhShadowBreath"];
-    if (diEnhShadowBreath && power > 0.01) {
+    if (diEnhShadowBreath && op > 0.01) {
         CABasicAnimation *ba = [CABasicAnimation animationWithKeyPath:@"shadowOpacity"];
-        ba.fromValue = @(power * 0.35);
-        ba.toValue = @(power);
+        ba.fromValue = @(op * 0.35);
+        ba.toValue = @(op);
         ba.duration = 1.2;
         ba.autoreverses = YES;
         ba.repeatCount = HUGE_VALF;
         ba.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
         [backer addAnimation:ba forKey:@"diEnhShadowBreath"];
     }
+    {
+        static int sLogged = 0;
+        if (sLogged < 3) {
+            sLogged++;
+            RLog(@"[灵动岛增强] 背部发光: anc=%@ masks=%d ancSize=%.0fx%.0f rect=%.0f,%.0f %.0fx%.0f",
+                 NSStringFromClass(anc.class), anc.masksToBounds ? 1 : 0,
+                 anc.bounds.size.width, anc.bounds.size.height,
+                 r.origin.x, r.origin.y, r.size.width, r.size.height);
+        }
+    }
 }
 
 /* 统一入口: hook 里传 self=SBSystemApertureContainerView */
 static NSHashTable *diEnhContainers;
+
+/* 每帧同步: 仅对仍在屏幕上的容器, 几何没变时 apply 内部有签名短路, 开销很小 */
+static void diEnhTickAll(void) {
+    if (!diEnhBorderOn) { /* 防止关闭后残留 */ }
+    if (!diEnhContainers) return;
+    NSArray *arr = [diEnhContainers allObjects];
+    for (UIView *c in arr) {
+        if (!c.window || c.hidden || c.alpha < 0.01) continue;
+        if (diEnhBorderOn) { @try { diEnhApplyBorder(c); } @catch (__unused NSException *e) {} }
+        if (diEnhShadowOn) { @try { diEnhApplyShadow(c); } @catch (__unused NSException *e) {} }
+    }
+}
+
+static CADisplayLink *diEnhLink = nil;
+static void diEnhTickAll(void);
+@interface DIEnhTicker : NSObject
+@end
+@implementation DIEnhTicker
+- (void)onTick:(CADisplayLink *)l { diEnhTickAll(); }
+@end
+
+static void diEnhEnsureLink(void) {
+    if (!diEnhBorderOn && !diEnhShadowOn) {
+        if (diEnhLink) { [diEnhLink invalidate]; diEnhLink = nil; }
+        return;
+    }
+    if (diEnhLink) return;
+    static DIEnhTicker *t;
+    if (!t) t = [DIEnhTicker new];
+    diEnhLink = [CADisplayLink displayLinkWithTarget:t selector:@selector(onTick:)];
+    diEnhLink.preferredFramesPerSecond = 60;
+    [diEnhLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+}
+
 static void diEnhBorderApply(UIView *container) {
     if (!container) return;
     if (!diEnhContainers) diEnhContainers = [NSHashTable weakObjectsHashTable];
     if (![diEnhContainers containsObject:container]) [diEnhContainers addObject:container];
-    /* 无论开关如何, 都先清掉旧的蓝框(3.5.0 残留), 这是用户明确要删的 */
     @try { diEnhClearBlueFrame(container); } @catch (__unused NSException *e) {}
     if (diEnhBorderOn) { @try { diEnhApplyBorder(container); } @catch (__unused NSException *e) {} }
     else { @try { diEnhRemoveBorder(container); } @catch (__unused NSException *e) {} }
     if (diEnhShadowOn) { @try { diEnhApplyShadow(container); } @catch (__unused NSException *e) {} }
     else { @try { diEnhRemoveShadow(container); } @catch (__unused NSException *e) {} }
+    diEnhEnsureLink();
 }
 
 /* 从任意 host 找它所属的 SBSystemApertureContainerView(主动刷新用) */
@@ -7442,8 +7534,9 @@ static void diEnhBorderApplyFromHost(UIView *host) {
     if (c) diEnhBorderApply(c);
 }
 
-/* 偏好刷新后主动重应用所有已见过的岛容器(颜色/粗细/角度/距离/强度改了立即生效) */
+/* 偏好刷新后主动重应用所有已见过的岛容器 */
 static void diEnhReapplyAll(void) {
+    diEnhEnsureLink();
     if (!diEnhContainers) return;
     for (UIView *c in [diEnhContainers allObjects]) {
         if (!c.window) continue;
@@ -7478,6 +7571,7 @@ static void diEnhInstallHooks(void) {
         MSHookMessageEx(c, kl, (IMP)diEnhHookedKeyLine, (IMP *)&gDIEnhOrigKeyLine);
     }
     done = YES;
+    diEnhEnsureLink();
     RLog(@"[灵动岛增强] hook 已装 (layout=%@ keyline=%@)",
          gDIEnhOrigLayout ? @"有" : @"无", gDIEnhOrigKeyLine ? @"有" : @"无");
 }
@@ -7491,7 +7585,7 @@ static void diEnhInstallHooks(void) {
    设置键在 xc.lzsxcl.dynamic.prefs: TimerColorMode / TimerGradColorA / TimerGradColorB
    (后两个是本版在它的设置页 Root.plist 里新增的取色项)。 */
 
-static char kDITimerGradKey;
+static char kDITimerGradKey, kDITimerGradSigKey;
 static NSHashTable *diTimerViews;
 
 static id diTimerPref(NSString *key) {
@@ -7506,6 +7600,8 @@ static BOOL diTimerGradientOn(void) {
     return m == 2;
 }
 
+/* 倒计时渐变(3.2.14): 最多 4 段颜色 A→B→C→D + 流光(渐变方向绕圆心旋转)。
+   每帧/定期重同步, 颜色改了立即生效; 不用缓存遮挡。 */
 static void diTimerApplyGradient(UIView *v) {
     if (!v) return;
     if (!diTimerViews) diTimerViews = [NSHashTable weakObjectsHashTable];
@@ -7533,32 +7629,81 @@ static void diTimerApplyGradient(UIView *v) {
                 }
             } @catch (__unused NSException *e) {}
             objc_setAssociatedObject(v, &kDITimerGradKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(v, &kDITimerGradSigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         return;
     }
-    UIColor *ca = diColorFromHex(diTimerPref(@"TimerGradColorA")) ?: [UIColor colorWithRed:0.00 green:0.78 blue:1.00 alpha:1.0];
-    UIColor *cb = diColorFromHex(diTimerPref(@"TimerGradColorB")) ?: [UIColor colorWithRed:0.55 green:0.30 blue:1.00 alpha:1.0];
+    UIColor *ca = diColorFromHex(diTimerPref(@"TimerGradColorA")) ?: [UIColor colorWithRed:0.04 green:0.52 blue:1.00 alpha:1.0];
+    UIColor *cb = diColorFromHex(diTimerPref(@"TimerGradColorB")) ?: [UIColor colorWithRed:0.75 green:0.35 blue:0.95 alpha:1.0];
+    UIColor *cc = diColorFromHex(diTimerPref(@"TimerGradColorC")) ?: [UIColor colorWithRed:1.00 green:0.22 blue:0.37 alpha:1.0];
+    UIColor *cd = diColorFromHex(diTimerPref(@"TimerGradColorD")) ?: [UIColor colorWithRed:1.00 green:0.62 blue:0.04 alpha:1.0];
+    id fv = diTimerPref(@"TimerGradFlow");
+    BOOL flow = [fv respondsToSelector:@selector(boolValue)] ? [fv boolValue] : NO;
+    CGSize sz = v.bounds.size;
+    if (sz.width < 4 || sz.height < 4) return;
+
     if (!grad) {
         grad = [CAGradientLayer layer];
         grad.startPoint = CGPointMake(0.0, 0.0);
         grad.endPoint = CGPointMake(1.0, 1.0);
+        grad.zPosition = 60.0;
         objc_setAssociatedObject(v, &kDITimerGradKey, grad, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(v, &kDITimerGradSigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        RLog(@"[灵动通知] 倒计时渐变: 接管 shapeLayer=%@ %.0fx%.0f", NSStringFromClass(sl.class), sz.width, sz.height);
     }
     if (sl.superlayer) [sl removeFromSuperlayer];
     if (grad.superlayer != v.layer) [v.layer addSublayer:grad];
-    grad.zPosition = 50.0;
-    [CATransaction begin]; [CATransaction setDisableActions:YES];
-    grad.frame = v.layer.bounds;
-    grad.colors = @[(id)ca.CGColor, (id)cb.CGColor];
+    grad.zPosition = 60.0;
     if (grad.mask != sl) grad.mask = sl;
+
+    NSString *sig = [NSString stringWithFormat:@"%.0fx%.0f-%@-%@-%@-%@-%d",
+                     sz.width, sz.height,
+                     diHexFromUIColor(ca) ?: @"A", diHexFromUIColor(cb) ?: @"B",
+                     diHexFromUIColor(cc) ?: @"C", diHexFromUIColor(cd) ?: @"D",
+                     flow ? 1 : 0];
+    NSString *last = objc_getAssociatedObject(v, &kDITimerGradSigKey);
+    if (last && [last isEqualToString:sig]) return;
+    objc_setAssociatedObject(v, &kDITimerGradSigKey, sig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    grad.frame = CGRectMake(0.0, 0.0, sz.width, sz.height);
+    grad.colors = @[(id)ca.CGColor, (id)cb.CGColor, (id)cc.CGColor, (id)cd.CGColor];
+    grad.locations = @[@0.0, @0.33, @0.66, @1.0];
+    if (!flow) {
+        grad.startPoint = CGPointMake(0.0, 0.0);
+        grad.endPoint = CGPointMake(1.0, 1.0);
+    }
     sl.strokeColor = UIColor.whiteColor.CGColor;   /* 遮罩只取 alpha */
+    sl.fillColor = UIColor.clearColor.CGColor;
     [CATransaction commit];
+
+    [grad removeAnimationForKey:@"diTimerFlow"];
+    if (flow) {
+        /* 流光: 渐变方向绕圆心持续旋转, 颜色沿圆环流动 */
+        NSMutableArray *sp = [NSMutableArray array], *ep = [NSMutableArray array];
+        const int N = 24;
+        for (int i = 0; i <= N; i++) {
+            double th = 2.0 * M_PI * (double)i / (double)N;
+            [sp addObject:[NSValue valueWithCGPoint:CGPointMake(0.5 + 0.5 * cos(th), 0.5 + 0.5 * sin(th))]];
+            [ep addObject:[NSValue valueWithCGPoint:CGPointMake(0.5 - 0.5 * cos(th), 0.5 - 0.5 * sin(th))]];
+        }
+        CAKeyframeAnimation *a1 = [CAKeyframeAnimation animationWithKeyPath:@"startPoint"];
+        a1.values = sp; a1.duration = 2.0; a1.repeatCount = HUGE_VALF;
+        CAKeyframeAnimation *a2 = [CAKeyframeAnimation animationWithKeyPath:@"endPoint"];
+        a2.values = ep; a2.duration = 2.0; a2.repeatCount = HUGE_VALF;
+        [grad addAnimation:a1 forKey:@"diTimerFlowStart"];
+        [grad addAnimation:a2 forKey:@"diTimerFlowEnd"];
+    } else {
+        [grad removeAnimationForKey:@"diTimerFlowStart"];
+        [grad removeAnimationForKey:@"diTimerFlowEnd"];
+    }
 }
 
 static void diTimerReapplyAll(void) {
-    if (!diTimerViews) return;
-    for (UIView *v in [diTimerViews allObjects]) {
-        @try { diTimerApplyGradient(v); } @catch (__unused NSException *e) {}
+    if (diTimerViews) {
+        for (UIView *v in [diTimerViews allObjects]) {
+            @try { diTimerApplyGradient(v); } @catch (__unused NSException *e) {}
+        }
     }
     /* 兜底: 扫一遍窗口里现存的 O2POTimerView(hook 装得晚时补上) */
     Class C = NSClassFromString(@"O2POTimerView");
@@ -7575,6 +7720,26 @@ static void diTimerReapplyAll(void) {
             }
         }
     }
+}
+
+/* 3.2.14: 倒计时渐变也做定期兜底同步(0.4s) —— 颜色取色有时不触发通知,
+   原版布局又只在开始/结束时才调一次, 靠通知会偶发"设置不到/不更新"。 */
+static NSTimer *diTimerSyncTimer = nil;
+static void diTimerSyncTick(void) {
+    if (diTimerViews.count > 0) {
+        @try { diTimerReapplyAll(); } @catch (...) {}
+    } else {
+        /* 没有已知视图时偶尔全窗口扫一次, 发现新出现的倒计时 */
+        static int n = 0;
+        if ((n++ % 8) == 0) { @try { diTimerReapplyAll(); } @catch (...) {} }
+    }
+}
+static void diTimerStartSyncTimer(void) {
+    if (diTimerSyncTimer) return;
+    diTimerSyncTimer = [NSTimer scheduledTimerWithTimeInterval:0.4 repeats:YES block:^(NSTimer *t) {
+        @try { diTimerSyncTick(); } @catch (...) {}
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:diTimerSyncTimer forMode:NSRunLoopCommonModes];
 }
 
 static BOOL diClassOwnsMethod(Class c, SEL sel) {
@@ -7612,6 +7777,7 @@ static void diTimerInstallHooks(void) {
     if (diClassOwnsMethod(c, ss))
         MSHookMessageEx(c, ss, (IMP)diTimerHookedSetStroke, (IMP *)&gDITimerOrigSetStroke);
     done = YES;
+    diTimerStartSyncTimer();
     RLog(@"[灵动通知] 倒计时渐变 hook 已装 (layout=%@ stroke=%@)",
          gDITimerOrigLayout ? @"有" : @"无", gDITimerOrigSetStroke ? @"有" : @"无");
 }

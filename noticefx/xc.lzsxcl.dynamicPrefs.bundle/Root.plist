@@ -254,6 +254,48 @@
 			<key>PostNotification</key>
 			<string>xc.lzsxcl.dynamic.prefs.changed</string>
 			<key>cell</key>
+			<string>o2ColorCell</string>
+			<key>default</key>
+			<string>FF375F</string>
+			<key>defaults</key>
+			<string>xc.lzsxcl.dynamic.prefs</string>
+			<key>key</key>
+			<string>TimerGradColorC</string>
+			<key>label</key>
+			<string>倒计时渐变中色</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>xc.lzsxcl.dynamic.prefs.changed</string>
+			<key>cell</key>
+			<string>o2ColorCell</string>
+			<key>default</key>
+			<string>FF9F0A</string>
+			<key>defaults</key>
+			<string>xc.lzsxcl.dynamic.prefs</string>
+			<key>key</key>
+			<string>TimerGradColorD</string>
+			<key>label</key>
+			<string>倒计时渐变尾色</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>xc.lzsxcl.dynamic.prefs.changed</string>
+			<key>cell</key>
+			<string>o2SwitchCell</string>
+			<key>default</key>
+			<string>0</string>
+			<key>key</key>
+			<string>TimerGradFlow</string>
+			<key>label</key>
+			<string>倒计时流光</string>
+			<key>defaults</key>
+			<string>xc.lzsxcl.dynamic.prefs</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>xc.lzsxcl.dynamic.prefs.changed</string>
+			<key>cell</key>
 			<string>o2SliderCell</string>
 			<key>decimals</key>
 			<string>2</string>

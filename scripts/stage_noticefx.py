@@ -50,6 +50,17 @@ if bundle_entry.exists():
     bundle_entry.unlink()
 print('noticefx: standalone preference entry removed (3.2.4)')
 
+# 3.2.14: 写轮眼序列帧路径改到统一素材目录 /var/mobile/灵动岛/帧率素材
+# (原版写死在 /var/mobile/Library/Preferences/naruto/narytomaxpro 目录下放 1.png..360.png)
+NARUTO_OLD = b'/var/mobile/Library/Preferences/naruto/narytomaxpro'
+NARUTO_NEW = '/var/mobile/灵动岛/帧率素材'.encode('utf-8')
+data = dylib.read_bytes()
+cnt = data.count(NARUTO_OLD)
+assert cnt >= 1, 'naruto path not found in noticefx dylib'
+assert len(NARUTO_NEW) <= len(NARUTO_OLD)
+dylib.write_bytes(data.replace(NARUTO_OLD, NARUTO_NEW + b'\0' * (len(NARUTO_OLD) - len(NARUTO_NEW))))
+print(f'noticefx: naruto path patched -> /var/mobile/灵动岛/帧率素材 ({cnt} slices)')
+
 OLD = b'@loader_path/.jbroot/usr/lib/libsubstrate.dylib'
 NEW = b'/var/jb/usr/lib/libsubstrate.dylib'
 if scheme != 'roothide':
