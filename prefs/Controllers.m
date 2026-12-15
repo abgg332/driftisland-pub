@@ -5111,7 +5111,6 @@ static void diOpenHomeBarPickWindow(void) {
     UIColor *accent = power ? [UIColor colorWithRed:0.10 green:0.78 blue:0.42 alpha:1.0]
                             : [UIColor colorWithRed:0.22 green:0.55 blue:1.00 alpha:1.0];
     UIView *glow = [btn.superview viewWithTag:btn.tag + 100];
-    UIView *dot = [btn.superview viewWithTag:btn.tag + 300];
     /* 3.2.9: 拟态按钮底盘 —— 不透明浅色实体(与卡片同色系), 这样背面的光晕只在按钮
        背后外缘透出, 不会糊在按钮表面; 中间保持实体质感。 */
     btn.backgroundColor = [UIColor colorWithRed:0.955 green:0.958 blue:0.985 alpha:1.0];
@@ -5131,26 +5130,26 @@ static void diOpenHomeBarPickWindow(void) {
         btn.tintColor = accent;
         glow.hidden = NO;
         CAShapeLayer *ring = (CAShapeLayer *)[glow.layer.sublayers firstObject];
-        ring.strokeColor = [accent colorWithAlphaComponent:0.60].CGColor;
+        ring.strokeColor = [accent colorWithAlphaComponent:0.88].CGColor;
         glow.layer.shadowColor = accent.CGColor;
-        glow.layer.shadowOpacity = 0.60;
-        glow.layer.shadowRadius = 16;
+        glow.layer.shadowOpacity = 0.95;
+        glow.layer.shadowRadius = 22;
         glow.layer.shadowOffset = CGSizeZero;
-        glow.layer.opacity = 0.75;
+        glow.layer.opacity = 0.95;
         /* 3.2.9: 背面发光呼吸 —— 按钮背后的光晕透明度/模糊半径缓慢呼吸, 不缩放 */
         if (![glow.layer animationForKey:@"diGlowBreath"]) {
             CABasicAnimation *op = [CABasicAnimation animationWithKeyPath:@"opacity"];
-            op.fromValue = @0.30; op.toValue = @1.0;
+            op.fromValue = @0.45; op.toValue = @1.0;
             op.duration = 1.8; op.autoreverses = YES; op.repeatCount = HUGE_VALF;
             op.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
             [glow.layer addAnimation:op forKey:@"diGlowBreath"];
             CABasicAnimation *sr = [CABasicAnimation animationWithKeyPath:@"shadowRadius"];
-            sr.fromValue = @9; sr.toValue = @24;
+            sr.fromValue = @14; sr.toValue = @32;
             sr.duration = 1.8; sr.autoreverses = YES; sr.repeatCount = HUGE_VALF;
             sr.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
             [glow.layer addAnimation:sr forKey:@"diGlowRadius"];
             CABasicAnimation *so = [CABasicAnimation animationWithKeyPath:@"shadowOpacity"];
-            so.fromValue = @0.30; so.toValue = @0.95;
+            so.fromValue = @0.55; so.toValue = @1.0;
             so.duration = 1.8; so.autoreverses = YES; so.repeatCount = HUGE_VALF;
             so.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
             [glow.layer addAnimation:so forKey:@"diGlowShadowOpacity"];
@@ -5164,46 +5163,11 @@ static void diOpenHomeBarPickWindow(void) {
             ib.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
             [iconView.layer addAnimation:ib forKey:@"diIconBreath"];
         }
-        /* 3.3.0: 边框高亮光点绕圈 —— 一点高亮绕按钮边框持续旋转 */
-        if (dot) {
-            dot.hidden = NO;
-            UIView *core = [dot viewWithTag:1];
-            if (core) {
-                core.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.98];
-                core.layer.shadowColor = accent.CGColor;
-                core.layer.shadowOpacity = 0.95;
-                core.layer.shadowRadius = 7.0;
-                core.layer.shadowOffset = CGSizeZero;
-                core.layer.borderColor = [accent colorWithAlphaComponent:0.85].CGColor;
-                core.layer.borderWidth = 1.0;
-            }
-            UIView *halo = [dot viewWithTag:2];
-            if (halo) {
-                halo.backgroundColor = [accent colorWithAlphaComponent:0.45];
-                halo.layer.shadowColor = accent.CGColor;
-                halo.layer.shadowOpacity = 0.85;
-                halo.layer.shadowRadius = 10.0;
-                halo.layer.shadowOffset = CGSizeZero;
-            }
-            if (![dot.layer animationForKey:@"diDotSpin"]) {
-                CABasicAnimation *rot = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
-                rot.fromValue = @0.0;
-                rot.toValue = @(M_PI * 2.0);
-                rot.duration = 2.6;
-                rot.repeatCount = HUGE_VALF;
-                rot.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
-                [dot.layer addAnimation:rot forKey:@"diDotSpin"];
-            }
-        }
     } else {
         btn.tintColor = [UIColor colorWithWhite:0.52 alpha:0.90];
         if (iconView) iconView.alpha = 1.0;
         glow.hidden = YES;
         [glow.layer removeAllAnimations];
-        if (dot) {
-            dot.hidden = YES;
-            [dot.layer removeAllAnimations];
-        }
     }
 }
 
@@ -5349,17 +5313,17 @@ static void diOpenHomeBarPickWindow(void) {
         btn.accessibilityLabel = c[@"title"];
 
         /* 3.2.7: 背发光 —— 更宽更柔的环形光晕, 中心镂空透出背景色 */
-        UIView *glow = [[UIView alloc] initWithFrame:CGRectInset(btn.frame, -4, -4)];
+        UIView *glow = [[UIView alloc] initWithFrame:CGRectInset(btn.frame, -8, -8)];
         glow.tag = tag + 100;
         glow.backgroundColor = [UIColor clearColor];
         glow.layer.shadowOffset = CGSizeZero;
-        glow.layer.shadowRadius = 18;
+        glow.layer.shadowRadius = 22;
         CAShapeLayer *ring = [CAShapeLayer layer];
         ring.frame = glow.bounds;
-        UIBezierPath *ringPath = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(glow.bounds, 7, 7)];
+        UIBezierPath *ringPath = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(glow.bounds, 8, 8)];
         ring.path = ringPath.CGPath;
         ring.fillColor = [UIColor clearColor].CGColor;
-        ring.lineWidth = 8.0;
+        ring.lineWidth = 10.0;
         ring.strokeColor = [UIColor clearColor].CGColor;
         [glow.layer addSublayer:ring];
         glow.userInteractionEnabled = NO;
@@ -5367,27 +5331,6 @@ static void diOpenHomeBarPickWindow(void) {
         [card addSubview:glow];
 
         [card addSubview:btn];
-
-        /* 3.3.0: 边框高亮光点容器 —— 绕按钮圆心旋转 */
-        CGFloat ringW = btnW + 4.0;
-        UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(cx - 2.0, ctlTop + 22 - 2.0, ringW, ringW)];
-        dot.tag = tag + 300;
-        dot.backgroundColor = [UIColor clearColor];
-        dot.userInteractionEnabled = NO;
-        dot.hidden = YES;
-        UIView *halo = [[UIView alloc] initWithFrame:CGRectMake(ringW / 2.0 - 7.0, -5.0, 14.0, 14.0)];
-        halo.tag = 2;
-        halo.layer.cornerRadius = 7.0;
-        halo.backgroundColor = [UIColor clearColor];
-        halo.userInteractionEnabled = NO;
-        [dot addSubview:halo];
-        UIView *core = [[UIView alloc] initWithFrame:CGRectMake(ringW / 2.0 - 3.5, -1.5, 7.0, 7.0)];
-        core.tag = 1;
-        core.layer.cornerRadius = 3.5;
-        core.backgroundColor = [UIColor whiteColor];
-        core.userInteractionEnabled = NO;
-        [dot addSubview:core];
-        [card addSubview:dot];
 
         CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
         id pv = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)((NSString *)c[@"key"]), (__bridge CFStringRef)kDomain));

@@ -16598,6 +16598,32 @@ static void diActivityTextColorApply(NSArray<UIView *> *targets) {
         diApplyFlowColors(lb, gExpEcColors, phase);
         [gDIExpColored addObject:lb];
     }
+    if (pp.ecFlow) diExpFlowTimerStart();
+}
+
+/* 3.3.1: 展开流光平滑推进 —— MRU 里的布局回调触发频率很低(约 0.3s/次),
+   只靠回调重绘会一卡一卡。这里用 0.06s 定时器直接给已上色标签按新相位重刷颜色。 */
+static dispatch_source_t gExpFlowTimer;
+static void diExpFlowTimerStart(void) {
+    if (gExpFlowTimer) return;
+    dispatch_queue_t q = dispatch_get_main_queue();
+    gExpFlowTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
+    dispatch_source_set_timer(gExpFlowTimer, dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_MSEC),
+                              60 * NSEC_PER_MSEC, 20 * NSEC_PER_MSEC);
+    dispatch_source_set_event_handler(gExpFlowTimer, ^{
+        @autoreleasepool {
+            if (!gExpEcColors.count) return;
+            DIExpTextParams pp; diMruExpandTextParams(&pp);
+            if (!pp.ecOn || !pp.ecFlow) return;
+            if (!gDIExpColored.count) return;
+            CGFloat phase = (CGFloat)fmod(CFAbsoluteTimeGetCurrent() / 2.5, 1.0);
+            for (UILabel *lb in gDIExpColored.allObjects) {
+                if (!lb.window) continue;
+                diApplyFlowColors(lb, gExpEcColors, phase);
+            }
+        }
+    });
+    dispatch_resume(gExpFlowTimer);
 }
 
 /* ===== 2.8.93: 隐藏投送(AirPlay / 输出设备)按钮 =====
