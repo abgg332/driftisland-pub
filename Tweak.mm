@@ -8812,9 +8812,16 @@ static void diFlowTick(void) {
             applyNotifyStyle(h);
         }
     }
-    if (active) idle = 0;
-    else if (++idle > 50) diFlowTickerSetInterval(0.25f);
-    else diFlowTickerSetInterval(0.06f);
+    /* 3.3.2: 修复原有通知流光一卡一卡 —— 之前空闲降频到 0.25s 后,
+       恢复 active 时只把 idle 清零, 没把定时器间隔调回 0.06s, 流光就卡在 4fps。 */
+    if (active) {
+        idle = 0;
+        diFlowTickerSetInterval(0.06f);
+    } else if (++idle > 50) {
+        diFlowTickerSetInterval(0.25f);
+    } else {
+        diFlowTickerSetInterval(0.06f);
+    }
 }
 /* 预览(2.2.20): 只在灵动岛下方弹一个小窗, 3 秒自动消失, 右上角 ✕ 可提前关。
    尺寸从 74pt 缩到 56pt, 不再铺满整行; 去掉 UN 投递(SpringBoard 无 bundle 身份, 投了也被丢弃)。 */
