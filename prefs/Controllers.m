@@ -1739,7 +1739,7 @@ static void diWriteColors(NSArray<NSString *> *colors) {
         /* ---- 2.6.29: 附加功能 —— 文字颜色 / 锁屏通知 / 专辑遮罩 统一进页 ---- */
         DI_ADD([self groupSpec:@"附加功能" footer:nil]);
         DI_ADD([self pageSpec:@"灵动背景" cls:[DILingdongBackgroundPage class]]);   /* 3.1.88: DIPrefsController 子类走手动 push, 避免 linkSpec 自动实例化闪退 */
-        DI_ADD([self notifyFXSpec:@"灵动上岛"]);   /* 3.4: 通知特效 —— 内嵌原版 bundle, 气泡/倒计时/火焰/写轮眼 */
+        DI_ADD([self notifyFXSpec:@"灵动通知"]);   /* 3.4: 通知特效 —— 内嵌原版 bundle, 气泡/倒计时/火焰/写轮眼 */
         DI_ADD([self linkSpec:@"文字颜色" detail:[DITextStylePage class]]);
         DI_ADD([self linkSpec:@"锁屏通知" detail:[DILockScreenPage class]]);
         /* 2.8.22: "歌词岛"更名"专辑遮罩"(左侧专辑帧率 + 右侧音频帧率 + 专辑遮罩) */
@@ -1813,7 +1813,7 @@ static NSDictionary *diHomeRowIconInfo(NSString *name) {
     static NSArray *titles = nil, *icons = nil, *colors = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        titles = @[@"总开关", @"灵动背景", @"灵动上岛", @"文字颜色", @"锁屏通知", @"专辑遮罩",
+        titles = @[@"总开关", @"灵动背景", @"灵动通知", @"文字颜色", @"锁屏通知", @"专辑遮罩",
                    @"频谱颜色", @"录屏功能", @"歌词位置", @"控制中心", @"组件隐藏", @"原生播放",
                    @"录屏轨迹", @"跳转素材目录", @"跳转帧率目录", @"日志开关"];
         icons  = @[@"power", @"sparkles", @"bell.badge.fill", @"textformat", @"bell.fill", @"music.note",
@@ -4949,15 +4949,19 @@ static void diOpenHomeBarPickWindow(void) {
     diStep(@"[布局390] 切换为 %@", on ? @"九宫格" : @"原版列表");
 }
 
-/* 3.1.90: 只保留「附加功能」组里的 11 个入口卡片 */
+/* 3.2.3: 九宫格补齐「总开关 / 跳转 / 日志开关 / 版本号」——与原版列表功能一致。
+   kind: page=跳转子页 / switch=开关(key,def) / action=按钮(action 方法名) */
 - (NSArray *)diGridItems {
-    NSArray *colors = @[[UIColor systemBlueColor], [UIColor systemIndigoColor], [UIColor systemPinkColor],
+    NSArray *colors = @[[UIColor systemGreenColor],
+                        [UIColor systemBlueColor], [UIColor systemIndigoColor], [UIColor systemPinkColor],
                         [UIColor systemPurpleColor], [UIColor systemOrangeColor], [UIColor systemGreenColor],
                         [UIColor systemTealColor], [UIColor systemBlueColor], [UIColor systemPinkColor],
-                        [UIColor systemPurpleColor], [UIColor systemOrangeColor], [UIColor systemGreenColor]];
+                        [UIColor systemPurpleColor], [UIColor systemOrangeColor], [UIColor systemGreenColor],
+                        [UIColor systemBlueColor], [UIColor systemTealColor], [UIColor systemIndigoColor]];
     NSArray *raw = @[
+        @{@"title":@"总开关",     @"icon":@"power",                    @"kind":@"switch", @"key":@"enabled", @"def":@NO},
         @{@"title":@"灵动背景",   @"icon":@"sparkles",                  @"kind":@"page",   @"value":@"DILingdongBackgroundPage"},
-        @{@"title":@"灵动上岛",   @"icon":@"bell.badge.fill",            @"kind":@"page",   @"value":@"o2DynamicRootListController"},
+        @{@"title":@"灵动通知",   @"icon":@"bell.badge.fill",            @"kind":@"page",   @"value":@"o2DynamicRootListController"},
         @{@"title":@"文字颜色",   @"icon":@"textformat",                @"kind":@"page",   @"value":@"DITextStylePage"},
         @{@"title":@"锁屏通知",   @"icon":@"bell.fill",                 @"kind":@"page",   @"value":@"DILockScreenPage"},
         @{@"title":@"专辑遮罩",   @"icon":@"music.note",                @"kind":@"page",   @"value":@"DILyricsIslandSettings"},
@@ -4968,6 +4972,9 @@ static void diOpenHomeBarPickWindow(void) {
         @{@"title":@"组件隐藏",   @"icon":@"square.grid.2x2",           @"kind":@"page",   @"value":@"DIWidgetHidePage"},
         @{@"title":@"原生播放",   @"icon":@"play.circle.fill",          @"kind":@"page",   @"value":@"DIPlayerEntryPage"},
         @{@"title":@"录屏轨迹",   @"icon":@"scribble.variable",         @"kind":@"page",   @"value":@"DIRecordingTrailEmbeddedPage314"},
+        @{@"title":@"跳转素材目录", @"icon":@"folder.fill",              @"kind":@"action", @"action":@"openMaterialDir"},
+        @{@"title":@"跳转帧率目录", @"icon":@"folder.badge.gearshape",    @"kind":@"action", @"action":@"openFrameDir"},
+        @{@"title":@"日志开关",   @"icon":@"doc.text.fill",             @"kind":@"switch", @"key":@"logging", @"def":@NO},
     ];
     NSMutableArray *out = [NSMutableArray array];
     for (NSUInteger i = 0; i < raw.count; i++) {
@@ -5141,10 +5148,44 @@ static void diOpenHomeBarPickWindow(void) {
         lb.textColor = [UIColor labelColor];
         lb.userInteractionEnabled = NO;
         [card addSubview:lb];
+
+        NSString *kind = it[@"kind"] ?: @"page";
+        /* 3.2.3: 开关卡片 —— 画一个只读 UISwitch 反映当前值, 点击卡片整体切换 */
+        if ([kind isEqualToString:@"switch"]) {
+            UISwitch *sw = [[UISwitch alloc] initWithFrame:CGRectZero];
+            [sw sizeToFit];
+            CGSize ss = sw.bounds.size;
+            sw.frame = CGRectMake((cw - ss.width) / 2, CGRectGetMaxY(lb.frame) + 7, ss.width, ss.height);
+            sw.tag = (NSInteger)i;
+            sw.userInteractionEnabled = NO;  /* 点击交给卡片按钮统一处理 */
+            NSString *key = it[@"key"];
+            BOOL def = [it[@"def"] boolValue];
+            CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
+            id pv = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key, (__bridge CFStringRef)kDomain));
+            sw.on = pv ? [pv boolValue] : def;
+            [card addSubview:sw];
+        }
         [sv addSubview:card];
     }
     NSInteger rows = (NSInteger)((items.count + cols - 1) / cols);
-    sv.contentSize = CGSizeMake(W, top + rows * (ch + gap) + 28);
+    CGFloat gridBottom = top + rows * (ch + gap);
+
+    /* 3.2.3: 九宫格底部版本号 —— 与原版列表底部一致(引用语 + 版本号) */
+    CGFloat vTop = gridBottom + 16;
+    UILabel *quote = [[UILabel alloc] initWithFrame:CGRectMake(16, vTop, W - 32, 22)];
+    quote.text = @"敬过往，爱当下，向未来。--By独白";
+    quote.textAlignment = NSTextAlignmentCenter;
+    quote.font = [UIFont systemFontOfSize:12];
+    quote.textColor = [UIColor secondaryLabelColor];
+    [sv addSubview:quote];
+    UILabel *ver = [[UILabel alloc] initWithFrame:CGRectMake(16, vTop + 24, W - 32, 22)];
+    ver.text = [NSString stringWithFormat:@"漂流岛  v%@", DI_VERSION_STR];
+    ver.textAlignment = NSTextAlignmentCenter;
+    ver.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+    ver.textColor = [UIColor tertiaryLabelColor];
+    [sv addSubview:ver];
+
+    sv.contentSize = CGSizeMake(W, vTop + 24 + 22 + 30);
 }
 
 - (void)diGridCardTap:(UIButton *)btn {
@@ -5152,7 +5193,37 @@ static void diOpenHomeBarPickWindow(void) {
     NSInteger i = btn.tag;
     if (i < 0 || i >= (NSInteger)items.count) return;
     NSDictionary *it = items[(NSUInteger)i];
+    NSString *kind = it[@"kind"] ?: @"page";
     @try {
+        /* 3.2.3: 开关卡片 —— 翻转偏好 + 通知 Tweak + 更新卡片上的小开关 */
+        if ([kind isEqualToString:@"switch"]) {
+            NSString *key = it[@"key"];
+            if (!key.length) return;
+            CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
+            id pv = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key, (__bridge CFStringRef)kDomain));
+            BOOL now = pv ? ![pv boolValue] : ![it[@"def"] boolValue];
+            CFPreferencesSetAppValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)@(now), (__bridge CFStringRef)kDomain);
+            CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
+            postReload();
+            for (UIView *v in btn.subviews) {
+                if ([v isKindOfClass:[UISwitch class]]) ((UISwitch *)v).on = now;
+            }
+            diStep(@"[布局323] 开关 %@=%d", key, now);
+            return;
+        }
+        /* 3.2.3: 按钮卡片 —— 调原版列表同款 action(跳转目录等) */
+        if ([kind isEqualToString:@"action"]) {
+            NSString *act = it[@"action"];
+            SEL sel = act.length ? NSSelectorFromString(act) : NULL;
+            if (sel && [self respondsToSelector:sel]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+                [self performSelector:sel];
+#pragma clang diagnostic pop
+            }
+            return;
+        }
+        /* page: 跳转子页 */
         PSSpecifier *s = [PSSpecifier preferenceSpecifierNamed:it[@"title"] target:self
             set:NULL get:NULL detail:nil cell:PSButtonCell edit:nil];
         [s setProperty:it[@"value"] forKey:@"diPageCls"];
