@@ -1229,10 +1229,65 @@ static void diFxLoadPrefs(void) {
     }
 }
 
+/* ===== 3.2.7: 总开关全局联动 =====
+   总开关(enabled)关闭时, 把内嵌的独立模块也一并禁用(记录并恢复它们各自的启用键):
+     · 灵动通知 xc.lzsxcl.dynamic.prefs / EnableAll (原默认 1)
+     · 录屏功能 com.wkk.recordeyex / enabled (原默认 1)
+     · 原生播放 com.local.playerexact / Enabled
+   打开总开关时恢复用户原本的设置, 不破坏用户自己的子开关。
+   保存标记写在独立域, 避免触发自身 prefsChanged 递归。 */
+static NSString *const kDIMasterGateDomain = @"com.abgg332.driftisland.mastergate";
+static void diGateForeignBOOL(NSString *domain, NSString *key, BOOL allow, NSString *notifyName) {
+    CFStringRef gdom = (__bridge CFStringRef)kDIMasterGateDomain;
+    NSString *mkE = [NSString stringWithFormat:@"%@|%@|e", domain, key];
+    NSString *mkV = [NSString stringWithFormat:@"%@|%@|v", domain, key];
+    CFPreferencesAppSynchronize(gdom);
+    id savedE = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)mkE, gdom));
+    CFStringRef fdom = (__bridge CFStringRef)domain;
+    if (!allow) {
+        if (!savedE) {
+            CFPreferencesAppSynchronize(fdom);
+            id cur = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key, fdom));
+            CFPreferencesSetAppValue((__bridge CFStringRef)mkE, (__bridge CFPropertyListRef)@YES, gdom);
+            if (cur) CFPreferencesSetAppValue((__bridge CFStringRef)mkV, (__bridge CFPropertyListRef)cur, gdom);
+            CFPreferencesAppSynchronize(gdom);
+        }
+        CFPreferencesAppSynchronize(fdom);
+        id cur2 = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key, fdom));
+        BOOL alreadyOff = [cur2 isKindOfClass:NSNumber.class] && ![cur2 boolValue];
+        if (!alreadyOff) {
+            CFPreferencesSetAppValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)@NO, fdom);
+            CFPreferencesAppSynchronize(fdom);
+            if (notifyName.length) notify_post(notifyName.UTF8String);
+        }
+    } else if (savedE) {
+        @try {
+            CFPreferencesAppSynchronize(fdom);
+            id savedV = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)mkV, gdom));
+            if (savedV) CFPreferencesSetAppValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)savedV, fdom);
+            else CFPreferencesSetAppValue((__bridge CFStringRef)key, NULL, fdom);
+            CFPreferencesAppSynchronize(fdom);
+            CFPreferencesSetAppValue((__bridge CFStringRef)mkE, NULL, gdom);
+            CFPreferencesSetAppValue((__bridge CFStringRef)mkV, NULL, gdom);
+            CFPreferencesAppSynchronize(gdom);
+            if (notifyName.length) notify_post(notifyName.UTF8String);
+        } @catch (__unused NSException *e) {}
+    }
+}
+static void diMasterGateApply(BOOL on) {
+    static int last = -1;
+    if (last == (int)on) return;
+    last = on ? 1 : 0;
+    diGateForeignBOOL(@"xc.lzsxcl.dynamic.prefs", @"EnableAll", on, @"xc.lzsxcl.dynamic.prefs.changed");
+    diGateForeignBOOL(@"com.wkk.recordeyex", @"enabled", on, @"com.wkk.recordeyex.preferences.changed");
+    diGateForeignBOOL(@"com.local.playerexact", @"Enabled", on, @"com.local.playerexact/artwork-changed");
+}
+
 static void refreshPrefs(void) {
     /* 2.6.3: 每次重载都清空音乐岛学习结果, 由下一次在播音乐时重新确认, 避免沿用旧的错误 id */
     gMusicIslandId = nil; gMusicIslandCls = nil;
     enabled = pBool(@"enabled", NO);
+    diMasterGateApply(enabled);   /* 3.2.7: 总开关联动禁用/恢复所有子模块 */
     notifyColorOn = pBool(@"notifyColorOn", NO);
     notifyBgOff = pBool(@"notifyBgOff", NO);
     notifyFlowOn = pBool(@"notifyFlowOn", NO);
@@ -8211,6 +8266,9 @@ static void diStarPrefSync(void) {
 }
 static BOOL diStarOn(void) {
     diStarPrefSync();
+    /* 3.2.7: 总开关关闭时星空一并禁用 */
+    id m = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("enabled"), (__bridge CFStringRef)kDomain));
+    if (!([m isKindOfClass:NSNumber.class] && [m boolValue])) return NO;
     id v = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("starBackgroundOn"), (__bridge CFStringRef)kDomain));
     return v ? [v boolValue] : NO;
 }
@@ -17283,6 +17341,12 @@ static BOOL diNPImageLoaded(void) {
 
 static void diNPHealPrefs(void) {
     CFStringRef dom = (__bridge CFStringRef)kNPPlayerDomain;
+    {
+        /* 3.2.7: 总开关关闭时不要补写激活键, 也不要把 Enabled 拉回 true */
+        id mv = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("enabled"), CFSTR("com.abgg332.driftisland")));
+        BOOL master = [mv isKindOfClass:NSNumber.class] ? [mv boolValue] : NO;
+        if (!master) { RLog(@"[播放器] 漂流岛总开关关闭, 不补写激活键"); return; }
+    }
     CFPreferencesAppSynchronize(dom);
     NSNumber *en = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("Enabled"), dom));
     NSString *av = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("ActivationVersion"), dom));

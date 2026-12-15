@@ -1021,6 +1021,8 @@ static Class diStepSliderClass(void) {
 - (UIView *)diMakeGridBannerWidth:(CGFloat)w;
 - (void)diBannerToggleTap:(UIButton *)btn;
 - (void)diBannerApply:(UIButton *)btn on:(BOOL)on;
+- (void)diBannerPressDown:(UIButton *)btn;
+- (void)diBannerPressUp:(UIButton *)btn;
 - (void)diToolRowTap:(UIButton *)btn;
 @end
 
@@ -5107,39 +5109,66 @@ static void diOpenHomeBarPickWindow(void) {
     UIColor *accent = power ? [UIColor colorWithRed:0.10 green:0.72 blue:0.38 alpha:1.0]
                             : [UIColor colorWithRed:0.22 green:0.52 blue:0.96 alpha:1.0];
     UIView *glow = [btn.superview viewWithTag:btn.tag + 100];
-    /* 3.2.6: 开关中间保持与背景同色(透明透出卡片渐变), 只给图标着色;
-       光晕层在按钮背后(环形描边 + 阴影), 呼吸扩散。 */
-    btn.backgroundColor = [UIColor clearColor];
+    /* 3.2.7: 拟态按钮基底 —— 与卡片同色系的半透明实体 + 高光描边 + 向下投影;
+       中间透出背景色, 有凸起质感。 */
+    btn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.30];
+    btn.layer.borderWidth = 1.0;
+    btn.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.80].CGColor;
+    btn.layer.shadowColor = [UIColor colorWithRed:0.30 green:0.24 blue:0.46 alpha:1.0].CGColor;
+    btn.layer.shadowOpacity = 0.22;
+    btn.layer.shadowRadius = 6;
+    btn.layer.shadowOffset = CGSizeMake(3, 5);
+    for (CALayer *l in btn.layer.sublayers) {
+        if ([l isKindOfClass:[CAGradientLayer class]]) l.opacity = on ? 0.85 : 0.55;
+    }
     if (on) {
         btn.tintColor = accent;
-        btn.layer.borderColor = [accent colorWithAlphaComponent:0.45].CGColor;
-        btn.layer.borderWidth = 1.5;
         glow.hidden = NO;
         CAShapeLayer *ring = (CAShapeLayer *)[glow.layer.sublayers firstObject];
-        ring.strokeColor = [accent colorWithAlphaComponent:0.75].CGColor;
+        ring.strokeColor = [accent colorWithAlphaComponent:0.55].CGColor;
         glow.layer.shadowColor = accent.CGColor;
-        glow.layer.shadowOpacity = 0.85;
-        glow.layer.shadowRadius = 14;
+        glow.layer.shadowOpacity = 0.55;
+        glow.layer.shadowRadius = 18;
         glow.layer.shadowOffset = CGSizeZero;
-        if (![glow.layer animationForKey:@"diBreatheOpacity"]) {
+        glow.layer.opacity = 0.70;
+        /* 3.2.7: 像锁屏通知发光那样 —— 只用光晕的透明度/模糊半径平缓呼吸, 不做缩放 */
+        if (![glow.layer animationForKey:@"diGlowBreath"]) {
             CABasicAnimation *op = [CABasicAnimation animationWithKeyPath:@"opacity"];
-            op.fromValue = @0.25; op.toValue = @1.0;
-            op.duration = 1.5; op.autoreverses = YES; op.repeatCount = HUGE_VALF;
+            op.fromValue = @0.28; op.toValue = @1.0;
+            op.duration = 1.8; op.autoreverses = YES; op.repeatCount = HUGE_VALF;
             op.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-            [glow.layer addAnimation:op forKey:@"diBreatheOpacity"];
-            CABasicAnimation *sc = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
-            sc.fromValue = @0.94; sc.toValue = @1.10;
-            sc.duration = 1.5; sc.autoreverses = YES; sc.repeatCount = HUGE_VALF;
-            sc.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-            [glow.layer addAnimation:sc forKey:@"diBreatheScale"];
+            [glow.layer addAnimation:op forKey:@"diGlowBreath"];
+            CABasicAnimation *sr = [CABasicAnimation animationWithKeyPath:@"shadowRadius"];
+            sr.fromValue = @10; sr.toValue = @26;
+            sr.duration = 1.8; sr.autoreverses = YES; sr.repeatCount = HUGE_VALF;
+            sr.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+            [glow.layer addAnimation:sr forKey:@"diGlowRadius"];
+            CABasicAnimation *so = [CABasicAnimation animationWithKeyPath:@"shadowOpacity"];
+            so.fromValue = @0.30; so.toValue = @0.95;
+            so.duration = 1.8; so.autoreverses = YES; so.repeatCount = HUGE_VALF;
+            so.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+            [glow.layer addAnimation:so forKey:@"diGlowShadowOpacity"];
         }
     } else {
-        btn.tintColor = [UIColor colorWithWhite:0.55 alpha:0.85];
-        btn.layer.borderColor = [UIColor colorWithWhite:0.45 alpha:0.22].CGColor;
-        btn.layer.borderWidth = 1.5;
+        btn.tintColor = [UIColor colorWithWhite:0.52 alpha:0.90];
         glow.hidden = YES;
         [glow.layer removeAllAnimations];
     }
+}
+
+- (void)diBannerPressDown:(UIButton *)btn {
+    /* 3.2.7: 按压进深 —— 拟态按钮按下时投影变浅、底色压暗 */
+    btn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.48];
+    btn.layer.shadowOpacity = 0.08;
+    btn.layer.shadowRadius = 3;
+    btn.layer.shadowOffset = CGSizeMake(1, 2);
+}
+
+- (void)diBannerPressUp:(UIButton *)btn {
+    NSString *key = (btn.tag == 9101) ? @"enabled" : @"logging";
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
+    id pv = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key, (__bridge CFStringRef)kDomain));
+    [self diBannerApply:btn on:(pv ? [pv boolValue] : NO)];
 }
 
 - (void)diBannerToggleTap:(UIButton *)btn {
@@ -5246,27 +5275,40 @@ static void diOpenHomeBarPickWindow(void) {
         btn.frame = CGRectMake(cx, ctlTop + 22, btnW, btnW);
         btn.layer.cornerRadius = btnW / 2.0;
         btn.layer.cornerCurve = kCACornerCurveContinuous;
+        btn.layer.borderWidth = 1.0;
+        btn.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.80].CGColor;
         btn.clipsToBounds = NO;
         btn.tag = tag;
+        /* 3.2.7: 顶部高光渐变, 让按钮看起来像真实拟态实体 */
+        CAGradientLayer *hl = [CAGradientLayer layer];
+        hl.frame = btn.bounds;
+        hl.cornerRadius = btnW / 2.0;
+        hl.colors = @[(id)[UIColor colorWithWhite:1.0 alpha:0.55].CGColor,
+                      (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor];
+        hl.startPoint = CGPointMake(0.25, 0.0);
+        hl.endPoint = CGPointMake(0.75, 1.0);
+        [btn.layer insertSublayer:hl atIndex:0];
         UIImage *img = [UIImage systemImageNamed:c[@"icon"]] ?: [UIImage systemImageNamed:@"power"];
         UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:22 weight:UIImageSymbolWeightSemibold];
         img = [img imageByApplyingSymbolConfiguration:cfg];
         [btn setImage:img forState:UIControlStateNormal];
         [btn addTarget:self action:@selector(diBannerToggleTap:) forControlEvents:UIControlEventTouchUpInside];
+        [btn addTarget:self action:@selector(diBannerPressDown:) forControlEvents:UIControlEventTouchDown];
+        [btn addTarget:self action:@selector(diBannerPressUp:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
         btn.accessibilityLabel = c[@"title"];
 
-        /* 3.2.6: 背发光 —— 环形光晕层, 中间镂空保持与渐变背景同色 */
-        UIView *glow = [[UIView alloc] initWithFrame:CGRectInset(btn.frame, -2, -2)];
+        /* 3.2.7: 背发光 —— 更宽更柔的环形光晕, 中心镂空透出背景色 */
+        UIView *glow = [[UIView alloc] initWithFrame:CGRectInset(btn.frame, -4, -4)];
         glow.tag = tag + 100;
         glow.backgroundColor = [UIColor clearColor];
         glow.layer.shadowOffset = CGSizeZero;
-        glow.layer.shadowRadius = 14;
+        glow.layer.shadowRadius = 18;
         CAShapeLayer *ring = [CAShapeLayer layer];
         ring.frame = glow.bounds;
-        UIBezierPath *ringPath = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(glow.bounds, 4, 4)];
+        UIBezierPath *ringPath = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(glow.bounds, 7, 7)];
         ring.path = ringPath.CGPath;
         ring.fillColor = [UIColor clearColor].CGColor;
-        ring.lineWidth = 5.0;
+        ring.lineWidth = 8.0;
         ring.strokeColor = [UIColor clearColor].CGColor;
         [glow.layer addSublayer:ring];
         glow.userInteractionEnabled = NO;

@@ -40,8 +40,11 @@ static id diwPref(NSString *key) {
 }
 
 static void diwReloadPrefs(void) {
+    /* 3.2.7: 受漂流岛总开关控制 —— 总开关关闭时组件隐藏一并禁用 */
+    id mv = diwPref(@"enabled");
+    BOOL master = [mv isKindOfClass:NSNumber.class] ? [mv boolValue] : NO;
     id v = diwPref(@"widgetHideOn");
-    diwOn = [v isKindOfClass:NSNumber.class] ? [v boolValue] : NO;
+    diwOn = master && ([v isKindOfClass:NSNumber.class] ? [v boolValue] : NO);
     v = diwPref(@"widgetHideMaterialOn");
     diwMaterial = [v isKindOfClass:NSNumber.class] ? [v boolValue] : YES;
     /* 2.9.20: 设置里删掉了「隐藏 MaterialView 背景」这一项 —— 它是隐藏底板的一部分,
