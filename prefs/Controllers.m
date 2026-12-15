@@ -5569,29 +5569,6 @@ static UIWindow *gEnhShadowWin = nil;
     }
 }
 
-- (void)diPickEnhShadowDir:(PSSpecifier *)spec {
-    id cv = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("diEnhShadowDir"), (__bridge CFStringRef)kDomain));
-    NSInteger cur = [cv respondsToSelector:@selector(integerValue)] ? [cv integerValue] : 1;
-    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"背部发光位置"
-        message:@"发光相对灵动岛的偏移方向" preferredStyle:UIAlertControllerStyleActionSheet];
-    NSArray *names = @[@"上方", @"下方", @"左方", @"右方"];
-    for (NSUInteger i = 0; i < names.count; i++) {
-        UIAlertAction *act = [UIAlertAction actionWithTitle:[names[i] stringByAppendingString:(i == (NSUInteger)cur ? @" ✓" : @"")]
-            style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
-            CFPreferencesSetAppValue(CFSTR("diEnhShadowDir"), (__bridge CFPropertyListRef)(@((NSInteger)i)), (__bridge CFStringRef)kDomain);
-            CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
-            diStep(@"发光位置 → %@", names[i]);
-            postReload();
-            _specifiers = nil; [self reloadSpecifiers];
-        }];
-        [a addAction:act];
-    }
-    [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    a.popoverPresentationController.sourceView = self.view;
-    a.popoverPresentationController.sourceRect = CGRectMake(self.view.bounds.size.width / 2, self.view.bounds.size.height / 2, 1, 1);
-    [self presentViewController:a animated:YES completion:nil];
-}
-
 - (NSArray *)specifiers {
     if (!_specifiers) {
         NSMutableArray *specs = [NSMutableArray array];
@@ -5614,9 +5591,11 @@ static UIWindow *gEnhShadowWin = nil;
         DI_SUB([self switchSpec:@"边框" key:@"diEnhOn" def:@NO]);
         DI_SUB([self buttonSpec:@"边框渐变色" action:@selector(diOpenIslandFxColors:)]);
         DI_SUB([self stepSlider:@"边框粗细" key:@"diEnhBorderW" def:2 mn:0 mx:8]);
-        DI_SUB([self groupSpec:@"背部发光" footer:@"仅在音乐岛出现时，于岛背后投出同形光晕"]);
+        DI_SUB([self groupSpec:@"背部发光" footer:@"仅在音乐岛出现时于岛背后投出光晕；角度 0°=右 90°=下 180°=左 270°=上"]);
         DI_SUB([self switchSpec:@"背部发光" key:@"diEnhShadowOn" def:@NO]);
-        DI_SUB([self buttonSpec:@"发光位置" action:@selector(diPickEnhShadowDir:)]);
+        DI_SUB([self stepSlider:@"发光角度" key:@"diEnhShadowAngle" def:90 mn:0 mx:360]);
+        DI_SUB([self stepSlider:@"发光距离" key:@"diEnhShadowDist" def:12 mn:0 mx:40]);
+        DI_SUB([self stepSlider:@"发光强度" key:@"diEnhShadowPower" def:70 mn:0 mx:100]);
         DI_SUB([self buttonSpec:@"发光颜色" action:@selector(diOpenEnhShadowColor:)]);
         DI_SUB([self switchSpec:@"呼吸动态" key:@"diEnhShadowBreath" def:@NO]);
 
