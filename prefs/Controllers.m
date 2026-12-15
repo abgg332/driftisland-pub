@@ -2857,64 +2857,6 @@ static NSCache *diThumbCache(void) {
     [self diOpenColorPickForKey:@"lkFrameHex" title:@"边框颜色"];
 }
 /* DIColorPick 实现在文件后部, 这里走运行时查找 + KVC 设键, 不依赖类型可见性 */
-/* 3.6.0: 灵动岛增强取色 —— 关键修复: 面板必须被全局 window 强引用持有。
-   3.5.0 的"边框渐变色点击没反应"就是 diPushPanel(...,nil) 走退路独立窗口分支时
-   legacyWin=nil, 窗口局部变量出函数即释放, 面板一闪而过。这里传 &gEnhFxWin 兜底。 */
-static UIWindow *gEnhFxWin = nil;
-static UIWindow *gEnhShadowWin = nil;
-
-- (void)diOpenIslandFxColors:(PSSpecifier *)spec {
-    @try {
-        Class cls = NSClassFromString(@"DIColorPick");
-        if (!cls) { diStep(@"边框配色: 组件缺失"); return; }
-        UIViewController *vc = [[cls alloc] initWithNibName:nil bundle:nil];
-        if ([vc respondsToSelector:@selector(setPrefKey:)])  [vc setValue:@"DIEnhColorA" forKey:@"prefKey"];
-        if ([vc respondsToSelector:@selector(setPrefKeyB:)]) [vc setValue:@"DIEnhColorB" forKey:@"prefKeyB"];
-        UIWindow *w = nil;                    /* 局部中转: 避免把全局地址传给 __autoreleasing 出参 */
-        diPushPanel(vc, @"边框渐变色", &w);
-        gEnhFxWin = w;                        /* 全局强引用, 退路窗口不再被释放 */
-    } @catch (NSException *e) {
-        diStep(@"边框配色失败: %@", e.reason ?: @"未知");
-    }
-}
-
-/* 3.6.0: 背部发光颜色(单色) */
-- (void)diOpenEnhShadowColor:(PSSpecifier *)spec {
-    @try {
-        Class cls = NSClassFromString(@"DIColorPick");
-        if (!cls) { diStep(@"发光配色: 组件缺失"); return; }
-        UIViewController *vc = [[cls alloc] initWithNibName:nil bundle:nil];
-        if ([vc respondsToSelector:@selector(setPrefKey:)]) [vc setValue:@"diEnhShadowHex" forKey:@"prefKey"];
-        UIWindow *w = nil;
-        diPushPanel(vc, @"发光颜色", &w);
-        gEnhShadowWin = w;
-    } @catch (NSException *e) {
-        diStep(@"发光配色失败: %@", e.reason ?: @"未知");
-    }
-}
-
-/* 3.6.0: 背部发光位置 —— 上/下/左/右 */
-- (void)diPickEnhShadowDir:(PSSpecifier *)spec {
-    id cv = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("diEnhShadowDir"), (__bridge CFStringRef)kDomain));
-    NSInteger cur = [cv respondsToSelector:@selector(integerValue)] ? [cv integerValue] : 1;
-    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"背部发光位置"
-        message:@"发光相对灵动岛的偏移方向" preferredStyle:UIAlertControllerStyleActionSheet];
-    NSArray *names = @[@"上方", @"下方", @"左方", @"右方"];
-    for (NSUInteger i = 0; i < names.count; i++) {
-        UIAlertAction *act = [UIAlertAction actionWithTitle:[names[i] stringByAppendingString:(i == (NSUInteger)cur ? @" ✓" : @"")]
-            style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
-            CFPreferencesSetAppValue(CFSTR("diEnhShadowDir"), (__bridge CFPropertyListRef)(@((NSInteger)i)), (__bridge CFStringRef)kDomain);
-            CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
-            postReload();
-            _specifiers = nil; [self reloadSpecifiers];
-        }];
-        [a addAction:act];
-    }
-    [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    a.popoverPresentationController.sourceView = self.view;
-    a.popoverPresentationController.sourceRect = CGRectMake(self.view.bounds.size.width / 2, self.view.bounds.size.height / 2, 1, 1);
-    [self presentViewController:a animated:YES completion:nil];
-}
 - (void)diOpenColorPickForKey:(NSString *)key title:(NSString *)title {
     @try {
         Class cls = NSClassFromString(@"DIColorPick");
@@ -5588,6 +5530,68 @@ static void diOpenHomeBarPickWindow(void) {
    组名/键/action/stepSlider 一字未改 —— 继承 DIPrefsController 后 onStarStyle*、open*Grid、
    willDisplayCell 的素材名定位(靠组名)全部自动复用, 老设置照旧生效。 */
 @implementation DILingdongBackgroundPage
+/* ===== 3.2.11: 灵动岛增强面板入口 —— 必须放在 DILingdongBackgroundPage 里:
+   3.6.0 把它们写进了 DILockScreenPage, 而按钮 specifier 的 target 是
+   DILingdongBackgroundPage(self), 方法找不到 → 点击完全无反应(日志零输出)。
+   现在挪到这里, 并保留全局窗口强引用兜底。 ===== */
+static UIWindow *gEnhFxWin = nil;
+static UIWindow *gEnhShadowWin = nil;
+
+- (void)diOpenIslandFxColors:(PSSpecifier *)spec {
+    @try {
+        Class cls = NSClassFromString(@"DIColorPick");
+        if (!cls) { diStep(@"边框配色: 组件缺失"); return; }
+        UIViewController *vc = [[cls alloc] initWithNibName:nil bundle:nil];
+        if ([vc respondsToSelector:@selector(setPrefKey:)])  [vc setValue:@"DIEnhColorA" forKey:@"prefKey"];
+        if ([vc respondsToSelector:@selector(setPrefKeyB:)]) [vc setValue:@"DIEnhColorB" forKey:@"prefKeyB"];
+        UIWindow *w = nil;
+        diPushPanel(vc, @"边框渐变色", &w);
+        gEnhFxWin = w;
+        diStep(@"边框配色: 面板已打开");
+    } @catch (NSException *e) {
+        diStep(@"边框配色失败: %@", e.reason ?: @"未知");
+    }
+}
+
+- (void)diOpenEnhShadowColor:(PSSpecifier *)spec {
+    @try {
+        Class cls = NSClassFromString(@"DIColorPick");
+        if (!cls) { diStep(@"发光配色: 组件缺失"); return; }
+        UIViewController *vc = [[cls alloc] initWithNibName:nil bundle:nil];
+        if ([vc respondsToSelector:@selector(setPrefKey:)])  [vc setValue:@"diEnhShadowHex" forKey:@"prefKey"];
+        if ([vc respondsToSelector:@selector(setPrefKeyB:)]) [vc setValue:@"" forKey:@"prefKeyB"];
+        UIWindow *w = nil;
+        diPushPanel(vc, @"发光颜色", &w);
+        gEnhShadowWin = w;
+        diStep(@"发光配色: 面板已打开");
+    } @catch (NSException *e) {
+        diStep(@"发光配色失败: %@", e.reason ?: @"未知");
+    }
+}
+
+- (void)diPickEnhShadowDir:(PSSpecifier *)spec {
+    id cv = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("diEnhShadowDir"), (__bridge CFStringRef)kDomain));
+    NSInteger cur = [cv respondsToSelector:@selector(integerValue)] ? [cv integerValue] : 1;
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"背部发光位置"
+        message:@"发光相对灵动岛的偏移方向" preferredStyle:UIAlertControllerStyleActionSheet];
+    NSArray *names = @[@"上方", @"下方", @"左方", @"右方"];
+    for (NSUInteger i = 0; i < names.count; i++) {
+        UIAlertAction *act = [UIAlertAction actionWithTitle:[names[i] stringByAppendingString:(i == (NSUInteger)cur ? @" ✓" : @"")]
+            style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
+            CFPreferencesSetAppValue(CFSTR("diEnhShadowDir"), (__bridge CFPropertyListRef)(@((NSInteger)i)), (__bridge CFStringRef)kDomain);
+            CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
+            diStep(@"发光位置 → %@", names[i]);
+            postReload();
+            _specifiers = nil; [self reloadSpecifiers];
+        }];
+        [a addAction:act];
+    }
+    [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    a.popoverPresentationController.sourceView = self.view;
+    a.popoverPresentationController.sourceRect = CGRectMake(self.view.bounds.size.width / 2, self.view.bounds.size.height / 2, 1, 1);
+    [self presentViewController:a animated:YES completion:nil];
+}
+
 - (NSArray *)specifiers {
     if (!_specifiers) {
         NSMutableArray *specs = [NSMutableArray array];
@@ -5605,14 +5609,12 @@ static void diOpenHomeBarPickWindow(void) {
             DI_SUB([self buttonSpec:(cur==5 ? @"✓ 光尘流动" : @"光尘流动") action:@selector(onStarStyleFive:)]);
         }
 
-        /* ---- 灵动岛增强(3.6.0): 紫框 + 流光 + 背部发光; 展开动画已砍 ---- */
-        DI_SUB([self groupSpec:@"灵动岛增强" footer:@"紫框/流光/背部发光，仅作用于灵动岛本体"]);
-        DI_SUB([self switchSpec:@"边框与流光" key:@"diEnhOn" def:@NO]);
+        /* ---- 灵动岛增强(3.2.11): 渐变边框 + 背部发光(仅音乐岛); 边框流光已删除 ---- */
+        DI_SUB([self groupSpec:@"灵动岛增强" footer:@"边框/背部发光仅作用于灵动岛本体"]);
+        DI_SUB([self switchSpec:@"边框" key:@"diEnhOn" def:@NO]);
         DI_SUB([self buttonSpec:@"边框渐变色" action:@selector(diOpenIslandFxColors:)]);
         DI_SUB([self stepSlider:@"边框粗细" key:@"diEnhBorderW" def:2 mn:0 mx:8]);
-        DI_SUB([self switchSpec:@"边框流光" key:@"diEnhFlowOn" def:@NO]);
-        DI_SUB([self stepSlider:@"流光速度" key:@"diEnhFlowSpeed" def:50 mn:0 mx:100]);
-        DI_SUB([self groupSpec:@"背部发光" footer:@"在灵动岛背后投出同形光晕"]);
+        DI_SUB([self groupSpec:@"背部发光" footer:@"仅在音乐岛出现时，于岛背后投出同形光晕"]);
         DI_SUB([self switchSpec:@"背部发光" key:@"diEnhShadowOn" def:@NO]);
         DI_SUB([self buttonSpec:@"发光位置" action:@selector(diPickEnhShadowDir:)]);
         DI_SUB([self buttonSpec:@"发光颜色" action:@selector(diOpenEnhShadowColor:)]);

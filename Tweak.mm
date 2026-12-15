@@ -545,18 +545,15 @@ static UIColor *lkFrameColor;
 static NSArray<UIColor *> *lkFrameColors;
 static char kBdSig;   /* 2.8.36: 边框色表签名, 呼吸动画只在色表变了才重启 */
 
-/* 3.6.0: 灵动岛增强 —— 紫框(内框) + 边框流光 + 背部发光阴影; 展开动画已砍 */
+/* 3.2.11: 灵动岛增强 —— 渐变边框(双色) + 背部发光(仅音乐岛); 边框流光已删除 */
 static BOOL diEnhBorderOn;
 static double diEnhBorderW = 2.0;
 static UIColor *diEnhColorA, *diEnhColorB;
-/* 流光: 开关 + 速度(0慢~100快); 用 DIEnhColorA(外框色)做渐变跑马灯 */
-static BOOL diEnhFlowOn = NO;
-static double diEnhFlowSpeed = 50.0;
 /* 背部发光阴影: 开关 + 方向(0上1下2左3右) + 颜色 + 呼吸开关 */
 static BOOL diEnhShadowOn = NO, diEnhShadowBreath = NO;
 static NSInteger diEnhShadowDir = 1;   /* 默认下 */
 static UIColor *diEnhShadowColor;
-static char kDIEnhLayerKey, kDIEnhFlowLayerKey, kDIEnhShadowLayerKey, kDIEnhFlowSigKey;
+static char kDIEnhLayerKey, kDIEnhGradLayerKey, kDIEnhBorderSigKey, kDIEnhShadowLayerKey, kDIEnhShadowSigKey;
 
 /* HEX 颜色解析: 支持 RRGGBB / #RRGGBB / RRGGBBAA */
 static UIColor *diColorFromHex(NSString *hex) {
@@ -1378,17 +1375,13 @@ static void refreshPrefs(void) {
     lkBdW = lkFrameW;
     lkBdColors = lkFrameColors;
     lkBdColor = lkFrameColor;
-    /* 3.6.0: 灵动岛增强(总开关关闭时一并禁用) */
+    /* 3.2.11: 灵动岛增强(总开关关闭时一并禁用; 边框与发光各自独立开关) */
     diEnhBorderOn = enabled && pBool(@"diEnhOn", NO);
     diEnhBorderW = pDouble(@"diEnhBorderW", 2.0);
     if (diEnhBorderW < 0) diEnhBorderW = 0; if (diEnhBorderW > 8) diEnhBorderW = 8;
-    diEnhColorA = diColorFromHex(pString(@"DIEnhColorA")) ?: [UIColor colorWithRed:0.10 green:0.72 blue:1.00 alpha:1.0];
+    diEnhColorA = diColorFromHex(pString(@"DIEnhColorA")) ?: [UIColor colorWithRed:0.65 green:0.30 blue:1.00 alpha:1.0];
     diEnhColorB = diColorFromHex(pString(@"DIEnhColorB")) ?: [UIColor colorWithRed:0.65 green:0.30 blue:1.00 alpha:1.0];
-    /* 流光 + 背部发光(同样受总开关/边框开关门闸) */
-    diEnhFlowOn = diEnhBorderOn && pBool(@"diEnhFlowOn", NO);
-    diEnhFlowSpeed = pDouble(@"diEnhFlowSpeed", 50.0);
-    if (diEnhFlowSpeed < 0) diEnhFlowSpeed = 0; if (diEnhFlowSpeed > 100) diEnhFlowSpeed = 100;
-    diEnhShadowOn = diEnhBorderOn && pBool(@"diEnhShadowOn", NO);
+    diEnhShadowOn = enabled && pBool(@"diEnhShadowOn", NO);
     diEnhShadowDir = pInt(@"diEnhShadowDir", 1);
     if (diEnhShadowDir < 0 || diEnhShadowDir > 3) diEnhShadowDir = 1;
     diEnhShadowBreath = pBool(@"diEnhShadowBreath", NO);
@@ -7098,18 +7091,13 @@ static UIView *islandRoot(UIView *v) {
     return best;
 }
 
-/* ===== 3.6.0: 灵动岛增强 —— 只保留紫框; 加流光 + 背部发光 =====
-   反汇编 MrShi 确认紫框 = 给系统 _contentClippingView.layer 设 borderColor/borderWidth
-   (diEnhColorB 默认紫), 系统自带形状 → 天然贴合轮廓, 这就是用户认可的"紫色框"。
-   3.5.0 里的蓝框 = 给 _lightBkgKeyLineView 上背景色(diEnhColorA 默认蓝), 用户不要 → 彻底删除,
-   并把那层 keyline 恢复系统默认(清掉之前上过的蓝), 避免升级后残留蓝框。
-   新增(3.6.0):
-     · 边框流光: 在紫框所在的 clip 层上叠一圈 CAShapeLayer 跑马灯(strokeStart/End 光团),
-       颜色取 diEnhColorA→diEnhColorB 渐变; diEnhFlowOn 开关; 速度 diEnhFlowSpeed。
-     · 背部发光: 在岛容器下面插一层 backer(与岛同形圆角矩形), 用 layer.shadow 做外发光,
-       shadowOffset 按 diEnhShadowDir(上/下/左/右), 颜色 diEnhShadowColor,
-       diEnhShadowBreath 呼吸动画(shadowOpacity/radius 起伏)。
-   全程 @try, hook 链里不抛异常。 */
+/* ===== 3.2.11: 灵动岛增强 —— 渐变边框 + 背部发光(仅音乐岛) =====
+   边框: 在 clip.layer 上叠一层 CAGradientLayer + CAShapeLayer 描边 mask,
+         双色 DIEnhColorA→DIEnhColorB 横扫渐变, 颜色/粗细改了即时生效。
+   背部发光: 在岛容器下层插一层无填充(clear+shadowPath)的 backer 投出光晕,
+         只在音乐岛容器生效(子树里存在满高 CALayerHost), 其他岛/通知/充电不发光。
+   3.5.0 的蓝色 keyline 外框彻底删除, 并清掉老版本遗留。
+   3.6.0 的边框流光按用户要求整体删除。 */
 
 /* KVC 取视图: 按顺序尝试候选 key, @try 兜底。 */
 static UIView *diEnhKVCView(id owner, NSArray<NSString *> *keys) {
@@ -7164,132 +7152,143 @@ static void diEnhClearBlueFrame(UIView *container) {
     } @catch (__unused NSException *e) {}
 }
 
-/* 紫框(内框): 给 clip.layer 设 borderColor/borderWidth, 形状交给系统 → 贴合轮廓 */
+/* 圆角: 优先系统 clip 的 cornerRadius; 兜底按高度估(展开大岛 44, 小岛胶囊半高) */
+static CGFloat diEnhCornerRadius(UIView *clip, CGSize sz) {
+    CGFloat cr = clip ? clip.layer.cornerRadius : 0;
+    if (cr > 0.5) return MIN(cr, sz.height / 2.0);
+    if (sz.height >= 100.0) return MIN(44.0, sz.height / 2.0);
+    return MIN(sz.height / 2.0, 26.0);
+}
+
+/* 渐变边框: 给 clip.layer 加一层 CAGradientLayer(A→B 横扫), mask=圆角描边 */
 static void diEnhApplyBorder(UIView *container) {
     UIView *clip = diEnhFindClip(container);
     if (!clip) return;
-    static BOOL logged = NO;
-    if (!logged) { logged = YES; RLog(@"[灵动岛增强] 紫框(内框): %@", clip ? @"命中" : @"未命中"); }
     CALayer *lay = clip.layer;
+    CGRect b = lay.bounds;
+    if (b.size.width < 8 || b.size.height < 8) return;
     CGFloat w = (CGFloat)diEnhBorderW;
     if (w < 0.3) w = 0.3;
-    if (w > 8) w = 8;
-    lay.borderWidth = w;
-    lay.borderColor = (diEnhColorB ?: [UIColor colorWithRed:0.65 green:0.30 blue:1.00 alpha:1.0]).CGColor;
-    lay.allowsEdgeAntialiasing = YES;
-}
-
-/* ===== 3.6.0 边框流光: 叠在紫框 layer 上的一圈跑马灯光团 =====
-   用 CAShapeLayer: path=圆角矩形(取 clip 的 bounds), strokeColor 走 diEnhColorA→B 渐变,
-   strokeStart/strokeEnd 关键帧让一段亮弧绕框循环。挂在关联对象上, 开关关时移除。 */
-static void diEnhApplyFlow(UIView *container) {
-    UIView *clip = diEnhFindClip(container);
-    if (!clip) {
-        /* 没拿到 clip 时也不要留旧流光层 */
-        return;
-    }
-    CALayer *host = clip.layer;
-    CAShapeLayer *flow = objc_getAssociatedObject(clip, &kDIEnhFlowLayerKey);
-    if (!diEnhFlowOn) {
-        if (flow) { [flow removeFromSuperlayer]; objc_setAssociatedObject(clip, &kDIEnhFlowLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
-        return;
-    }
-    if (!flow) {
-        flow = [CAShapeLayer layer];
-        flow.fillColor = UIColor.clearColor.CGColor;
-        flow.lineCap = kCALineCapRound;
-        flow.shadowOffset = CGSizeZero;
-        flow.zPosition = 5;
-        [host addSublayer:flow];
-        objc_setAssociatedObject(clip, &kDIEnhFlowLayerKey, flow, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    CGRect b = host.bounds;
-    if (b.size.width < 8 || b.size.height < 8) { flow.opacity = 0; return; }
-    flow.opacity = 1;
-    CGFloat inset = (CGFloat)diEnhBorderW / 2.0 + 0.5;
-    CGRect inner = CGRectInset(b, inset, inset);
-    CGFloat cr = inner.size.height / 2.0;
-    if (cr > 22) cr = 22;
-    UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:inner cornerRadius:cr];
-    [CATransaction begin]; [CATransaction setDisableActions:YES];
-    flow.frame = b;
-    flow.path = path.CGPath;
-    flow.lineWidth = MAX(1.5, (CGFloat)diEnhBorderW + 0.5);
-    [CATransaction commit];
-
-    /* 颜色 A→B→A 循环 + 光团跑圈; 速度由 diEnhFlowSpeed 换算(0慢→100快) */
-    UIColor *ca = diEnhColorA ?: [UIColor colorWithRed:0.10 green:0.72 blue:1.00 alpha:1.0];
+    if (w > 8.0) w = 8.0;
+    UIColor *ca = diEnhColorA ?: [UIColor colorWithRed:0.65 green:0.30 blue:1.00 alpha:1.0];
     UIColor *cb = diEnhColorB ?: [UIColor colorWithRed:0.65 green:0.30 blue:1.00 alpha:1.0];
-    NSArray *cols = @[(__bridge id)ca.CGColor, (__bridge id)cb.CGColor, (__bridge id)ca.CGColor];
-    double dur = 3.4 - (diEnhFlowSpeed / 100.0) * 2.6;   /* 3.4s ~ 0.8s */
-    if (dur < 0.7) dur = 0.7;
+    CGFloat cr = diEnhCornerRadius(clip, b.size);
 
-    /* 幂等: 速度/颜色签名没变就不重挂动画, 否则每次 layout 光团都闪回起点(卡顿) */
-    NSString *sig = [NSString stringWithFormat:@"%.2f-%@-%@", dur,
-                     diHexFromUIColor(ca) ?: @"A", diHexFromUIColor(cb) ?: @"B"];
-    NSString *last = objc_getAssociatedObject(flow, &kDIEnhFlowSigKey);
-    if (last && [last isEqualToString:sig]) return;
-    objc_setAssociatedObject(flow, &kDIEnhFlowSigKey, sig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-
-    [flow removeAnimationForKey:@"diEnhFlowStroke"];
-    [flow removeAnimationForKey:@"diEnhFlowColor"];
-    [flow removeAnimationForKey:@"diEnhFlowGlow"];
-
-    CAKeyframeAnimation *stroke = [CAKeyframeAnimation animationWithKeyPath:@"strokeStart"];
-    stroke.values = @[@(-0.25), @1.0];
-    CAKeyframeAnimation *strokeE = [CAKeyframeAnimation animationWithKeyPath:@"strokeEnd"];
-    strokeE.values = @[@0.0, @1.25];
-    for (CAKeyframeAnimation *a in @[stroke, strokeE]) {
-        a.duration = dur; a.repeatCount = HUGE_VALF; a.calculationMode = kCAAnimationLinear;
+    CAGradientLayer *grad = objc_getAssociatedObject(clip, &kDIEnhGradLayerKey);
+    if (!grad) {
+        grad = [CAGradientLayer layer];
+        grad.startPoint = CGPointMake(0.0, 0.5);
+        grad.endPoint = CGPointMake(1.0, 0.5);
+        CAShapeLayer *mask = [CAShapeLayer layer];
+        mask.fillColor = UIColor.clearColor.CGColor;
+        mask.strokeColor = UIColor.whiteColor.CGColor;
+        mask.lineCap = kCALineCapRound;
+        grad.mask = mask;
+        grad.zPosition = 60.0;
+        [lay addSublayer:grad];
+        objc_setAssociatedObject(clip, &kDIEnhGradLayerKey, grad, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        static BOOL logged = NO;
+        if (!logged) { logged = YES; RLog(@"[灵动岛增强] 渐变边框(内框): 命中 %@", NSStringFromClass(clip.class)); }
     }
-    CAAnimationGroup *grp = [CAAnimationGroup animation];
-    grp.animations = @[stroke, strokeE];
-    grp.duration = dur; grp.repeatCount = HUGE_VALF;
-    [flow addAnimation:grp forKey:@"diEnhFlowStroke"];
 
-    CAKeyframeAnimation *color = [CAKeyframeAnimation animationWithKeyPath:@"strokeColor"];
-    color.values = cols; color.duration = dur * 2.0; color.repeatCount = HUGE_VALF;
-    [flow addAnimation:color forKey:@"diEnhFlowColor"];
+    /* 幂等: 几何/颜色/粗细没变就不重绘(布局频繁触发时避免无谓提交) */
+    NSString *sig = [NSString stringWithFormat:@"%.1fx%.1f-%.2f-%.2f-%@-%@",
+                     b.size.width, b.size.height, cr, w,
+                     diHexFromUIColor(ca) ?: @"A", diHexFromUIColor(cb) ?: @"B"];
+    NSString *last = objc_getAssociatedObject(clip, &kDIEnhBorderSigKey);
+    if (last && [last isEqualToString:sig]) {
+        lay.borderWidth = 0.0;
+        return;
+    }
+    objc_setAssociatedObject(clip, &kDIEnhBorderSigKey, sig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
-    flow.strokeColor = ca.CGColor;
-    flow.shadowColor = ca.CGColor;
-    flow.shadowOpacity = 0.9;
-    flow.shadowRadius = 5.0;
-    CAKeyframeAnimation *glow = [CAKeyframeAnimation animationWithKeyPath:@"shadowColor"];
-    glow.values = cols; glow.duration = dur * 2.0; glow.repeatCount = HUGE_VALF;
-    [flow addAnimation:glow forKey:@"diEnhFlowGlow"];
+    CAShapeLayer *mask = (CAShapeLayer *)grad.mask;
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    grad.frame = b;
+    grad.colors = @[(id)ca.CGColor, (id)cb.CGColor];
+    mask.frame = b;
+    CGFloat inset = w / 2.0;
+    CGRect pr = CGRectInset(b, inset, inset);
+    CGFloat mr = cr - inset; if (mr < 0) mr = 0;
+    mask.path = [UIBezierPath bezierPathWithRoundedRect:pr cornerRadius:mr].CGPath;
+    mask.lineWidth = w;
+    [CATransaction commit];
+    /* 单色 border 让位给渐变描边, 避免双层叠色 */
+    lay.borderWidth = 0.0;
+    lay.allowsEdgeAntialiasing = YES;
+    RLog(@"[灵动岛增强] 渐变边框: 色 %@→%@ 粗细 %.1f", diHexFromUIColor(ca), diHexFromUIColor(cb), w);
 }
 
-/* ===== 3.6.0 背部发光: 在岛容器下面插一层同形圆角矩形, 用 shadow 发光 =====
-   shadowOffset 按方向: 上(0,-d) 下(0,d) 左(-d,0) 右(d,0)。
-   呼吸动画: shadowOpacity/radius 周期性起伏。关时移除该层。 */
+/* 音乐岛判定(供背部发光用): 岛子树里存在满高校验的 CALayerHost(MediaRemoteUI 专辑/音频层),
+   充电/人脸/通知/录屏等岛只有小 portal, 不会有这么大的跨进程内容层。
+   0.25s 同容器缓存, 避免 layoutSubviews 高频触发时反复遍历。 */
+static BOOL diEnhIsMusicContainer(UIView *container) {
+    if (!container) return NO;
+    static __weak UIView *sCache; static BOOL sRes; static CFAbsoluteTime sT;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (sCache == container && now - sT < 0.25) return sRes;
+    BOOL found = NO;
+    NSMutableArray<CALayer *> *stack = [NSMutableArray arrayWithObject:container.layer];
+    int guard = 0;
+    while (stack.count && guard++ < 400) {
+        CALayer *l = stack.firstObject; [stack removeObjectAtIndex:0];
+        for (CALayer *sub in l.sublayers) {
+            if ([NSStringFromClass(sub.class) containsString:@"CALayerHost"]) {
+                CGSize bs = sub.bounds.size;
+                if (bs.height >= 150.0 && bs.width >= 120.0) { found = YES; break; }
+            }
+            [stack addObject:sub];
+        }
+        if (found) break;
+    }
+    sCache = container; sRes = found; sT = now;
+    return found;
+}
+
+static void diEnhRemoveShadow(UIView *container) {
+    if (!container) return;
+    CAShapeLayer *backer = objc_getAssociatedObject(container, &kDIEnhShadowLayerKey);
+    if (backer) {
+        [backer removeFromSuperlayer];
+        objc_setAssociatedObject(container, &kDIEnhShadowLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
+/* 背部发光: 岛容器下面插一层透明填充(只靠 shadowPath 投影)的 backer。
+   不再填黑 —— 展开岛是半透明材质, 3.6.0 填黑的背板会透出来导致展开显示异常。
+   只在音乐岛容器生效; 非音乐岛/其他场景立即撤掉。 */
 static void diEnhApplyShadow(UIView *container) {
     if (!container) return;
-    CALayer *parent = container.layer.superlayer;
-    if (!parent) return;
-    CAShapeLayer *backer = objc_getAssociatedObject(container, &kDIEnhShadowLayerKey);
-    if (!diEnhShadowOn) {
-        if (backer) { [backer removeFromSuperlayer]; objc_setAssociatedObject(container, &kDIEnhShadowLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    if (!diEnhShadowOn || !diEnhIsMusicContainer(container)) {
+        diEnhRemoveShadow(container);
         return;
     }
+    CALayer *parent = container.layer.superlayer;
+    if (!parent) { diEnhRemoveShadow(container); return; }
+
+    CAShapeLayer *backer = objc_getAssociatedObject(container, &kDIEnhShadowLayerKey);
     if (!backer) {
         backer = [CAShapeLayer layer];
-        backer.fillColor = UIColor.blackColor.CGColor;   /* 实心形状, shadow 从边框外散开 */
-        backer.zPosition = container.layer.zPosition - 1;
+        backer.fillColor = UIColor.clearColor.CGColor;   /* 不填色: 仅 shadowPath 投影 */
+        backer.zPosition = container.layer.zPosition - 1.0;
         [parent insertSublayer:backer below:container.layer];
         objc_setAssociatedObject(container, &kDIEnhShadowLayerKey, backer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    /* 几何: 把容器在父层坐标里的 rect 作为发光形状(让光贴着岛轮廓往外散) */
     CGRect r = [container.layer convertRect:container.layer.bounds toLayer:parent];
-    CGFloat cr = r.size.height / 2.0;
-    if (cr > 26) cr = 26;
-    [CATransaction begin]; [CATransaction setDisableActions:YES];
-    backer.frame = r;
-    backer.path = [UIBezierPath bezierPathWithRoundedRect:backer.bounds cornerRadius:cr].CGPath;
-    [CATransaction commit];
-
+    if (r.size.width < 8 || r.size.height < 8) { backer.hidden = YES; return; }
+    backer.hidden = NO;
+    UIView *clip = diEnhFindClip(container);
+    CGFloat cr = diEnhCornerRadius(clip, r.size);
     UIColor *sc = diEnhShadowColor ?: [UIColor colorWithRed:0.55 green:0.30 blue:1.00 alpha:1.0];
-    CGFloat d = 12.0;   /* 偏移距离 */
+
+    NSString *sig = [NSString stringWithFormat:@"%.1f,%.1f %.1fx%.1f-%.2f-%ld-%@-%d",
+                     r.origin.x, r.origin.y, r.size.width, r.size.height, cr,
+                     (long)diEnhShadowDir, diHexFromUIColor(sc) ?: @"S", diEnhShadowBreath ? 1 : 0];
+    NSString *last = objc_getAssociatedObject(container, &kDIEnhShadowSigKey);
+    if (last && [last isEqualToString:sig] && !backer.hidden) return;
+    objc_setAssociatedObject(container, &kDIEnhShadowSigKey, sig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    CGFloat d = 12.0;
     CGSize off = CGSizeMake(0, d);
     switch (diEnhShadowDir) {
         case 0: off = CGSizeMake(0, -d); break;   /* 上 */
@@ -7298,8 +7297,16 @@ static void diEnhApplyShadow(UIView *container) {
         case 3: off = CGSizeMake(d, 0);  break;   /* 右 */
         default: break;
     }
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    backer.frame = r;
+    UIBezierPath *bp = [UIBezierPath bezierPathWithRoundedRect:backer.bounds cornerRadius:cr];
+    backer.path = bp.CGPath;
+    backer.shadowPath = bp.CGPath;
     backer.shadowColor = sc.CGColor;
     backer.shadowOffset = off;
+    backer.shadowRadius = 11.0;
+    backer.shadowOpacity = diEnhShadowBreath ? 0.55 : 0.7;
+    [CATransaction commit];
 
     [backer removeAnimationForKey:@"diEnhShadowBreath"];
     if (diEnhShadowBreath) {
@@ -7309,13 +7316,10 @@ static void diEnhApplyShadow(UIView *container) {
         op.timingFunctions = @[[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut],
                                [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut]];
         [backer addAnimation:op forKey:@"diEnhShadowBreath"];
-    } else {
-        backer.shadowOpacity = 0.7;
     }
-    backer.shadowRadius = 10.0;
 }
 
-/* 还原: 总开关关闭时把所有我们自己加的东西清掉 */
+/* 还原: 总开关关闭时把我们加的东西清掉 */
 static void diEnhRestore(UIView *container) {
     if (!container) return;
     @try {
@@ -7325,23 +7329,43 @@ static void diEnhRestore(UIView *container) {
             lay.borderWidth = 0.0;
             lay.borderColor = nil;
             lay.allowsEdgeAntialiasing = NO;
-            CAShapeLayer *flow = objc_getAssociatedObject(clip, &kDIEnhFlowLayerKey);
-            if (flow) { [flow removeFromSuperlayer]; objc_setAssociatedObject(clip, &kDIEnhFlowLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+            CAGradientLayer *grad = objc_getAssociatedObject(clip, &kDIEnhGradLayerKey);
+            if (grad) {
+                [grad removeFromSuperlayer];
+                objc_setAssociatedObject(clip, &kDIEnhGradLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(clip, &kDIEnhBorderSigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
         }
-        CAShapeLayer *backer = objc_getAssociatedObject(container, &kDIEnhShadowLayerKey);
-        if (backer) { [backer removeFromSuperlayer]; objc_setAssociatedObject(container, &kDIEnhShadowLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        diEnhRemoveShadow(container);
+        objc_setAssociatedObject(container, &kDIEnhShadowSigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         diEnhClearBlueFrame(container);
     } @catch (__unused NSException *e) {}
 }
 
 /* 统一入口: hook 里传 self=SBSystemApertureContainerView */
+static NSHashTable *diEnhContainers;
 static void diEnhBorderApply(UIView *container) {
     if (!container) return;
+    if (!diEnhContainers) diEnhContainers = [NSHashTable weakObjectsHashTable];
+    if (![diEnhContainers containsObject:container]) [diEnhContainers addObject:container];
     /* 无论开关如何, 都先清掉旧的蓝框(3.5.0 残留), 这是用户明确要删的 */
     @try { diEnhClearBlueFrame(container); } @catch (__unused NSException *e) {}
-    if (!diEnhBorderOn) { @try { diEnhRestore(container); } @catch (...) {} return; }
-    @try { diEnhApplyBorder(container); } @catch (__unused NSException *e) {}
-    @try { diEnhApplyFlow(container); }   @catch (__unused NSException *e) {}
+    if (!diEnhBorderOn && !diEnhShadowOn) { @try { diEnhRestore(container); } @catch (...) {} return; }
+    if (diEnhBorderOn) { @try { diEnhApplyBorder(container); } @catch (__unused NSException *e) {} }
+    else {
+        @try {
+            UIView *clip = diEnhFindClip(container);
+            if (clip) {
+                CAGradientLayer *grad = objc_getAssociatedObject(clip, &kDIEnhGradLayerKey);
+                if (grad) {
+                    [grad removeFromSuperlayer];
+                    objc_setAssociatedObject(clip, &kDIEnhGradLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    objc_setAssociatedObject(clip, &kDIEnhBorderSigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+                clip.layer.borderWidth = 0.0;
+            }
+        } @catch (__unused NSException *e) {}
+    }
     @try { diEnhApplyShadow(container); } @catch (__unused NSException *e) {}
 }
 
@@ -7376,6 +7400,15 @@ static void diEnhBorderApplyFromHost(UIView *host) {
     if (c) diEnhBorderApply(c);
 }
 
+/* 偏好刷新后主动重应用所有已见过的岛容器(颜色/粗细/方向改了立即生效, 不等下一次布局) */
+static void diEnhReapplyAll(void) {
+    if (!diEnhContainers) return;
+    for (UIView *c in [diEnhContainers allObjects]) {
+        if (!c.window) continue;
+        @try { diEnhBorderApply(c); } @catch (__unused NSException *e) {}
+    }
+}
+
 /* ===== hook SBSystemApertureContainerView: layoutSubviews + _updateKeyLineStyle ===== */
 static void (*gDIEnhOrigLayout)(id, SEL) = NULL;
 static void (*gDIEnhOrigKeyLine)(id, SEL) = NULL;
@@ -7406,7 +7439,6 @@ static void diEnhInstallHooks(void) {
     RLog(@"[灵动岛增强] hook 已装 (layout=%@ keyline=%@)",
          gDIEnhOrigLayout ? @"有" : @"无", gDIEnhOrigKeyLine ? @"有" : @"无");
 }
-
 
 static void attach(UIView *host) {
     if (!host || host.bounds.size.width < 2 || host.bounds.size.height < 2) return;
@@ -11782,6 +11814,7 @@ static void installKnownHosts(void) {
 static BOOL lastLoggedEnabled = -1;
 static void refreshAll(void) {
     refreshPrefs();
+    diEnhReapplyAll();
     if (enabled != lastLoggedEnabled) { DLog(@"总开关状态: %@, 声音=永远关闭", enabled ? @"开" : @"关"); lastLoggedEnabled = enabled; }
     /* 2.7.0: 设置页一改壁纸(开关/素材/静音/位置), 这里立刻重建 */
     [[DIWallpaperView shared] reload];
