@@ -2857,6 +2857,19 @@ static NSCache *diThumbCache(void) {
     [self diOpenColorPickForKey:@"lkFrameHex" title:@"边框颜色"];
 }
 /* DIColorPick 实现在文件后部, 这里走运行时查找 + KVC 设键, 不依赖类型可见性 */
+/* 3.3.3: 灵动岛增强边框渐变色 —— 一个面板选两个色(起始/结束) */
+- (void)diOpenIslandFxColors:(PSSpecifier *)spec {
+    @try {
+        Class cls = NSClassFromString(@"DIColorPick");
+        if (!cls) { diStep(@"边框配色: 类缺失"); return; }
+        UIViewController *vc = [[cls alloc] initWithNibName:nil bundle:nil];
+        [vc setValue:@"DIEnhColorA" forKey:@"prefKey"];
+        [vc setValue:@"DIEnhColorB" forKey:@"prefKeyB"];
+        diPushPanel(vc, @"边框渐变色", nil);
+    } @catch (NSException *e) {
+        diStep(@"边框配色: 打开失败 %@", e.reason ?: @"(未知)");
+    }
+}
 - (void)diOpenColorPickForKey:(NSString *)key title:(NSString *)title {
     @try {
         Class cls = NSClassFromString(@"DIColorPick");
@@ -5399,7 +5412,7 @@ static void diOpenHomeBarPickWindow(void) {
     CGFloat toolsTitleTop = gridBottom + 4;
     UILabel *toolsTitle = [[UILabel alloc] initWithFrame:CGRectMake(32, toolsTitleTop, W - 64, 18)];
     toolsTitle.text = @"工具";
-    toolsTitle.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    toolsTitle.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
     toolsTitle.textColor = [UIColor secondaryLabelColor];
     [sv addSubview:toolsTitle];
 
@@ -5435,7 +5448,7 @@ static void diOpenHomeBarPickWindow(void) {
         [row addSubview:ibg];
         UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(62, 0, row.bounds.size.width - 74, rowH)];
         lb.text = t[@"title"];
-        lb.font = [UIFont systemFontOfSize:17 weight:UIFontWeightMedium];
+        lb.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
         lb.textColor = [UIColor labelColor];
         lb.userInteractionEnabled = NO;
         [row addSubview:lb];
@@ -5451,12 +5464,12 @@ static void diOpenHomeBarPickWindow(void) {
     CGFloat footTop = toolCardTop + rowH * 2 + 8;
     UILabel *dir1 = [[UILabel alloc] initWithFrame:CGRectMake(32, footTop, W - 64, 17)];
     dir1.text = @"视频素材目录：/var/mobile/灵动岛";
-    dir1.font = [UIFont systemFontOfSize:12];
+    dir1.font = [UIFont systemFontOfSize:10.5];
     dir1.textColor = [UIColor secondaryLabelColor];
     [sv addSubview:dir1];
     UILabel *dir2 = [[UILabel alloc] initWithFrame:CGRectMake(32, footTop + 18, W - 64, 17)];
     dir2.text = @"频谱帧率素材目录：/var/mobile/灵动岛/帧率素材";
-    dir2.font = [UIFont systemFontOfSize:12];
+    dir2.font = [UIFont systemFontOfSize:10.5];
     dir2.textColor = [UIColor secondaryLabelColor];
     [sv addSubview:dir2];
 
@@ -5546,6 +5559,14 @@ static void diOpenHomeBarPickWindow(void) {
             DI_SUB([self buttonSpec:(cur==4 ? @"✓ 萤火微光" : @"萤火微光") action:@selector(onStarStyleFour:)]);
             DI_SUB([self buttonSpec:(cur==5 ? @"✓ 光尘流动" : @"光尘流动") action:@selector(onStarStyleFive:)]);
         }
+
+        /* ---- 灵动岛增强(3.3.3) ---- */
+        DI_SUB([self groupSpec:@"灵动岛增强" footer:@"边框渐变色与展开动画，仅作用于灵动岛本体"]);
+        DI_SUB([self switchSpec:@"边框与动画" key:@"diEnhOn" def:@NO]);
+        DI_SUB([self buttonSpec:@"边框渐变色" action:@selector(diOpenIslandFxColors:)]);
+        DI_SUB([self stepSlider:@"边框粗细" key:@"diEnhBorderW" def:2 mn:0 mx:8]);
+        DI_SUB([self switchSpec:@"展开动画" key:@"diEnhAnimOn" def:@YES]);
+        DI_SUB([self stepSlider:@"动画幅度" key:@"diEnhAnimScale" def:8 mn:0 mx:20]);
 
         /* ---- 小岛素材 ---- */
         DI_SUB([self groupSpec:@"小岛素材" footer:nil]);

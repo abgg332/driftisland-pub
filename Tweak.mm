@@ -545,6 +545,12 @@ static UIColor *lkFrameColor;
 static NSArray<UIColor *> *lkFrameColors;
 static char kBdSig;   /* 2.8.36: 边框色表签名, 呼吸动画只在色表变了才重启 */
 
+/* 3.3.3: 灵动岛增强 —— 收起态渐变描边 + 展开动画 */
+static BOOL diEnhBorderOn, diEnhAnimOn = YES;
+static double diEnhBorderW = 2.0, diEnhAnimScale = 8.0;
+static UIColor *diEnhColorA, *diEnhColorB;
+static char kDIEnhLayerKey, kDIEnhExpandKey;
+
 /* HEX 颜色解析: 支持 RRGGBB / #RRGGBB / RRGGBBAA */
 static UIColor *diColorFromHex(NSString *hex) {
     if (!hex.length) return nil;
@@ -1365,6 +1371,15 @@ static void refreshPrefs(void) {
     lkBdW = lkFrameW;
     lkBdColors = lkFrameColors;
     lkBdColor = lkFrameColor;
+    /* 3.3.3: 灵动岛增强(总开关关闭时一并禁用) */
+    diEnhBorderOn = enabled && pBool(@"diEnhOn", NO);
+    diEnhAnimOn = pBool(@"diEnhAnimOn", YES);
+    diEnhBorderW = pDouble(@"diEnhBorderW", 2.0);
+    if (diEnhBorderW < 0) diEnhBorderW = 0; if (diEnhBorderW > 8) diEnhBorderW = 8;
+    diEnhAnimScale = pDouble(@"diEnhAnimScale", 8.0);
+    if (diEnhAnimScale < 0) diEnhAnimScale = 0; if (diEnhAnimScale > 20) diEnhAnimScale = 20;
+    diEnhColorA = diColorFromHex(pString(@"DIEnhColorA")) ?: [UIColor colorWithRed:0.10 green:0.72 blue:1.00 alpha:1.0];
+    diEnhColorB = diColorFromHex(pString(@"DIEnhColorB")) ?: [UIColor colorWithRed:0.65 green:0.30 blue:1.00 alpha:1.0];
     logEnabled = pBool(@"logging", NO);
     smallOn = pBool(@"smallOn", YES);
     expandOn = pBool(@"expandOn", YES);
@@ -7070,6 +7085,67 @@ static UIView *islandRoot(UIView *v) {
     return best;
 }
 
+/* 3.3.3: 灵动岛增强 —— 给岛容器加一圈渐变描边, 并在收起/展开切换时做轻微回弹动画。
+   描边用 CAGradientLayer + CAShapeLayer(环形 stroke 遮罩), 不改动系统视图层级。 */
+static void diEnhBorderApply(UIView *host) {
+    UIView *root = islandRoot(host) ?: host;
+    if (!root) return;
+    CAGradientLayer *gl = objc_getAssociatedObject(root, &kDIEnhLayerKey);
+    if (!diEnhBorderOn) {
+        if (gl) { [gl removeFromSuperlayer]; objc_setAssociatedObject(root, &kDIEnhLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        objc_setAssociatedObject(root, &kDIEnhExpandKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    if (!gl) {
+        gl = [CAGradientLayer layer];
+        gl.frame = root.layer.bounds;
+        gl.cornerRadius = gl.bounds.size.height / 2.0;
+        gl.startPoint = CGPointMake(0.0, 0.0);
+        gl.endPoint = CGPointMake(1.0, 1.0);
+        CAShapeLayer *mask = [CAShapeLayer layer];
+        mask.frame = gl.bounds;
+        mask.fillColor = [UIColor clearColor].CGColor;
+        mask.strokeColor = [UIColor whiteColor].CGColor;
+        gl.mask = mask;
+        gl.zPosition = 1200;
+        [root.layer addSublayer:gl];
+        objc_setAssociatedObject(root, &kDIEnhLayerKey, gl, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    gl.frame = root.layer.bounds;
+    gl.cornerRadius = gl.bounds.size.height / 2.0;
+    gl.colors = @[(id)diEnhColorA.CGColor, (id)diEnhColorB.CGColor];
+    gl.opacity = 1.0;
+    CAShapeLayer *mask = (CAShapeLayer *)gl.mask;
+    if ([mask isKindOfClass:CAShapeLayer.class]) {
+        mask.frame = gl.bounds;
+        CGFloat w = (CGFloat)diEnhBorderW;
+        CGRect inner = CGRectInset(gl.bounds, w / 2.0 + 1.0, w / 2.0 + 1.0);
+        if (inner.size.width < 4 || inner.size.height < 4) inner = CGRectInset(gl.bounds, 1, 1);
+        UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:inner
+                                                  cornerRadius:MAX(4.0, inner.size.height / 2.0)];
+        mask.path = path.CGPath;
+        mask.lineWidth = MAX(0.5, w);
+        mask.strokeColor = [UIColor whiteColor].CGColor;
+        mask.fillColor = [UIColor clearColor].CGColor;
+    }
+    [CATransaction commit];
+
+    BOOL expanded = gl.bounds.size.width > 250.0 || gl.bounds.size.height > 110.0;
+    NSNumber *last = objc_getAssociatedObject(root, &kDIEnhExpandKey);
+    objc_setAssociatedObject(root, &kDIEnhExpandKey, @(expanded), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (diEnhAnimOn && last && last.boolValue != expanded && diEnhAnimScale > 0) {
+        CGFloat from = 1.0 - diEnhAnimScale / 100.0;
+        CABasicAnimation *an = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+        an.fromValue = @(from);
+        an.toValue = @1.0;
+        an.duration = expanded ? 0.45 : 0.32;
+        an.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+        [gl addAnimation:an forKey:@"diEnhBorderShape"];
+    }
+}
+
 static void attach(UIView *host) {
     if (!host || host.bounds.size.width < 2 || host.bounds.size.height < 2) return;
     if (!hostTable) hostTable = [NSHashTable weakObjectsHashTable];
@@ -8214,6 +8290,8 @@ static void updateHost(UIView *host) {
             objc_setAssociatedObject(host.window, &kLastUpd, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             updateSingleVideo(host.window);
         }
+        /* 3.3.3: 灵动岛增强描边/动画(与视频层同一节流窗口) */
+        diEnhBorderApply(host);
         /* 2.2.6: 通知样式(文字颜色上色/关闭时恢复 + 通知岛判定)
            流光需要持续重绘 → 取 0.06s(约 16fps) 让文字真正流动; 不流光时 0.3s 足够 */
         {
@@ -14132,6 +14210,7 @@ static void colorChanged(CFNotificationCenterRef, void *, CFStringRef, const voi
         for (UIView *h in hostTable) {
             if (!h.window || h.isHidden || h.bounds.size.width < 2) continue;
             applyNotifyStyle(h);
+            diEnhBorderApply(h);
         }
         /* 2.2.21: 实时重刷锁屏卡片外观 + 宽度(不用注销) */
         diRestyleAllLockPlatters();
