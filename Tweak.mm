@@ -6256,6 +6256,13 @@ static BOOL diPrefBoolNow(NSString *key, BOOL fallback) {
     return has ? (v ? YES : NO) : fallback;
 }
 
+static NSString *diPrefStrNow(NSString *key, NSString *fallback) {
+    CFStringRef dom = (__bridge CFStringRef)kDomain;
+    CFPreferencesAppSynchronize(dom);
+    id v = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key, dom));
+    return [v isKindOfClass:NSString.class] && [(NSString *)v length] ? v : fallback;
+}
+
 static void diExportMaskForMRU(void) {
     @autoreleasepool {
         NSString *path = diMaskCurrentPathV2();
@@ -6297,7 +6304,11 @@ static void diExportMaskForMRU(void) {
                                      @"etOn": @(expandTextOn), @"etX": @(expandTextX),
                                      @"etY": @(expandTextY), @"etScale": @(expandTextScale),
                                      /* 2.8.93: 隐藏投送按钮 */
-                                     @"hideRoute": @(hideRouteOn)};
+                                     @"hideRoute": @(hideRouteOn),
+                                     /* 3.3.0: 展开颜色(展开岛歌词文字颜色跟随字体颜色) */
+                                     @"ecOn": @(diPrefBoolNow(@"enabled", NO) && diPrefBoolNow(@"expandColorOn", NO)),
+                                     @"ecFlow": @(diPrefBoolNow(@"notifyFlowOn", NO)),
+                                     @"ecColors": (diPrefStrNow(@"diNotifColors", @"FFEFEA,FF9EA8,C9E8F7,FFF0B1"))};
             [params writeToFile:[own stringByAppendingPathComponent:@"params.plist"] atomically:YES];
         }
         RLog(@"[遮罩导出] → MediaRemoteUI: 素材=%@ 文件=%@ 偏好=%lu字节 开关=%d 容器=%@ 容器写入=%@ 错误=%@",
@@ -6676,13 +6687,12 @@ static UIColor *diColorAt(NSArray<UIColor *> *colors, CGFloat t) {
 /* 逐字上色: 把文字按字符切片, 每个字符按"沿文字从左到右的位置 + 相位"取色。
    phase 只决定渐变的起点偏移: 关流光时固定 phase=0 → 得到静态的多色渐变(设几个颜色就显示几段);
    开流光时 phase 随时间推进 → 同一串颜色循环滚动, 看起来在流动。 */
-static BOOL applyFlow(UIView *v, CGFloat phase) {
+static BOOL diApplyFlowColors(UIView *v, NSArray<UIColor *> *cs, CGFloat phase) {
     UILabel *lb = [v isKindOfClass:UILabel.class] ? (UILabel *)v : nil;
     if (!lb) return NO;
     NSAttributedString *orig = lb.attributedText;
     NSString *text = orig.length ? orig.string : lb.text;
     if (!text.length) return NO;
-    NSArray<UIColor *> *cs = gNotifyColors;
     if (!cs.count) cs = @[gNotifyColor ?: [UIColor whiteColor]];
     NSUInteger n = text.length;
 
@@ -6723,6 +6733,12 @@ static BOOL applyFlow(UIView *v, CGFloat phase) {
     lb.attributedText = as;
     objc_setAssociatedObject(v, &kLabelFlowMask, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC); // 标记"已上色"
     return YES;
+}
+
+static BOOL applyFlow(UIView *v, CGFloat phase) {
+    NSArray<UIColor *> *cs = gNotifyColors;
+    if (!cs.count) cs = @[gNotifyColor ?: [UIColor whiteColor]];
+    return diApplyFlowColors(v, cs, phase);
 }
 
 /* 2.2.7: 通知岛判定 —— 通知卡结构特征(长文本标题/正文 + 应用图标),
@@ -16415,9 +16431,11 @@ static void diActivityApply(UIView *artwork) {
      · 以整组文字的并集中心为锚点缩放(字号一起变, 相对位置不变);
      · 平移量就是设置页里的左右/上下偏移;
      · 每层都记录原始 center/transform, 关掉开关立刻还原。 */
-typedef struct { BOOL on; CGFloat x, y, scale; BOOL hideRoute; } DIExpTextParams;
+typedef struct { BOOL on; CGFloat x, y, scale; BOOL hideRoute; BOOL ecOn; BOOL ecFlow; } DIExpTextParams;
+static NSArray<UIColor *> *gExpEcColors;
 static void diMruExpandTextParams(DIExpTextParams *p) {
     static BOOL cOn; static CGFloat cX, cY, cScale = 100.0; static BOOL cHide;
+    static BOOL cEcOn, cEcFlow; static NSString *cEcRaw;
     static CFAbsoluteTime last; static NSString *lastSig;
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     if (last == 0 || now - last > 1.0) {
@@ -16434,6 +16452,20 @@ static void diMruExpandTextParams(DIExpTextParams *p) {
                 cY = [d[@"etY"] doubleValue];
                 cScale = [d[@"etScale"] doubleValue];
                 cHide = [d[@"hideRoute"] boolValue];
+                cEcOn = [d[@"ecOn"] boolValue];
+                cEcFlow = [d[@"ecFlow"] boolValue];
+                NSString *raw = [d[@"ecColors"] isKindOfClass:NSString.class] ? d[@"ecColors"] : @"";
+                if (![raw isEqualToString:cEcRaw ?: @""]) {
+                    cEcRaw = [raw copy];
+                    NSMutableArray<UIColor *> *arr = [NSMutableArray array];
+                    for (NSString *h in [raw componentsSeparatedByString:@","]) {
+                        NSString *t = [h stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+                        if (t.length < 6) continue;
+                        UIColor *c = diColorFromHex(t);
+                        if (c) [arr addObject:c];
+                    }
+                    gExpEcColors = arr.count ? arr : nil;
+                }
                 if (cScale < 50) cScale = 50;
                 if (cScale > 200) cScale = 200;
             }
@@ -16441,6 +16473,7 @@ static void diMruExpandTextParams(DIExpTextParams *p) {
     }
     p->on = cOn; p->x = cX; p->y = cY; p->scale = cScale / 100.0;
     p->hideRoute = cHide;
+    p->ecOn = cEcOn; p->ecFlow = cEcFlow;
 }
 /* 2.8.87: 不再记录 center —— 位置改成"以系统布局的左上角为锚点"换算进 transform,
    这样每次布局都从系统原值重算, 不会越积越偏, 也不会因为头部宽度变了而整体漂移。 */
@@ -16522,7 +16555,12 @@ static void diActivityTextColorRestore(void) {
     for (UILabel *lb in gDIExpColored.allObjects) {
         NSDictionary *m = objc_getAssociatedObject(lb, &kDIExpTextOrigKey);
         if ([m isKindOfClass:NSDictionary.class]) {
-            if (lb.attributedText.length) lb.text = lb.attributedText.string;
+            id attr = m[@"attr"];
+            if ([attr isKindOfClass:NSAttributedString.class]) {
+                lb.attributedText = attr;
+            } else {
+                if (lb.attributedText.length) lb.text = lb.attributedText.string;
+            }
             id c = m[@"color"];
             if ([c isKindOfClass:UIColor.class]) lb.textColor = c;
         }
@@ -16530,6 +16568,38 @@ static void diActivityTextColorRestore(void) {
     }
     [gDIExpColored removeAllObjects];
 }
+/* 3.3.0: 展开颜色 —— 展开岛(放歌时)文字按「字体颜色」色表上色;
+   每轮按当前时间推进相位, 打开流光动态时颜色沿文字流动。 */
+static void diActivityTextColorApply(NSArray<UIView *> *targets) {
+    if (!gExpEcColors.count) return;
+    if (!gDIExpColored) gDIExpColored = [NSHashTable weakObjectsHashTable];
+    CGFloat phase = 0.0;
+    DIExpTextParams pp; diMruExpandTextParams(&pp);
+    if (pp.ecFlow) phase = (CGFloat)fmod(CFAbsoluteTimeGetCurrent() / 2.5, 1.0);
+    NSMutableArray<UILabel *> *labels = [NSMutableArray array];
+    NSMutableArray<UIView *> *stack = [NSMutableArray array];
+    for (UIView *t in targets) if (t) [stack addObject:t];
+    NSUInteger budget = 600;
+    while (stack.count && budget--) {
+        UIView *v = stack.lastObject; [stack removeLastObject];
+        if ([v isKindOfClass:UILabel.class]) {
+            UILabel *lb = (UILabel *)v;
+            if (lb.text.length || lb.attributedText.length) [labels addObject:lb];
+        }
+        for (UIView *c in v.subviews) [stack addObject:c];
+    }
+    for (UILabel *lb in labels) {
+        if (!objc_getAssociatedObject(lb, &kDIExpTextOrigKey)) {
+            NSMutableDictionary *m = [NSMutableDictionary dictionary];
+            m[@"color"] = lb.textColor ?: [UIColor whiteColor];
+            if (lb.attributedText.length) m[@"attr"] = [lb.attributedText copy];
+            objc_setAssociatedObject(lb, &kDIExpTextOrigKey, m, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        diApplyFlowColors(lb, gExpEcColors, phase);
+        [gDIExpColored addObject:lb];
+    }
+}
+
 /* ===== 2.8.93: 隐藏投送(AirPlay / 输出设备)按钮 =====
    用户圈的是展开岛右下角那颗投送按钮。它和歌词一样活在 MediaRemoteUI 的远程内容里,
    SpringBoard 侧只有一块门户画面, 拿不到按钮, 所以在 MRU 进程里做:
@@ -16865,8 +16935,9 @@ static void diActivityTextApply(UIView *root) {
         v.center = wantC;
         [gDIActivityTexts addObject:v];
     }
-    /* 2.8.88: 只摆位置/大小, 颜色一律保持系统原样 */
-    diActivityTextColorRestore();
+    /* 3.3.0: 开启「展开颜色」时按字体颜色给展开岛歌词上色, 否则保持系统原样 */
+    if (p.ecOn) diActivityTextColorApply(stable);
+    else diActivityTextColorRestore();
     static NSString *lastDump; static CFAbsoluteTime lastLogT;
     NSString *sig = [NSString stringWithFormat:@"%.0f_%.0f_%.0f_%@", p.x, p.y, p.scale * 100, dump];
     if (![sig isEqualToString:lastDump] || CFAbsoluteTimeGetCurrent() - lastLogT > 15.0) {
@@ -16943,7 +17014,9 @@ static void diActivityLayout(id self, SEL cmd) {
     @try {
         static CFAbsoluteTime tText;
         CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-        if (now - tText > 0.3) {
+        DIExpTextParams _pp; diMruExpandTextParams(&_pp);
+        CFTimeInterval gap = (_pp.ecOn && _pp.ecFlow) ? 0.06 : 0.3;
+        if (now - tText > gap) {
             UIViewController *vc = diActivityAncestorVC((UIView *)self);
             if (vc && vc.isViewLoaded) { tText = now; diActivityTextApply(vc.view); }
         }
