@@ -16568,6 +16568,7 @@ static void diActivityTextColorRestore(void) {
     }
     [gDIExpColored removeAllObjects];
 }
+static void diExpFlowTimerStart(void);
 /* 3.3.0: 展开颜色 —— 展开岛(放歌时)文字按「字体颜色」色表上色;
    每轮按当前时间推进相位, 打开流光动态时颜色沿文字流动。 */
 static void diActivityTextColorApply(NSArray<UIView *> *targets) {
