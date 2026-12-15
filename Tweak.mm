@@ -549,7 +549,7 @@ static char kBdSig;   /* 2.8.36: 边框色表签名, 呼吸动画只在色表变
 static BOOL diEnhBorderOn, diEnhAnimOn = YES;
 static double diEnhBorderW = 2.0, diEnhAnimScale = 8.0;
 static UIColor *diEnhColorA, *diEnhColorB;
-static char kDIEnhLayerKey, kDIEnhExpandKey;
+static char kDIEnhLayerKey;
 
 /* HEX 颜色解析: 支持 RRGGBB / #RRGGBB / RRGGBBAA */
 static UIColor *diColorFromHex(NSString *hex) {
@@ -7085,157 +7085,210 @@ static UIView *islandRoot(UIView *v) {
     return best;
 }
 
-/* 3.4.0: 灵动岛增强 —— 忠实移植「灵动岛增强 1.0」(HJFIslandEnhance) 的描边手法。
-   原插件逻辑(已反汇编确认):
-     · 形状 = HJFIECompactDoubleLobe 双叶贝塞尔(bezierPath + 8 段 addCurveToPoint
-       + addLineToPoint + addArcWithCenter(±π/2) + closePath), 全部几何严格线性于
-       宿主基准高度 base; 收起态画双叶, 展开态恢复系统外观。
-     · 描边 = CAGradientLayer(渐变) + CAShapeLayer 作 mask:
-          mask.path = 双叶 path, mask.strokeColor = 白, mask.lineWidth = max(1,base*0.046)*2,
-          mask.lineJoin = kCALineJoinRound, mask.contentsScale = 3, mask.fillColor = clear
-       渐变色被 stroke 形状裁出来 → 得到真正贴合轮廓的渐变描边。
-   本实现保留用户取色(DIEnhColorA/B)与粗细/动画设置, 但形状与描边手法按上面复刻。
-   归一化控制点由原插件 dylib 逐条浮点指令模拟得到(base=41, scale=1, spacing=0.6,
-   X=0, Y=0), 使用时乘以 base/41。 */
+/* ===== 3.5.0: 灵动岛增强 —— 忠实照搬 MrShi(com.niceios.mrshi) 的外框/内框实现 =====
+   反汇编 Mrshi.dylib 确认(它的 hook 注册表 + SBSystemApertureContainerView 的
+   layoutSubviews / _updateKeyLineStyle 两个 replacement), 它根本不自己造 layer,
+   而是给系统灵动岛容器自带的两个私有视图上色, 形状完全交给系统 → 天然贴合轮廓:
 
-/* 原插件双叶 path 的 13 个归一化控制点 (base=41)。两个循环 + line + arc 消费它们。 */
-static const CGPoint diEnhPts[13] = {
-    { 0.715121707, 1.000000000},{ 0.595574756, 1.000000000},
-    { 0.502368659, 1.258536585},{ 0.218292683, 1.258536585},
-    { 0.006755366, 1.258536585},{-0.186951220, 1.083065976},
-    {-0.186951220, 0.853292683},{-0.186951220, 0.693604390},
-    {-0.121706951, 0.560975610},{-0.036097561, 0.517560976},
-    {-0.018292683, 0.508536585},{-0.008048780, 0.505365854},
-    {-0.008048780, 0.500000000}
-};
-/* 循环1 用的另一组(下半), 原插件 sp+0x250 区, 归一化到 base=41 (unicorn 逐指令模拟)。 */
-static const CGPoint diEnhPtsLo[13] = {
-    { 0.000000000, 0.000000000},{ 0.595574756, 0.000000000},
-    { 0.502368659,-0.258536585},{ 0.218292683,-0.258536585},
-    { 0.006755366,-0.258536585},{-0.186951220,-0.083065976},
-    {-0.186951220, 0.146829268},{-0.186951220, 0.306512195},
-    {-0.121706951, 0.439024390},{-0.036097561, 0.482439024},
-    {-0.018292683, 0.491463415},{-0.008048780, 0.494634146},
-    {-0.008048780, 0.500000000}
-};
+     · 内框(inner):  在容器 layoutSubviews 里 KVC 取 "_contentClippingView",
+                     给它的 layer 设 borderWidth = innerwidth,
+                     borderColor  = innercolor.CGColor, allowsEdgeAntialiasing=YES。
+     · 外框(border): 在 _updateKeyLineStyle 里 KVC 取 "_lightBkgKeyLineView",
+                     setBackgroundColor = bordercolor; 并按 borderwidth/borderscale
+                     扩大 bounds、同步 cornerRadius。
+   开关: innercustom / bordercustom。收起/展开都是同一套(系统视图随形态自己变形)。
 
-/* 按原插件构造双叶 path, 再等比/非等比铺满到目标 bounds。
-   原插件把双叶画在独立 lobe layer(尺寸约 2*0.68base+base)里; 我们取其 bbox
-   后做 scale+translate 贴合宿主 bounds, 这样双叶造型不变形错位。 */
-static CGPathRef diEnhDoubleLobePath(CGRect bounds) {
-    CGFloat base = bounds.size.height;
-    CGFloat t = base / 41.0;
-    // 归一化点以 base=41 的局部系绘制: x∈[-0.187,0.715]*41, y∈[0,1.26]*41
-    // 先按 base 缩放, 再整体平移让形状落在 bounds 内(translation = ceil(base*0.68))
-    UIBezierPath *p = [UIBezierPath bezierPath];
-    CGPoint S = CGPointMake(base * 0.715121707, 0.0); // moveTo = (d9,d8) 缩放后
-    [p moveToPoint:S];
-    // 循环1: sp+0x250, 正向 4 段 (end/control 取自 diEnhPtsLo)
-    for (int i=0;i<4;i++) {
-        CGPoint cp1=CGPointMake(diEnhPtsLo[i+1].x*t*41, diEnhPtsLo[i+1].y*t*41);
-        CGPoint cp2=CGPointMake(diEnhPtsLo[i+2].x*t*41, diEnhPtsLo[i+2].y*t*41);
-        CGPoint end=CGPointMake(diEnhPtsLo[i+3].x*t*41, diEnhPtsLo[i+3].y*t*41);
-        [p addCurveToPoint:end controlPoint1:cp1 controlPoint2:cp2];
+   本插件用现有取色设置驱动:
+     DIEnhColorA → 外框色(bordercolor, 给 _lightBkgKeyLineView 背景)
+     DIEnhColorB → 内框色(innercolor, 给 _contentClippingView.layer.borderColor)
+     diEnhBorderW → 内框线宽(innerwidth) & 外框加粗系数
+   关闭 diEnhOn 时把两处恢复成系统默认(nil 背景 / 0 宽 border)。
+
+   关键: 两个私有 key 在不同 iOS 版本可能改名 → 运行时多候选探测, 找不到就静默跳过,
+   任何一步都 @try 包住, 绝不影响系统 layout 链(它是 hook 链, 抛异常会连累别人)。 */
+
+/* KVC 取视图: 按顺序尝试候选 key, 用 respondsToSelector:valueForKey 再 @try 兜底。 */
+static UIView *diEnhKVCView(id owner, NSArray<NSString *> *keys) {
+    if (!owner) return nil;
+    for (NSString *k in keys) {
+        if (!k.length) continue;
+        UIView *v = nil;
+        @try { v = [owner valueForKey:k]; } @catch (__unused NSException *e) { v = nil; }
+        if ([v isKindOfClass:UIView.class]) return v;
     }
-    // 循环2: sp+0x180, 反向 4 段 (取自 diEnhPts)
-    for (int i=0;i<4;i++) {
-        CGPoint cp1=CGPointMake(diEnhPts[4-i].x*t*41, diEnhPts[4-i].y*t*41);
-        CGPoint cp2=CGPointMake(diEnhPts[3-i].x*t*41, diEnhPts[3-i].y*t*41);
-        CGPoint end=CGPointMake(diEnhPts[2-i].x*t*41, diEnhPts[2-i].y*t*41);
-        [p addCurveToPoint:end controlPoint1:cp1 controlPoint2:cp2];
-    }
-    [p addLineToPoint:CGPointMake(0.0, base)];
-    [p addArcWithCenter:CGPointMake(0.0, base/2.0) radius:base/2.0
-             startAngle:M_PI_2 endAngle:-M_PI_2 clockwise:NO];
-    [p closePath];
-    CGFloat off = ceil(base * 0.68);
-    [p applyTransform:CGAffineTransformMakeTranslation(off, off)];
-    CGPathRef raw = p.CGPath;
-    CGRect bb = CGPathGetBoundingBox(raw);
-    if (bb.size.width < 1 || bb.size.height < 1) return raw;
-    CGFloat m = 2.0; // 描边留边, 避免被 layer 边界裁掉
-    CGFloat sx = (bounds.size.width  - 2*m) / bb.size.width;
-    CGFloat sy = (bounds.size.height - 2*m) / bb.size.height;
-    CGAffineTransform tr = CGAffineTransformMakeTranslation(-bb.origin.x, -bb.origin.y);
-    tr = CGAffineTransformConcat(tr, CGAffineTransformMakeScale(sx, sy));
-    tr = CGAffineTransformConcat(tr, CGAffineTransformMakeTranslation(bounds.origin.x + m, bounds.origin.y + m));
-    CGMutablePathRef out = CGPathCreateMutable();
-    CGPathAddPath(out, &tr, raw);
-    UIBezierPath *wp = [UIBezierPath bezierPathWithCGPath:out];
-    CGPathRelease(out);
-    return wp.CGPath; // autorelease, 与展开态分支一致
+    return nil;
 }
 
-static void diEnhBorderApply(UIView *host) {
-    UIView *root = islandRoot(host) ?: host;
-    if (!root) return;
-    CAGradientLayer *gl = objc_getAssociatedObject(root, &kDIEnhLayerKey);
-    if (!diEnhBorderOn) {
-        if (gl) { [gl removeFromSuperlayer]; objc_setAssociatedObject(root, &kDIEnhLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
-        objc_setAssociatedObject(root, &kDIEnhExpandKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        return;
-    }
-    CGRect b = root.layer.bounds;
-    CGFloat base = b.size.height;
-    BOOL expanded = b.size.width > 250.0 || base > 110.0;
-    if (!gl) {
-        gl = [CAGradientLayer layer];
-        gl.frame = b;
-        gl.startPoint = CGPointMake(0.0, 0.0);
-        gl.endPoint = CGPointMake(1.0, 1.0);
-        gl.zPosition = 1200;
-        CAShapeLayer *mask = [CAShapeLayer layer];
-        mask.fillColor = [UIColor clearColor].CGColor;
-        mask.strokeColor = [UIColor whiteColor].CGColor;
-        mask.lineJoin = kCALineJoinRound;      // 原插件: 圆角连接, 边框不出现尖角
-        mask.contentsScale = 3.0;              // 原插件: 高分屏描边清晰
-        gl.mask = mask;
-        [root.layer addSublayer:gl];
-        objc_setAssociatedObject(root, &kDIEnhLayerKey, gl, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    gl.frame = b;
-    gl.colors = @[(id)diEnhColorA.CGColor, (id)diEnhColorB.CGColor];
-    gl.opacity = 1.0;
-    CAShapeLayer *mask = (CAShapeLayer *)gl.mask;
-    if ([mask isKindOfClass:CAShapeLayer.class]) {
-        mask.frame = b;
-        // 原插件线宽公式 max(1,base*0.046)*2, 再叠加用户"边框粗细"设置
-        CGFloat w0 = MAX(1.0, base * 0.046) * 2.0;
-        CGFloat w = w0 * (diEnhBorderW / 2.0); // diEnhBorderW 默认 2 => 原公式
-        if (w < 0.5) w = 0.5;
-        CGPathRef path;
-        if (expanded) {
-            // 展开态: 贴合大卡片的圆角矩形轮廓(同一套渐变描边手法)
-            CGFloat inset = w/2.0 + 1.0;
-            CGRect inner = CGRectInset(b, inset, inset);
-            if (inner.size.width < 4 || inner.size.height < 4) inner = CGRectInset(b, 1, 1);
-            path = [UIBezierPath bezierPathWithRoundedRect:inner
-                              cornerRadius:MAX(6.0, inner.size.height/2.0)].CGPath;
-        } else {
-            // 收起态: 原插件双叶形状(铺满宿主 bounds)
-            path = diEnhDoubleLobePath(b);
+static NSArray<NSString *> *diEnhClipKeys(void) {
+    return @[@"_contentClippingView", @"contentClippingView", @"_clippingView"];
+}
+static NSArray<NSString *> *diEnhKeyLineKeys(void) {
+    return @[@"_lightBkgKeyLineView", @"_lightBackgroundKeyLineView",
+             @"lightBkgKeyLineView", @"_keyLineView", @"_keylineView"];
+}
+
+/* 还原默认值(开关关闭时调用) —— 只清我们自己上过的色, 不碰别的插件。 */
+static void diEnhRestore(UIView *container) {
+    if (!container) return;
+    @try {
+        UIView *clip = diEnhKVCView(container, diEnhClipKeys());
+        if (clip) {
+            CALayer *lay = clip.layer;
+            lay.borderWidth = 0.0;
+            lay.borderColor = nil;
+            lay.allowsEdgeAntialiasing = NO;
         }
-        mask.path = path;
-        mask.lineWidth = w;
-        mask.strokeColor = [UIColor whiteColor].CGColor;
-        mask.fillColor = [UIColor clearColor].CGColor;
-    }
-    [CATransaction commit];
-
-    NSNumber *last = objc_getAssociatedObject(root, &kDIEnhExpandKey);
-    objc_setAssociatedObject(root, &kDIEnhExpandKey, @(expanded), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (diEnhAnimOn && last && last.boolValue != expanded && diEnhAnimScale > 0) {
-        CGFloat from = 1.0 - diEnhAnimScale / 100.0;
-        CABasicAnimation *an = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
-        an.fromValue = @(from);
-        an.toValue = @1.0;
-        an.duration = expanded ? 0.45 : 0.32;
-        an.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
-        [gl addAnimation:an forKey:@"diEnhBorderShape"];
-    }
+        UIView *kl = diEnhKVCView(container, diEnhKeyLineKeys());
+        if (kl) {
+            NSNumber *marked = objc_getAssociatedObject(kl, &kDIEnhLayerKey);
+            if (marked && marked.boolValue) {
+                kl.backgroundColor = nil;
+                kl.layer.cornerRadius = 0.0;
+                objc_setAssociatedObject(kl, &kDIEnhLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+        }
+    } @catch (__unused NSException *e) {}
 }
+
+/* 内框: 对应 Mrshi 的 layoutSubviews replacement 里 innercustom 分支。 */
+static void diEnhApplyInner(UIView *container) {
+    if (!container) return;
+    UIView *clip = diEnhKVCView(container, diEnhClipKeys());
+    static BOOL logged = NO;
+    if (!logged) {
+        logged = YES;
+        RLog(@"[灵动岛增强] 内框视图 _contentClippingView: %@", clip ? @"命中" : @"未命中(尝试类名兜底)");
+    }
+    if (!clip) {
+        /* key 改名兜底: 在容器子树里找类名含 Clipping 的 UIView */
+        NSMutableArray *q = [NSMutableArray arrayWithObject:container]; int b = 80;
+        while (q.count && b-- > 0) {
+            UIView *n = q.firstObject; [q removeObjectAtIndex:0];
+            NSString *cn = NSStringFromClass(n.class);
+            if (n != container && ([cn rangeOfString:@"Clipping" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
+                clip = n; break;
+            }
+            [q addObjectsFromArray:n.subviews];
+        }
+    }
+    if (!clip) return;
+    CALayer *lay = clip.layer;
+    CGFloat w = (CGFloat)diEnhBorderW;   // 默认 2 => 2pt 内描边
+    if (w < 0.3) w = 0.3;
+    if (w > 8) w = 8;
+    lay.borderWidth = w;
+    lay.borderColor = (diEnhColorB ?: [UIColor colorWithRed:0.65 green:0.30 blue:1.0 alpha:1.0]).CGColor;
+    lay.allowsEdgeAntialiasing = YES;
+}
+
+/* 外框: 对应 Mrshi 的 _updateKeyLineStyle replacement 里 bordercustom 分支。
+   keyline 是系统自带的"关键线"视图(MTMaterialView), 给它背景上色即得到贴轮廓的外框。 */
+static void diEnhApplyOuter(UIView *container) {
+    if (!container) return;
+    UIView *kl = diEnhKVCView(container, diEnhKeyLineKeys());
+    static BOOL logged = NO;
+    if (!logged) {
+        logged = YES;
+        RLog(@"[灵动岛增强] 外框视图 _lightBkgKeyLineView: %@", kl ? @"命中" : @"未命中(尝试类名兜底)");
+    }
+    if (!kl) {
+        /* key 改名兜底: 找类名含 KeyLine 的 UIView */
+        NSMutableArray *q = [NSMutableArray arrayWithObject:container]; int b = 80;
+        while (q.count && b-- > 0) {
+            UIView *n = q.firstObject; [q removeObjectAtIndex:0];
+            NSString *cn = NSStringFromClass(n.class);
+            if (n != container && ([cn rangeOfString:@"KeyLine" options:NSCaseInsensitiveSearch].location != NSNotFound
+                                   || [cn rangeOfString:@"Keyline" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
+                kl = n; break;
+            }
+            [q addObjectsFromArray:n.subviews];
+        }
+    }
+    if (!kl) return;
+    UIColor *c = diEnhColorA ?: [UIColor colorWithRed:0.10 green:0.72 blue:1.00 alpha:1.0];
+    kl.backgroundColor = c;
+    /* 外框lineJoin走圆角: keyline 自身已有圆角, 这里同步一个足够大的 cornerRadius,
+       让填充色严格贴着胶囊轮廓, 不会出现方角溢出。 */
+    CGFloat radius = (kl.bounds.size.width < kl.bounds.size.height
+                      ? kl.bounds.size.width : kl.bounds.size.height) / 2.0;
+    if (radius > 0.5) kl.layer.cornerRadius = radius;
+    objc_setAssociatedObject(kl, &kDIEnhLayerKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+/* 统一入口: 给某个容器应用外框+内框(在 hook 里传 self=SBSystemApertureContainerView)。 */
+static void diEnhBorderApply(UIView *container) {
+    if (!container) return;
+    if (!diEnhBorderOn) { @try { diEnhRestore(container); } @catch (...) {} return; }
+    @try { diEnhApplyInner(container); } @catch (__unused NSException *e) {}
+    @try { diEnhApplyOuter(container); } @catch (__unused NSException *e) {}
+}
+
+/* 从任意 host 找它所属的 SBSystemApertureContainerView(主动刷新用; hook 里直接用 self)。
+   先查自身/父链, 再向下 BFS 兜底(日志里 host 常是 SAUIElementView, 容器在其上层)。 */
+static UIView *diEnhFindContainer(UIView *host) {
+    if (!host) return nil;
+    Class C = NSClassFromString(@"SBSystemApertureContainerView");
+    if (!C) return nil;
+    for (UIView *p = host; p; p = p.superview) {
+        if ([p isKindOfClass:C]) return p;
+    }
+    NSMutableArray *q = [NSMutableArray arrayWithObject:host];
+    int budget = 120;
+    while (q.count && budget-- > 0) {
+        UIView *n = q.firstObject; [q removeObjectAtIndex:0];
+        if (n != host && [n isKindOfClass:C]) return n;
+        [q addObjectsFromArray:n.subviews];
+    }
+    // 同窗口内兜底找第一个可见容器
+    UIWindow *w = host.window;
+    if (w) {
+        NSMutableArray *wq = [NSMutableArray arrayWithObject:w]; int b2 = 240;
+        while (wq.count && b2-- > 0) {
+            UIView *n = wq.firstObject; [wq removeObjectAtIndex:0];
+            if ([n isKindOfClass:C] && !n.hidden && n.bounds.size.width > 40) return n;
+            [wq addObjectsFromArray:n.subviews];
+        }
+    }
+    return nil;
+}
+static void diEnhBorderApplyFromHost(UIView *host) {
+    UIView *c = diEnhFindContainer(host);
+    if (c) diEnhBorderApply(c);
+}
+
+/* ===== hook SBSystemApertureContainerView: layoutSubviews(内框) + _updateKeyLineStyle(外框) =====
+   与 Mrshi 完全相同的挂载点。用 MSHookMessageEx 装, 与已有的 diHostPubLayout 链式共存。 */
+static void (*gDIEnhOrigLayout)(id, SEL) = NULL;
+static void (*gDIEnhOrigKeyLine)(id, SEL) = NULL;
+
+static void diEnhHookedLayout(id self, SEL _cmd) {
+    if (gDIEnhOrigLayout) gDIEnhOrigLayout(self, _cmd);
+    @try { diEnhBorderApply((UIView *)self); } @catch (__unused NSException *e) {}
+}
+static void diEnhHookedKeyLine(id self, SEL _cmd) {
+    if (gDIEnhOrigKeyLine) gDIEnhOrigKeyLine(self, _cmd);
+    /* 系统刚重算完 keyline 样式, 这里覆盖背景色正是 Mrshi 的做法(不会被随后系统再刷掉)。 */
+    @try { diEnhBorderApply((UIView *)self); } @catch (__unused NSException *e) {}
+}
+
+static void diEnhInstallHooks(void) {
+    static BOOL done;
+    if (done) return;
+    Class c = NSClassFromString(@"SBSystemApertureContainerView");
+    if (!c) return;
+    SEL lay = @selector(layoutSubviews);
+    if (class_getInstanceMethod(c, lay)) {
+        MSHookMessageEx(c, lay, (IMP)diEnhHookedLayout, (IMP *)&gDIEnhOrigLayout);
+    }
+    SEL kl = NSSelectorFromString(@"_updateKeyLineStyle");
+    if (class_getInstanceMethod(c, kl)) {
+        MSHookMessageEx(c, kl, (IMP)diEnhHookedKeyLine, (IMP *)&gDIEnhOrigKeyLine);
+    }
+    done = YES;
+    RLog(@"[灵动岛增强] 外框/内框 hook 已装 (layout=%@ keyline=%@)",
+         gDIEnhOrigLayout ? @"有" : @"无", gDIEnhOrigKeyLine ? @"有" : @"无");
+}
+
 
 static void attach(UIView *host) {
     if (!host || host.bounds.size.width < 2 || host.bounds.size.height < 2) return;
@@ -8381,8 +8434,8 @@ static void updateHost(UIView *host) {
             objc_setAssociatedObject(host.window, &kLastUpd, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             updateSingleVideo(host.window);
         }
-        /* 3.3.3: 灵动岛增强描边/动画(与视频层同一节流窗口) */
-        diEnhBorderApply(host);
+        /* 3.5.0: 灵动岛增强描边/动画(与视频层同一节流窗口); hook 也会实时触发, 这里是兜底刷新 */
+        diEnhBorderApplyFromHost(host);
         /* 2.2.6: 通知样式(文字颜色上色/关闭时恢复 + 通知岛判定)
            流光需要持续重绘 → 取 0.06s(约 16fps) 让文字真正流动; 不流光时 0.3s 足够 */
         {
@@ -14301,7 +14354,7 @@ static void colorChanged(CFNotificationCenterRef, void *, CFStringRef, const voi
         for (UIView *h in hostTable) {
             if (!h.window || h.isHidden || h.bounds.size.width < 2) continue;
             applyNotifyStyle(h);
-            diEnhBorderApply(h);
+            diEnhBorderApplyFromHost(h);
         }
         /* 2.2.21: 实时重刷锁屏卡片外观 + 宽度(不用注销) */
         diRestyleAllLockPlatters();
@@ -20555,8 +20608,11 @@ __attribute__((constructor)) static void init(void) {
                 refreshAll(); installKnownHosts();
                 /* 2.9.55: 17 专用形态播报(16 不装) */
                 diHostPubInstall();
+                /* 3.5.0: 灵动岛增强 外框/内框 hook(MrShi 同款挂载点) */
+                @try { diEnhInstallHooks(); } @catch (...) {}
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
-                               dispatch_get_main_queue(), ^{ @try { diHostPubInstall(); } @catch (...) {} });
+                               dispatch_get_main_queue(), ^{ @try { diHostPubInstall(); } @catch (...) {}
+                                   @try { diEnhInstallHooks(); } @catch (...) {} });
                 diStartFlowTicker(); // 流光常驻驱动(岛静止时也能流动)
                 diStartBarFlowTicker(); // 2.5.11: 横条流光心跳(与文字同一套相位驱动)
                 /* 3.1.74: 星空开关 —— 启动后延迟应用(等清风岛星空视图挂载) */
