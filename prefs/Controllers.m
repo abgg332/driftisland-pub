@@ -5104,43 +5104,39 @@ static void diOpenHomeBarPickWindow(void) {
 - (void)diBannerApply:(UIButton *)btn on:(BOOL)on {
     if (!btn) return;
     BOOL power = (btn.tag == 9101);
-    UIColor *accent = power ? [UIColor colorWithRed:0.15 green:0.80 blue:0.44 alpha:1.0]
-                            : [UIColor colorWithRed:0.30 green:0.60 blue:1.00 alpha:1.0];
+    UIColor *accent = power ? [UIColor colorWithRed:0.10 green:0.72 blue:0.38 alpha:1.0]
+                            : [UIColor colorWithRed:0.22 green:0.52 blue:0.96 alpha:1.0];
     UIView *glow = [btn.superview viewWithTag:btn.tag + 100];
+    /* 3.2.6: 开关中间保持与背景同色(透明透出卡片渐变), 只给图标着色;
+       光晕层在按钮背后(环形描边 + 阴影), 呼吸扩散。 */
+    btn.backgroundColor = [UIColor clearColor];
     if (on) {
-        btn.backgroundColor = accent;
-        btn.tintColor = [UIColor whiteColor];
-        btn.layer.shadowColor = accent.CGColor;
-        btn.layer.shadowOpacity = 0.65;
-        btn.layer.shadowRadius = 12;
-        btn.layer.shadowOffset = CGSizeZero;
+        btn.tintColor = accent;
+        btn.layer.borderColor = [accent colorWithAlphaComponent:0.45].CGColor;
+        btn.layer.borderWidth = 1.5;
         glow.hidden = NO;
-        glow.backgroundColor = [accent colorWithAlphaComponent:0.55];
+        CAShapeLayer *ring = (CAShapeLayer *)[glow.layer.sublayers firstObject];
+        ring.strokeColor = [accent colorWithAlphaComponent:0.75].CGColor;
+        glow.layer.shadowColor = accent.CGColor;
+        glow.layer.shadowOpacity = 0.85;
+        glow.layer.shadowRadius = 14;
+        glow.layer.shadowOffset = CGSizeZero;
         if (![glow.layer animationForKey:@"diBreatheOpacity"]) {
             CABasicAnimation *op = [CABasicAnimation animationWithKeyPath:@"opacity"];
-            op.fromValue = @0.22; op.toValue = @0.85;
+            op.fromValue = @0.25; op.toValue = @1.0;
             op.duration = 1.5; op.autoreverses = YES; op.repeatCount = HUGE_VALF;
             op.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
             [glow.layer addAnimation:op forKey:@"diBreatheOpacity"];
             CABasicAnimation *sc = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
-            sc.fromValue = @0.90; sc.toValue = @1.12;
+            sc.fromValue = @0.94; sc.toValue = @1.10;
             sc.duration = 1.5; sc.autoreverses = YES; sc.repeatCount = HUGE_VALF;
             sc.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
             [glow.layer addAnimation:sc forKey:@"diBreatheScale"];
         }
-        if (![btn.layer animationForKey:@"diGlowPulse"]) {
-            CABasicAnimation *sp = [CABasicAnimation animationWithKeyPath:@"shadowOpacity"];
-            sp.fromValue = @0.25; sp.toValue = @0.85;
-            sp.duration = 1.5; sp.autoreverses = YES; sp.repeatCount = HUGE_VALF;
-            sp.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-            [btn.layer addAnimation:sp forKey:@"diGlowPulse"];
-        }
     } else {
-        btn.backgroundColor = [UIColor colorWithWhite:0.42 alpha:0.50];
-        btn.tintColor = [UIColor colorWithWhite:0.80 alpha:0.75];
-        btn.layer.shadowOpacity = 0.0;
-        btn.layer.shadowRadius = 0.0;
-        [btn.layer removeAnimationForKey:@"diGlowPulse"];
+        btn.tintColor = [UIColor colorWithWhite:0.55 alpha:0.85];
+        btn.layer.borderColor = [UIColor colorWithWhite:0.45 alpha:0.22].CGColor;
+        btn.layer.borderWidth = 1.5;
         glow.hidden = YES;
         [glow.layer removeAllAnimations];
     }
@@ -5181,9 +5177,9 @@ static void diOpenHomeBarPickWindow(void) {
     gl.cornerCurve = kCACornerCurveContinuous;
     gl.startPoint = CGPointMake(0.0, 0.2);
     gl.endPoint = CGPointMake(1.0, 0.85);
-    gl.colors = @[(id)[UIColor colorWithRed:0.16 green:0.25 blue:0.82 alpha:1.0].CGColor,
-                  (id)[UIColor colorWithRed:0.47 green:0.16 blue:0.90 alpha:1.0].CGColor,
-                  (id)[UIColor colorWithRed:0.95 green:0.19 blue:0.52 alpha:1.0].CGColor];
+    gl.colors = @[(id)[UIColor colorWithRed:0.86 green:0.92 blue:1.00 alpha:1.0].CGColor,
+                  (id)[UIColor colorWithRed:0.92 green:0.88 blue:1.00 alpha:1.0].CGColor,
+                  (id)[UIColor colorWithRed:1.00 green:0.89 blue:0.95 alpha:1.0].CGColor];
     [card.layer addSublayer:gl];
 
     CGFloat cw = card.bounds.size.width;
@@ -5208,7 +5204,7 @@ static void diOpenHomeBarPickWindow(void) {
     UIButton *title = [UIButton buttonWithType:UIButtonTypeCustom];
     title.frame = CGRectMake(textX, 41, textW, 28);
     [title setTitle:@"Custom made" forState:UIControlStateNormal];
-    [title setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [title setTitleColor:[UIColor colorWithRed:0.10 green:0.12 blue:0.18 alpha:1.0] forState:UIControlStateNormal];
     title.titleLabel.font = [UIFont systemFontOfSize:19 weight:UIFontWeightBold];
     title.titleLabel.adjustsFontSizeToFitWidth = YES;
     title.titleLabel.minimumScaleFactor = 0.75;
@@ -5220,7 +5216,7 @@ static void diOpenHomeBarPickWindow(void) {
     UIButton *welcome = [UIButton buttonWithType:UIButtonTypeCustom];
     welcome.frame = CGRectMake(textX, 69, textW, 20);
     [welcome setTitle:[self diWelcomeText] forState:UIControlStateNormal];
-    [welcome setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.85] forState:UIControlStateNormal];
+    [welcome setTitleColor:[UIColor colorWithWhite:0.36 alpha:1.0] forState:UIControlStateNormal];
     welcome.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightRegular];
     welcome.titleLabel.adjustsFontSizeToFitWidth = YES;
     welcome.titleLabel.minimumScaleFactor = 0.75;
@@ -5241,7 +5237,7 @@ static void diOpenHomeBarPickWindow(void) {
         lab.text = c[@"title"];
         lab.textAlignment = NSTextAlignmentCenter;
         lab.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
-        lab.textColor = [UIColor colorWithWhite:1.0 alpha:0.95];
+        lab.textColor = [UIColor colorWithWhite:0.30 alpha:1.0];
         lab.userInteractionEnabled = NO;
         [card addSubview:lab];
 
@@ -5259,11 +5255,20 @@ static void diOpenHomeBarPickWindow(void) {
         [btn addTarget:self action:@selector(diBannerToggleTap:) forControlEvents:UIControlEventTouchUpInside];
         btn.accessibilityLabel = c[@"title"];
 
-        UIView *glow = [[UIView alloc] initWithFrame:CGRectInset(btn.frame, -7, -7)];
+        /* 3.2.6: 背发光 —— 环形光晕层, 中间镂空保持与渐变背景同色 */
+        UIView *glow = [[UIView alloc] initWithFrame:CGRectInset(btn.frame, -2, -2)];
         glow.tag = tag + 100;
-        glow.layer.cornerRadius = btnW / 2.0 + 7;
-        glow.layer.cornerCurve = kCACornerCurveContinuous;
-        glow.backgroundColor = [UIColor colorWithRed:0.2 green:0.7 blue:0.5 alpha:0.45];
+        glow.backgroundColor = [UIColor clearColor];
+        glow.layer.shadowOffset = CGSizeZero;
+        glow.layer.shadowRadius = 14;
+        CAShapeLayer *ring = [CAShapeLayer layer];
+        ring.frame = glow.bounds;
+        UIBezierPath *ringPath = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(glow.bounds, 4, 4)];
+        ring.path = ringPath.CGPath;
+        ring.fillColor = [UIColor clearColor].CGColor;
+        ring.lineWidth = 5.0;
+        ring.strokeColor = [UIColor clearColor].CGColor;
+        [glow.layer addSublayer:ring];
         glow.userInteractionEnabled = NO;
         glow.hidden = YES;
         [card addSubview:glow];
