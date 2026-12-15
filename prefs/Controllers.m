@@ -4889,11 +4889,21 @@ static void diOpenHomeBarPickWindow(void) {
 - (BOOL)diLoadNotifyFXBundle {
     static BOOL loaded = NO;
     if (loaded && NSClassFromString(@"o2DynamicRootListController")) return YES;
-    NSArray *cands = @[
+    NSMutableArray *cands = [NSMutableArray array];
+    /* 3.2.1: 从「已经成功加载」的 preference bundle 反推真实 PreferenceBundles 目录。
+       roothide 的路径是 /var/containers/Bundle/Application/.jbroot-<hash>/Library/PreferenceBundles,
+       hash 前缀无法硬编码 —— 必须动态推导, 否则 bundleWithPath 永远返回 nil, 类无法注册。 */
+    for (NSBundle *lb in [NSBundle allBundles]) {
+        NSString *bp = [lb bundlePath];
+        NSRange r = [bp rangeOfString:@"PreferenceBundles"];
+        if (r.location == NSNotFound) continue;
+        NSString *dir = [bp substringToIndex:NSMaxRange(r)];
+        [cands addObject:[dir stringByAppendingPathComponent:@"xc.lzsxcl.dynamicPrefs.bundle"]];
+    }
+    [cands addObjectsFromArray:@[
         @"/var/jb/Library/PreferenceBundles/xc.lzsxcl.dynamicPrefs.bundle",          /* rootless */
-        @"/Library/PreferenceBundles/xc.lzsxcl.dynamicPrefs.bundle",                 /* roothide / rootful */
-        @"/var/containers/Bundle/Application/.jbroot/Library/PreferenceBundles/xc.lzsxcl.dynamicPrefs.bundle"
-    ];
+        @"/Library/PreferenceBundles/xc.lzsxcl.dynamicPrefs.bundle"                  /* rootful 兜底 */
+    ]];
     for (NSString *p in cands) {
         NSBundle *b = [NSBundle bundleWithPath:p];
         if (!b) continue;

@@ -37,8 +37,14 @@ shutil.copy2(vendor / 'xc.lzsxcl.dynamic.dylib', dylib)
 shutil.copy2(vendor / 'xc.lzsxcl.dynamic.plist', tweaks / 'xc.lzsxcl.dynamic.plist')
 shutil.copytree(vendor / 'xc.lzsxcl.dynamicPrefs.bundle',
                 prefs / 'xc.lzsxcl.dynamicPrefs.bundle', dirs_exist_ok=True)
-# 注意: 不装 PreferenceLoader 的 xc.lzsxcl.dynamicPrefs.plist —— 避免设置根列表多出独立入口;
-# 设置页完全由「灵动背景 → 灵动上岛」入口手动 load bundle 后 push。
+# 装原包 PreferenceLoader plist —— 让设置 App 启动时自动 load bundle, 注册
+# o2DynamicRootListController 及其自定义 cell(o2SwitchCell/o2SliderCell/o2ColorCell)。
+# 这是原包设置项能正常显示/生效的必要条件(100% 保真); 之前漏装导致「页面未找到」。
+prefs_loader = lib / 'PreferenceLoader/Preferences'
+prefs_loader.mkdir(parents=True, exist_ok=True)
+shutil.copy2(vendor / 'xc.lzsxcl.dynamicPrefs.plist',
+             prefs_loader / 'xc.lzsxcl.dynamicPrefs.plist')
+print('noticefx: PreferenceLoader plist installed')
 
 OLD = b'@loader_path/.jbroot/usr/lib/libsubstrate.dylib'
 NEW = b'/var/jb/usr/lib/libsubstrate.dylib'
