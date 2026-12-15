@@ -1017,6 +1017,11 @@ static Class diStepSliderClass(void) {
 - (void)diRebuildGrid;
 - (void)diEditWelcomeTapped:(id)sender;
 - (void)diGridCardTap:(UIButton *)btn;
+/* 3.2.5: 九宫格改版 —— 顶部渐变卡片(左图标欢迎语/右总开关+日志呼吸按钮)、工具列表 */
+- (UIView *)diMakeGridBannerWidth:(CGFloat)w;
+- (void)diBannerToggleTap:(UIButton *)btn;
+- (void)diBannerApply:(UIButton *)btn on:(BOOL)on;
+- (void)diToolRowTap:(UIButton *)btn;
 @end
 
 static BOOL diGridPicked = NO; // 网格选中标记: 主页据此刷新按钮标题
@@ -4960,14 +4965,11 @@ static void diOpenHomeBarPickWindow(void) {
 /* 3.2.3: 九宫格补齐「总开关 / 跳转 / 日志开关 / 版本号」——与原版列表功能一致。
    kind: page=跳转子页 / switch=开关(key,def) / action=按钮(action 方法名) */
 - (NSArray *)diGridItems {
-    NSArray *colors = @[[UIColor systemGreenColor],
-                        [UIColor systemBlueColor], [UIColor systemIndigoColor], [UIColor systemPinkColor],
+    NSArray *colors = @[[UIColor systemBlueColor], [UIColor systemIndigoColor], [UIColor systemPinkColor],
                         [UIColor systemPurpleColor], [UIColor systemOrangeColor], [UIColor systemGreenColor],
                         [UIColor systemTealColor], [UIColor systemBlueColor], [UIColor systemPinkColor],
-                        [UIColor systemPurpleColor], [UIColor systemOrangeColor], [UIColor systemGreenColor],
-                        [UIColor systemBlueColor], [UIColor systemTealColor], [UIColor systemIndigoColor]];
+                        [UIColor systemPurpleColor], [UIColor systemOrangeColor], [UIColor systemGreenColor]];
     NSArray *raw = @[
-        @{@"title":@"总开关",     @"icon":@"power",                    @"kind":@"switch", @"key":@"enabled", @"def":@NO},
         @{@"title":@"灵动背景",   @"icon":@"sparkles",                  @"kind":@"page",   @"value":@"DILingdongBackgroundPage"},
         @{@"title":@"灵动通知",   @"icon":@"bell.badge.fill",            @"kind":@"page",   @"value":@"o2DynamicRootListController"},
         @{@"title":@"文字颜色",   @"icon":@"textformat",                @"kind":@"page",   @"value":@"DITextStylePage"},
@@ -4980,9 +4982,6 @@ static void diOpenHomeBarPickWindow(void) {
         @{@"title":@"组件隐藏",   @"icon":@"square.grid.2x2",           @"kind":@"page",   @"value":@"DIWidgetHidePage"},
         @{@"title":@"原生播放",   @"icon":@"play.circle.fill",          @"kind":@"page",   @"value":@"DIPlayerEntryPage"},
         @{@"title":@"录屏轨迹",   @"icon":@"scribble.variable",         @"kind":@"page",   @"value":@"DIRecordingTrailEmbeddedPage314"},
-        @{@"title":@"跳转素材目录", @"icon":@"folder.fill",              @"kind":@"action", @"action":@"openMaterialDir"},
-        @{@"title":@"跳转帧率目录", @"icon":@"folder.badge.gearshape",    @"kind":@"action", @"action":@"openFrameDir"},
-        @{@"title":@"日志开关",   @"icon":@"doc.text.fill",             @"kind":@"switch", @"key":@"logging", @"def":@NO},
     ];
     NSMutableArray *out = [NSMutableArray array];
     for (NSUInteger i = 0; i < raw.count; i++) {
@@ -5102,6 +5101,193 @@ static void diOpenHomeBarPickWindow(void) {
     }
 }
 
+- (void)diBannerApply:(UIButton *)btn on:(BOOL)on {
+    if (!btn) return;
+    BOOL power = (btn.tag == 9101);
+    UIColor *accent = power ? [UIColor colorWithRed:0.15 green:0.80 blue:0.44 alpha:1.0]
+                            : [UIColor colorWithRed:0.30 green:0.60 blue:1.00 alpha:1.0];
+    UIView *glow = [btn.superview viewWithTag:btn.tag + 100];
+    if (on) {
+        btn.backgroundColor = accent;
+        btn.tintColor = [UIColor whiteColor];
+        btn.layer.shadowColor = accent.CGColor;
+        btn.layer.shadowOpacity = 0.65;
+        btn.layer.shadowRadius = 12;
+        btn.layer.shadowOffset = CGSizeZero;
+        glow.hidden = NO;
+        glow.backgroundColor = [accent colorWithAlphaComponent:0.55];
+        if (![glow.layer animationForKey:@"diBreatheOpacity"]) {
+            CABasicAnimation *op = [CABasicAnimation animationWithKeyPath:@"opacity"];
+            op.fromValue = @0.22; op.toValue = @0.85;
+            op.duration = 1.5; op.autoreverses = YES; op.repeatCount = HUGE_VALF;
+            op.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+            [glow.layer addAnimation:op forKey:@"diBreatheOpacity"];
+            CABasicAnimation *sc = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+            sc.fromValue = @0.90; sc.toValue = @1.12;
+            sc.duration = 1.5; sc.autoreverses = YES; sc.repeatCount = HUGE_VALF;
+            sc.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+            [glow.layer addAnimation:sc forKey:@"diBreatheScale"];
+        }
+        if (![btn.layer animationForKey:@"diGlowPulse"]) {
+            CABasicAnimation *sp = [CABasicAnimation animationWithKeyPath:@"shadowOpacity"];
+            sp.fromValue = @0.25; sp.toValue = @0.85;
+            sp.duration = 1.5; sp.autoreverses = YES; sp.repeatCount = HUGE_VALF;
+            sp.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+            [btn.layer addAnimation:sp forKey:@"diGlowPulse"];
+        }
+    } else {
+        btn.backgroundColor = [UIColor colorWithWhite:0.42 alpha:0.50];
+        btn.tintColor = [UIColor colorWithWhite:0.80 alpha:0.75];
+        btn.layer.shadowOpacity = 0.0;
+        btn.layer.shadowRadius = 0.0;
+        [btn.layer removeAnimationForKey:@"diGlowPulse"];
+        glow.hidden = YES;
+        [glow.layer removeAllAnimations];
+    }
+}
+
+- (void)diBannerToggleTap:(UIButton *)btn {
+    NSString *key = (btn.tag == 9101) ? @"enabled" : @"logging";
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
+    id pv = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key, (__bridge CFStringRef)kDomain));
+    BOOL now = pv ? ![pv boolValue] : YES;
+    CFPreferencesSetAppValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)@(now), (__bridge CFStringRef)kDomain);
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
+    postReload();
+    [self diBannerApply:btn on:now];
+    [UIView animateWithDuration:0.14 animations:^{
+        btn.transform = CGAffineTransformMakeScale(0.92, 0.92);
+    } completion:^(BOOL finished) {
+        [UIView animateWithDuration:0.28 animations:^{
+            btn.transform = CGAffineTransformIdentity;
+        }];
+    }];
+    diStep(@"[布局325] 顶部按钮 %@=%d", key, now);
+}
+
+/* 3.2.5: 顶部渐变功能卡片 —— 左: 插件图标 + Custom made + 欢迎语;
+   右: 总开关 / 日志 两个圆形图标按钮, 开启高亮 + 呼吸发光, 关闭灰色。 */
+- (UIView *)diMakeGridBannerWidth:(CGFloat)W {
+    CGFloat H = 138.0;
+    UIView *card = [[UIView alloc] initWithFrame:CGRectMake(16, 0, W - 32, H)];
+    card.backgroundColor = [UIColor clearColor];
+    card.layer.cornerRadius = 22;
+    card.layer.cornerCurve = kCACornerCurveContinuous;
+    card.clipsToBounds = YES;
+
+    CAGradientLayer *gl = [CAGradientLayer layer];
+    gl.frame = card.bounds;
+    gl.cornerRadius = 22;
+    gl.cornerCurve = kCACornerCurveContinuous;
+    gl.startPoint = CGPointMake(0.0, 0.2);
+    gl.endPoint = CGPointMake(1.0, 0.85);
+    gl.colors = @[(id)[UIColor colorWithRed:0.16 green:0.25 blue:0.82 alpha:1.0].CGColor,
+                  (id)[UIColor colorWithRed:0.47 green:0.16 blue:0.90 alpha:1.0].CGColor,
+                  (id)[UIColor colorWithRed:0.95 green:0.19 blue:0.52 alpha:1.0].CGColor];
+    [card.layer addSublayer:gl];
+
+    CGFloat cw = card.bounds.size.width;
+    UIImage *iconImg = nil;
+    NSBundle *b = [NSBundle bundleForClass:self.class];
+    NSString *p = [b pathForResource:@"icon_hd" ofType:@"png"] ?: [b pathForResource:@"icon" ofType:@"png"];
+    if (p) iconImg = [UIImage imageWithContentsOfFile:p];
+    UIImageView *icon = [[UIImageView alloc] initWithFrame:CGRectMake(14, (H - 52) / 2.0, 52, 52)];
+    icon.image = iconImg;
+    icon.contentMode = UIViewContentModeScaleAspectFill;
+    icon.layer.cornerRadius = 13;
+    icon.layer.cornerCurve = kCACornerCurveContinuous;
+    icon.clipsToBounds = YES;
+    icon.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.22];
+    [card addSubview:icon];
+
+    CGFloat btnW = 54.0, btnGap = 14.0, rightPad = 14.0;
+    CGFloat ctl1X = cw - rightPad - btnW * 2 - btnGap;
+    CGFloat textX = 14 + 52 + 10;
+    CGFloat textW = MAX(60.0, ctl1X - textX - 8);
+
+    UIButton *title = [UIButton buttonWithType:UIButtonTypeCustom];
+    title.frame = CGRectMake(textX, 41, textW, 28);
+    [title setTitle:@"Custom made" forState:UIControlStateNormal];
+    [title setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    title.titleLabel.font = [UIFont systemFontOfSize:19 weight:UIFontWeightBold];
+    title.titleLabel.adjustsFontSizeToFitWidth = YES;
+    title.titleLabel.minimumScaleFactor = 0.75;
+    title.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+    [title addTarget:self action:@selector(diToggleGridMode:) forControlEvents:UIControlEventTouchUpInside];
+    title.accessibilityHint = @"点击切换布局";
+    [card addSubview:title];
+
+    UIButton *welcome = [UIButton buttonWithType:UIButtonTypeCustom];
+    welcome.frame = CGRectMake(textX, 69, textW, 20);
+    [welcome setTitle:[self diWelcomeText] forState:UIControlStateNormal];
+    [welcome setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.85] forState:UIControlStateNormal];
+    welcome.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightRegular];
+    welcome.titleLabel.adjustsFontSizeToFitWidth = YES;
+    welcome.titleLabel.minimumScaleFactor = 0.75;
+    welcome.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+    [welcome addTarget:self action:@selector(diEditWelcomeTapped:) forControlEvents:UIControlEventTouchUpInside];
+    welcome.accessibilityHint = @"点击修改欢迎语";
+    [card addSubview:welcome];
+
+    NSArray *ctls = @[
+        @{@"title":@"总开关", @"icon":@"power",          @"key":@"enabled", @"tag":@9101},
+        @{@"title":@"日志",   @"icon":@"doc.text.fill",  @"key":@"logging", @"tag":@9102},
+    ];
+    CGFloat ctlTop = (H - (16 + 6 + btnW)) / 2.0;
+    for (NSUInteger i = 0; i < ctls.count; i++) {
+        NSDictionary *c = ctls[i];
+        CGFloat cx = cw - rightPad - btnW - (ctls.count - 1 - i) * (btnW + btnGap);
+        UILabel *lab = [[UILabel alloc] initWithFrame:CGRectMake(cx - 8, ctlTop, btnW + 16, 16)];
+        lab.text = c[@"title"];
+        lab.textAlignment = NSTextAlignmentCenter;
+        lab.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+        lab.textColor = [UIColor colorWithWhite:1.0 alpha:0.95];
+        lab.userInteractionEnabled = NO;
+        [card addSubview:lab];
+
+        NSInteger tag = [c[@"tag"] integerValue];
+        UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
+        btn.frame = CGRectMake(cx, ctlTop + 22, btnW, btnW);
+        btn.layer.cornerRadius = btnW / 2.0;
+        btn.layer.cornerCurve = kCACornerCurveContinuous;
+        btn.clipsToBounds = NO;
+        btn.tag = tag;
+        UIImage *img = [UIImage systemImageNamed:c[@"icon"]] ?: [UIImage systemImageNamed:@"power"];
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:22 weight:UIImageSymbolWeightSemibold];
+        img = [img imageByApplyingSymbolConfiguration:cfg];
+        [btn setImage:img forState:UIControlStateNormal];
+        [btn addTarget:self action:@selector(diBannerToggleTap:) forControlEvents:UIControlEventTouchUpInside];
+        btn.accessibilityLabel = c[@"title"];
+
+        UIView *glow = [[UIView alloc] initWithFrame:CGRectInset(btn.frame, -7, -7)];
+        glow.tag = tag + 100;
+        glow.layer.cornerRadius = btnW / 2.0 + 7;
+        glow.layer.cornerCurve = kCACornerCurveContinuous;
+        glow.backgroundColor = [UIColor colorWithRed:0.2 green:0.7 blue:0.5 alpha:0.45];
+        glow.userInteractionEnabled = NO;
+        glow.hidden = YES;
+        [card addSubview:glow];
+        [card addSubview:btn];
+
+        CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
+        id pv = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)((NSString *)c[@"key"]), (__bridge CFStringRef)kDomain));
+        BOOL on = pv ? [pv boolValue] : NO;
+        [self diBannerApply:btn on:on];
+    }
+    return card;
+}
+
+- (void)diToolRowTap:(UIButton *)btn {
+    NSString *act = (btn.tag == 9501) ? @"openMaterialDir" : @"openFrameDir";
+    SEL sel = NSSelectorFromString(act);
+    if (sel && [self respondsToSelector:sel]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+        [self performSelector:sel];
+#pragma clang diagnostic pop
+    }
+}
+
 - (void)diRebuildGrid {
     UIScrollView *sv = objc_getAssociatedObject(self, "diGridScroll");
     if (!sv) return;
@@ -5112,14 +5298,13 @@ static void diOpenHomeBarPickWindow(void) {
     if (W < 10) W = [UIScreen mainScreen].bounds.size.width;
     objc_setAssociatedObject(self, "diGridBuiltW", @(W), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
-    UIView *header = [self diMakeHomeHeaderWidth:W];
-    header.frame = CGRectMake(0, 0, W, 150.0);
-    [sv addSubview:header];
+    UIView *banner = [self diMakeGridBannerWidth:W];
+    [sv addSubview:banner];
 
     CGFloat margin = 16.0, gap = 12.0, ch = 112.0;
     NSInteger cols = 3;
     CGFloat cw = floor((W - margin * 2 - gap * (cols - 1)) / cols);
-    CGFloat top = 156.0;
+    CGFloat top = 152.0;
     for (NSUInteger i = 0; i < items.count; i++) {
         NSDictionary *it = items[i];
         NSInteger r = (NSInteger)(i / cols), c = (NSInteger)(i % cols);
@@ -5156,30 +5341,78 @@ static void diOpenHomeBarPickWindow(void) {
         lb.textColor = [UIColor labelColor];
         lb.userInteractionEnabled = NO;
         [card addSubview:lb];
-
-        NSString *kind = it[@"kind"] ?: @"page";
-        /* 3.2.3: 开关卡片 —— 画一个只读 UISwitch 反映当前值, 点击卡片整体切换 */
-        if ([kind isEqualToString:@"switch"]) {
-            UISwitch *sw = [[UISwitch alloc] initWithFrame:CGRectZero];
-            [sw sizeToFit];
-            CGSize ss = sw.bounds.size;
-            sw.frame = CGRectMake((cw - ss.width) / 2, CGRectGetMaxY(lb.frame) + 7, ss.width, ss.height);
-            sw.tag = (NSInteger)i;
-            sw.userInteractionEnabled = NO;  /* 点击交给卡片按钮统一处理 */
-            NSString *key = it[@"key"];
-            BOOL def = [it[@"def"] boolValue];
-            CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
-            id pv = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key, (__bridge CFStringRef)kDomain));
-            sw.on = pv ? [pv boolValue] : def;
-            [card addSubview:sw];
-        }
         [sv addSubview:card];
     }
     NSInteger rows = (NSInteger)((items.count + cols - 1) / cols);
     CGFloat gridBottom = top + rows * (ch + gap);
 
+    /* 3.2.5: 工具分组 —— 普通列表样式(图三): 白色圆角卡片 2 行 + 底部目录说明 */
+    CGFloat toolsTitleTop = gridBottom + 4;
+    UILabel *toolsTitle = [[UILabel alloc] initWithFrame:CGRectMake(32, toolsTitleTop, W - 64, 18)];
+    toolsTitle.text = @"工具";
+    toolsTitle.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    toolsTitle.textColor = [UIColor secondaryLabelColor];
+    [sv addSubview:toolsTitle];
+
+    CGFloat rowH = 58.0, toolCardTop = toolsTitleTop + 24;
+    UIView *toolCard = [[UIView alloc] initWithFrame:CGRectMake(margin, toolCardTop, W - margin * 2, rowH * 2)];
+    toolCard.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+    toolCard.layer.cornerRadius = 16;
+    toolCard.layer.cornerCurve = kCACornerCurveContinuous;
+    toolCard.clipsToBounds = YES;
+    [sv addSubview:toolCard];
+
+    NSArray *tools = @[
+        @{@"title":@"跳转素材目录", @"icon":@"folder.fill",             @"tint":[UIColor systemGreenColor],  @"tag":@9501},
+        @{@"title":@"跳转帧率目录", @"icon":@"folder.badge.gearshape",  @"tint":[UIColor systemOrangeColor], @"tag":@9502},
+    ];
+    for (NSUInteger i = 0; i < tools.count; i++) {
+        NSDictionary *t = tools[i];
+        UIButton *row = [UIButton buttonWithType:UIButtonTypeCustom];
+        row.frame = CGRectMake(0, i * rowH, toolCard.bounds.size.width, rowH);
+        row.tag = [t[@"tag"] integerValue];
+        [row addTarget:self action:@selector(diToolRowTap:) forControlEvents:UIControlEventTouchUpInside];
+        UIColor *tint = t[@"tint"];
+        UIView *ibg = [[UIView alloc] initWithFrame:CGRectMake(14, (rowH - 36) / 2.0, 36, 36)];
+        ibg.backgroundColor = [tint colorWithAlphaComponent:0.16];
+        ibg.layer.cornerRadius = 10;
+        ibg.layer.cornerCurve = kCACornerCurveContinuous;
+        ibg.userInteractionEnabled = NO;
+        UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake((36 - 20) / 2.0, (36 - 20) / 2.0, 20, 20)];
+        iv.image = [UIImage systemImageNamed:t[@"icon"]] ?: [UIImage systemImageNamed:@"folder.fill"];
+        iv.contentMode = UIViewContentModeScaleAspectFit;
+        iv.tintColor = tint;
+        [ibg addSubview:iv];
+        [row addSubview:ibg];
+        UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(62, 0, row.bounds.size.width - 74, rowH)];
+        lb.text = t[@"title"];
+        lb.font = [UIFont systemFontOfSize:17 weight:UIFontWeightMedium];
+        lb.textColor = [UIColor labelColor];
+        lb.userInteractionEnabled = NO;
+        [row addSubview:lb];
+        [toolCard addSubview:row];
+        if (i > 0) {
+            UIView *sep = [[UIView alloc] initWithFrame:CGRectMake(62, i * rowH, toolCard.bounds.size.width - 62, 1.0 / MAX(1.0, [UIScreen mainScreen].scale))];
+            sep.backgroundColor = [UIColor separatorColor];
+            sep.userInteractionEnabled = NO;
+            [toolCard addSubview:sep];
+        }
+    }
+
+    CGFloat footTop = toolCardTop + rowH * 2 + 8;
+    UILabel *dir1 = [[UILabel alloc] initWithFrame:CGRectMake(32, footTop, W - 64, 17)];
+    dir1.text = @"视频素材目录：/var/mobile/灵动岛";
+    dir1.font = [UIFont systemFontOfSize:12];
+    dir1.textColor = [UIColor secondaryLabelColor];
+    [sv addSubview:dir1];
+    UILabel *dir2 = [[UILabel alloc] initWithFrame:CGRectMake(32, footTop + 18, W - 64, 17)];
+    dir2.text = @"频谱帧率素材目录：/var/mobile/灵动岛/帧率素材";
+    dir2.font = [UIFont systemFontOfSize:12];
+    dir2.textColor = [UIColor secondaryLabelColor];
+    [sv addSubview:dir2];
+
     /* 3.2.3: 九宫格底部版本号 —— 与原版列表底部一致(引用语 + 版本号) */
-    CGFloat vTop = gridBottom + 16;
+    CGFloat vTop = footTop + 18 + 17 + 22;
     UILabel *quote = [[UILabel alloc] initWithFrame:CGRectMake(16, vTop, W - 32, 22)];
     quote.text = @"敬过往，爱当下，向未来。--By独白";
     quote.textAlignment = NSTextAlignmentCenter;
