@@ -199,11 +199,13 @@
 			<array>
 				<string>图标色</string>
 				<string>自选色</string>
+				<string>渐变色</string>
 			</array>
 			<key>validValues</key>
 			<array>
 				<string>0</string>
 				<string>1</string>
+				<string>2</string>
 			</array>
 		</dict>
 		<dict>
@@ -219,6 +221,34 @@
 			<string>TimerCustomColor</string>
 			<key>label</key>
 			<string>倒计时自选颜色</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>xc.lzsxcl.dynamic.prefs.changed</string>
+			<key>cell</key>
+			<string>o2ColorCell</string>
+			<key>default</key>
+			<string>0A84FF</string>
+			<key>defaults</key>
+			<string>xc.lzsxcl.dynamic.prefs</string>
+			<key>key</key>
+			<string>TimerGradColorA</string>
+			<key>label</key>
+			<string>倒计时渐变起色</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>xc.lzsxcl.dynamic.prefs.changed</string>
+			<key>cell</key>
+			<string>o2ColorCell</string>
+			<key>default</key>
+			<string>BF5AF2</string>
+			<key>defaults</key>
+			<string>xc.lzsxcl.dynamic.prefs</string>
+			<key>key</key>
+			<string>TimerGradColorB</string>
+			<key>label</key>
+			<string>倒计时渐变终色</string>
 		</dict>
 		<dict>
 			<key>PostNotification</key>

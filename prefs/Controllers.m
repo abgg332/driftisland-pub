@@ -4485,7 +4485,11 @@ static NSArray *diHomeBarPresets(void) {
             diStep(@"配色: 模式已切到「固定颜色」");
         }
     }
+    /* 3.2.13: 灵动岛增强的边框/发光取色 → 立即通知(colorchanged 无节流),
+       以前走 postReload 有 0.15s 合并 + SpringBoard 侧 0.18s 防抖, 改色总慢半拍。 */
+    BOOL enh = [self.prefKey containsString:@"Enh"] || [self.prefKeyB containsString:@"Enh"];
     if (fx) diPostFxTune();     /* 特效色: 只让 SpringBoard 重读特效参数 */
+    else if (enh) diColorChangedNotify();
     else postReload();
 }
 

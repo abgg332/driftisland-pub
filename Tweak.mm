@@ -7277,6 +7277,22 @@ static BOOL diEnhIsMusicContainer(UIView *container) {
         for (UIView *c in v.subviews) [vs addObject:c];
     }
     BOOL res = (hasAlbum && (hasAudio || hasAlbumAnim));
+    if (!res) {
+        /* 3.2.13: 结构判定未命中时退回 3.2.11 的 CALayerHost 满高判定(之前证明有效) */
+        NSMutableArray<CALayer *> *stack = [NSMutableArray arrayWithObject:container.layer];
+        int guard = 0;
+        while (stack.count && guard++ < 400) {
+            CALayer *l = stack.firstObject; [stack removeObjectAtIndex:0];
+            for (CALayer *sub in l.sublayers) {
+                if ([NSStringFromClass(sub.class) containsString:@"CALayerHost"]) {
+                    CGSize bs = sub.bounds.size;
+                    if (bs.height >= 150.0 && bs.width >= 120.0) { res = YES; break; }
+                }
+                [stack addObject:sub];
+            }
+            if (res) break;
+        }
+    }
     sCache = container; sRes = res; sT = now; sSz = hs;
     return res;
 }
@@ -7311,11 +7327,30 @@ static void diEnhApplyShadow(UIView *container) {
         objc_setAssociatedObject(container, &kDIEnhShadowLayerKey, backer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(container, &kDIEnhShadowSigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    /* 每次确认归属: 系统重排层级/重建父层后 backer 可能已不在最底 */
-    if (backer.superlayer != parent || parent.sublayers.firstObject != backer) {
-        [parent insertSublayer:backer atIndex:0];
+    /* 3.2.13: 3.2.12 的 index 0 + zPosition -1000 会被同父层的不透明层盖住导致完全看不见;
+       回到 3.2.11 证明可见的"插在 container.layer 正下方", 同时每次统一检查位置
+       (系统重排/重建父层后把它甩出或排到 container 之上时重新插回) → 修复切换多次消失。 */
+    if (backer.superlayer != parent) {
+        [parent insertSublayer:backer below:container.layer];
+    } else {
+        NSArray<CALayer *> *subs = parent.sublayers;
+        NSUInteger bi = [subs indexOfObject:backer];
+        NSUInteger ci = [subs indexOfObject:container.layer];
+        if (bi == NSNotFound || (ci != NSNotFound && bi > ci)) {
+            [parent insertSublayer:backer below:container.layer];
+        }
     }
-    backer.zPosition = -1000.0;
+    backer.zPosition = container.layer.zPosition - 1.0;
+    {
+        static int sLogged = 0;
+        if (sLogged < 3) {
+            sLogged++;
+            RLog(@"[灵动岛增强] 背部发光: 已挂 parent=%@ idx=%lu/%lu z=%.1f",
+                 NSStringFromClass(parent.class),
+                 (unsigned long)[parent.sublayers indexOfObject:backer],
+                 (unsigned long)parent.sublayers.count, (double)backer.zPosition);
+        }
+    }
 
     CGRect r = [container.layer convertRect:container.layer.bounds toLayer:parent];
     if (r.size.width < 8 || r.size.height < 8) { backer.hidden = YES; return; }
@@ -7445,6 +7480,145 @@ static void diEnhInstallHooks(void) {
     done = YES;
     RLog(@"[灵动岛增强] hook 已装 (layout=%@ keyline=%@)",
          gDIEnhOrigLayout ? @"有" : @"无", gDIEnhOrigKeyLine ? @"有" : @"无");
+}
+
+/* ===== 3.2.13: 灵动通知倒计时渐变 =====
+   内嵌的原版通知特效里倒计时是 O2POTimerView(一个 CAShapeLayer 画圆环 + 进度 strokeEnd)。
+   颜色由它的 TimerColorMode 决定; 这里加第三种模式「渐变色」(值 2):
+   把原 shapeLayer 从视图层里取出, 作为 CAGradientLayer 的 mask(只取其 alpha),
+   原 shapeLayer 的 path/strokeEnd 更新照常生效, 颜色换成我们设置的 A→B 渐变。
+   模式不是 2 时还原原状(恢复原 strokeColor 与标签颜色)。
+   设置键在 xc.lzsxcl.dynamic.prefs: TimerColorMode / TimerGradColorA / TimerGradColorB
+   (后两个是本版在它的设置页 Root.plist 里新增的取色项)。 */
+
+static char kDITimerGradKey;
+static NSHashTable *diTimerViews;
+
+static id diTimerPref(NSString *key) {
+    CFPreferencesAppSynchronize(CFSTR("xc.lzsxcl.dynamic.prefs"));
+    return CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key,
+                                                       CFSTR("xc.lzsxcl.dynamic.prefs")));
+}
+
+static BOOL diTimerGradientOn(void) {
+    id v = diTimerPref(@"TimerColorMode");
+    NSInteger m = [v respondsToSelector:@selector(integerValue)] ? [v integerValue] : 0;
+    return m == 2;
+}
+
+static void diTimerApplyGradient(UIView *v) {
+    if (!v) return;
+    if (!diTimerViews) diTimerViews = [NSHashTable weakObjectsHashTable];
+    if (![diTimerViews containsObject:v]) [diTimerViews addObject:v];
+
+    CAShapeLayer *sl = nil;
+    @try {
+        id sv = [v valueForKey:@"shapeLayer"];
+        if ([sv isKindOfClass:NSClassFromString(@"CAShapeLayer")]) sl = (CAShapeLayer *)sv;
+    } @catch (__unused NSException *e) {}
+    if (!sl) return;
+
+    CAGradientLayer *grad = objc_getAssociatedObject(v, &kDITimerGradKey);
+    if (!diTimerGradientOn()) {
+        if (grad) {
+            if (grad.mask == sl) grad.mask = nil;
+            [grad removeFromSuperlayer];
+            if (sl.superlayer != v.layer) [v.layer addSublayer:sl];
+            @try {
+                id col = [v valueForKey:@"strokeColor"];
+                if ([col isKindOfClass:UIColor.class]) {
+                    sl.strokeColor = ((UIColor *)col).CGColor;
+                    id lbl = [v valueForKey:@"countLabel"];
+                    if ([lbl isKindOfClass:UILabel.class]) ((UILabel *)lbl).textColor = (UIColor *)col;
+                }
+            } @catch (__unused NSException *e) {}
+            objc_setAssociatedObject(v, &kDITimerGradKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return;
+    }
+    UIColor *ca = diColorFromHex(diTimerPref(@"TimerGradColorA")) ?: [UIColor colorWithRed:0.00 green:0.78 blue:1.00 alpha:1.0];
+    UIColor *cb = diColorFromHex(diTimerPref(@"TimerGradColorB")) ?: [UIColor colorWithRed:0.55 green:0.30 blue:1.00 alpha:1.0];
+    if (!grad) {
+        grad = [CAGradientLayer layer];
+        grad.startPoint = CGPointMake(0.0, 0.0);
+        grad.endPoint = CGPointMake(1.0, 1.0);
+        objc_setAssociatedObject(v, &kDITimerGradKey, grad, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (sl.superlayer) [sl removeFromSuperlayer];
+    if (grad.superlayer != v.layer) [v.layer addSublayer:grad];
+    grad.zPosition = 50.0;
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    grad.frame = v.layer.bounds;
+    grad.colors = @[(id)ca.CGColor, (id)cb.CGColor];
+    if (grad.mask != sl) grad.mask = sl;
+    sl.strokeColor = UIColor.whiteColor.CGColor;   /* 遮罩只取 alpha */
+    [CATransaction commit];
+}
+
+static void diTimerReapplyAll(void) {
+    if (!diTimerViews) return;
+    for (UIView *v in [diTimerViews allObjects]) {
+        @try { diTimerApplyGradient(v); } @catch (__unused NSException *e) {}
+    }
+    /* 兜底: 扫一遍窗口里现存的 O2POTimerView(hook 装得晚时补上) */
+    Class C = NSClassFromString(@"O2POTimerView");
+    if (!C) return;
+    for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
+        if (![sc isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *w in ((UIWindowScene *)sc).windows) {
+            NSMutableArray *q = [NSMutableArray arrayWithObject:w];
+            int budget = 200;
+            while (q.count && budget-- > 0) {
+                UIView *n = q.firstObject; [q removeObjectAtIndex:0];
+                if ([n isKindOfClass:C]) { @try { diTimerApplyGradient(n); } @catch (__unused NSException *e) {} }
+                [q addObjectsFromArray:n.subviews];
+            }
+        }
+    }
+}
+
+static BOOL diClassOwnsMethod(Class c, SEL sel) {
+    unsigned int n = 0;
+    Method *ms = class_copyMethodList(c, &n);
+    BOOL found = NO;
+    for (unsigned int i = 0; i < n; i++) {
+        if (method_getName(ms[i]) == sel) { found = YES; break; }
+    }
+    if (ms) free(ms);
+    return found;
+}
+
+static void (*gDITimerOrigLayout)(id, SEL) = NULL;
+static void (*gDITimerOrigSetStroke)(id, SEL, id) = NULL;
+
+static void diTimerHookedLayout(id self, SEL _cmd) {
+    if (gDITimerOrigLayout) gDITimerOrigLayout(self, _cmd);
+    @try { diTimerApplyGradient((UIView *)self); } @catch (__unused NSException *e) {}
+}
+static void diTimerHookedSetStroke(id self, SEL _cmd, id color) {
+    if (gDITimerOrigSetStroke) gDITimerOrigSetStroke(self, _cmd, color);
+    @try { diTimerApplyGradient((UIView *)self); } @catch (__unused NSException *e) {}
+}
+
+static void diTimerInstallHooks(void) {
+    static BOOL done;
+    if (done) return;
+    Class c = NSClassFromString(@"O2POTimerView");
+    if (!c) return;
+    SEL lay = @selector(layoutSubviews);
+    if (diClassOwnsMethod(c, lay))
+        MSHookMessageEx(c, lay, (IMP)diTimerHookedLayout, (IMP *)&gDITimerOrigLayout);
+    SEL ss = NSSelectorFromString(@"setStrokeColor:");
+    if (diClassOwnsMethod(c, ss))
+        MSHookMessageEx(c, ss, (IMP)diTimerHookedSetStroke, (IMP *)&gDITimerOrigSetStroke);
+    done = YES;
+    RLog(@"[灵动通知] 倒计时渐变 hook 已装 (layout=%@ stroke=%@)",
+         gDITimerOrigLayout ? @"有" : @"无", gDITimerOrigSetStroke ? @"有" : @"无");
+}
+
+static void diTimerPrefsChanged(CFNotificationCenterRef c, void *obs, CFStringRef name,
+                                const void *obj, CFDictionaryRef info) {
+    dispatch_async(dispatch_get_main_queue(), ^{ @try { diTimerReapplyAll(); } @catch (...) {} });
 }
 
 static void attach(UIView *host) {
@@ -11822,6 +11996,7 @@ static BOOL lastLoggedEnabled = -1;
 static void refreshAll(void) {
     refreshPrefs();
     diEnhReapplyAll();
+    diTimerReapplyAll();
     if (enabled != lastLoggedEnabled) { DLog(@"总开关状态: %@, 声音=永远关闭", enabled ? @"开" : @"关"); lastLoggedEnabled = enabled; }
     /* 2.7.0: 设置页一改壁纸(开关/素材/静音/位置), 这里立刻重建 */
     [[DIWallpaperView shared] reload];
@@ -14509,6 +14684,8 @@ static void prefsChanged(CFNotificationCenterRef, void *, CFStringRef, const voi
 static void colorChanged(CFNotificationCenterRef, void *, CFStringRef, const void *, CFDictionaryRef) {
     dispatch_async(dispatch_get_main_queue(), ^{
         refreshPrefs();
+        @try { diEnhReapplyAll(); } @catch (__unused NSException *e) {}
+        @try { diTimerReapplyAll(); } @catch (__unused NSException *e) {}
         for (UIView *h in hostTable) {
             if (!h.window || h.isHidden || h.bounds.size.width < 2) continue;
             applyNotifyStyle(h);
@@ -20768,9 +20945,16 @@ __attribute__((constructor)) static void init(void) {
                 diHostPubInstall();
                 /* 3.5.0: 灵动岛增强 外框/内框 hook(MrShi 同款挂载点) */
                 @try { diEnhInstallHooks(); } @catch (...) {}
+                @try { diTimerInstallHooks(); } @catch (...) {}
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
                                dispatch_get_main_queue(), ^{ @try { diHostPubInstall(); } @catch (...) {}
-                                   @try { diEnhInstallHooks(); } @catch (...) {} });
+                                   @try { diEnhInstallHooks(); } @catch (...) {}
+                                   @try { diTimerInstallHooks(); } @catch (...) {}
+                                   @try { diTimerReapplyAll(); } @catch (...) {} });
+                for (int ts : {1, 2, 5})
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)ts * NSEC_PER_SEC),
+                                   dispatch_get_main_queue(), ^{ @try { diTimerInstallHooks(); } @catch (...) {}
+                                       @try { diTimerReapplyAll(); } @catch (...) {} });
                 diStartFlowTicker(); // 流光常驻驱动(岛静止时也能流动)
                 diStartBarFlowTicker(); // 2.5.11: 横条流光心跳(与文字同一套相位驱动)
                 /* 3.1.74: 星空开关 —— 启动后延迟应用(等清风岛星空视图挂载) */
@@ -20801,6 +20985,10 @@ __attribute__((constructor)) static void init(void) {
                 CFNotificationSuspensionBehaviorDeliverImmediately);
             CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
                 colorChanged, CFSTR("com.abgg332.driftisland.colorchanged"), NULL,
+                CFNotificationSuspensionBehaviorDeliverImmediately);
+            /* 3.2.13: 灵动通知设置页(倒计时渐变模式/颜色)改动即时刷新倒计时 */
+            CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
+                diTimerPrefsChanged, CFSTR("xc.lzsxcl.dynamic.prefs.changed"), NULL,
                 CFNotificationSuspensionBehaviorDeliverImmediately);
             CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
                 diPreviewNotify, CFSTR("com.abgg332.driftisland.preview"), NULL,
