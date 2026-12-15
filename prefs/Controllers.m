@@ -4909,8 +4909,16 @@ static void diOpenHomeBarPickWindow(void) {
         if (!b) continue;
         NSError *err = nil;
         BOOL ok = [b loadAndReturnError:&err];
-        diStep(@"灵动上岛 bundle: %@ load=%d err=%@", p, ok, err.localizedDescription);
-        if (ok && NSClassFromString(@"o2DynamicRootListController")) { loaded = YES; return YES; }
+        diStep(@"灵动通知 bundle: %@ load=%d err=%@", p, ok, err.localizedDescription);
+        /* 3.2.4: 去掉独立插件入口后不再依赖 PreferenceLoader 预先 load。
+           NSBundle load 失败时直接 dlopen bundle 可执行文件兜底。 */
+        if (!ok) {
+            NSString *ep = [b executablePath];
+            void *h = ep.length ? dlopen(ep.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL) : NULL;
+            const char *de = dlerror();
+            diStep(@"灵动通知 dlopen %@ → %p err=%s", ep, h, de ? de : "");
+        }
+        if (NSClassFromString(@"o2DynamicRootListController")) { loaded = YES; return YES; }
     }
     return NSClassFromString(@"o2DynamicRootListController") != nil;
 }

@@ -37,14 +37,18 @@ shutil.copy2(vendor / 'xc.lzsxcl.dynamic.dylib', dylib)
 shutil.copy2(vendor / 'xc.lzsxcl.dynamic.plist', tweaks / 'xc.lzsxcl.dynamic.plist')
 shutil.copytree(vendor / 'xc.lzsxcl.dynamicPrefs.bundle',
                 prefs / 'xc.lzsxcl.dynamicPrefs.bundle', dirs_exist_ok=True)
-# 装原包 PreferenceLoader plist —— 让设置 App 启动时自动 load bundle, 注册
-# o2DynamicRootListController 及其自定义 cell(o2SwitchCell/o2SliderCell/o2ColorCell)。
-# 这是原包设置项能正常显示/生效的必要条件(100% 保真); 之前漏装导致「页面未找到」。
+# 3.2.4: 不再装原包 PreferenceLoader plist —— 否则「越狱插件」列表会多出一个
+# 名为 dynamic 的独立设置入口。设置页仅由漂流岛内的「灵动通知」通过
+# DiLoadNotifyFXBundle 手动 load 本 bundle 后进入。
+# 同时删掉 bundle 内旧式 entry.plist(里面同样带 label=dynamic, 避免被插件管理器扫出)。
 prefs_loader = lib / 'PreferenceLoader/Preferences'
-prefs_loader.mkdir(parents=True, exist_ok=True)
-shutil.copy2(vendor / 'xc.lzsxcl.dynamicPrefs.plist',
-             prefs_loader / 'xc.lzsxcl.dynamicPrefs.plist')
-print('noticefx: PreferenceLoader plist installed')
+stale_plist = prefs_loader / 'xc.lzsxcl.dynamicPrefs.plist'
+if stale_plist.exists():
+    stale_plist.unlink()
+bundle_entry = prefs / 'xc.lzsxcl.dynamicPrefs.bundle/entry.plist'
+if bundle_entry.exists():
+    bundle_entry.unlink()
+print('noticefx: standalone preference entry removed (3.2.4)')
 
 OLD = b'@loader_path/.jbroot/usr/lib/libsubstrate.dylib'
 NEW = b'/var/jb/usr/lib/libsubstrate.dylib'
