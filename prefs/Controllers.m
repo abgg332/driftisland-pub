@@ -5109,38 +5109,40 @@ static void diOpenHomeBarPickWindow(void) {
     UIColor *accent = power ? [UIColor colorWithRed:0.10 green:0.78 blue:0.42 alpha:1.0]
                             : [UIColor colorWithRed:0.22 green:0.55 blue:1.00 alpha:1.0];
     UIView *glow = [btn.superview viewWithTag:btn.tag + 100];
-    UIView *spin = [btn.superview viewWithTag:btn.tag + 200];
-    /* 3.2.8: 拟态按钮基底 —— 与卡片同色系的半透明实体 + 高光描边 + 向下投影;
-       中间透出背景色, 有凸起质感; 开启时图标用饱和主题色, 不再被白色高光冲淡。 */
-    btn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:(on ? 0.26 : 0.30)];
+    /* 3.2.9: 拟态按钮底盘 —— 不透明浅色实体(与卡片同色系), 这样背面的光晕只在按钮
+       背后外缘透出, 不会糊在按钮表面; 中间保持实体质感。 */
+    btn.backgroundColor = [UIColor colorWithRed:0.955 green:0.958 blue:0.985 alpha:1.0];
     btn.layer.borderWidth = 1.0;
-    btn.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.80].CGColor;
+    btn.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.90].CGColor;
     btn.layer.shadowColor = [UIColor colorWithRed:0.30 green:0.24 blue:0.46 alpha:1.0].CGColor;
     btn.layer.shadowOpacity = 0.22;
     btn.layer.shadowRadius = 6;
     btn.layer.shadowOffset = CGSizeMake(3, 5);
     for (CALayer *l in btn.layer.sublayers) {
-        if ([l isKindOfClass:[CAGradientLayer class]]) l.opacity = 0.50;
+        if ([l isKindOfClass:[CAGradientLayer class]]) l.opacity = 0.55;
     }
+    UIView *iconView = btn.imageView;
+    [btn.layer removeAnimationForKey:@"diIconGlowRim"];
+    [iconView.layer removeAnimationForKey:@"diIconBreath"];
     if (on) {
         btn.tintColor = accent;
         glow.hidden = NO;
         CAShapeLayer *ring = (CAShapeLayer *)[glow.layer.sublayers firstObject];
-        ring.strokeColor = [accent colorWithAlphaComponent:0.55].CGColor;
+        ring.strokeColor = [accent colorWithAlphaComponent:0.60].CGColor;
         glow.layer.shadowColor = accent.CGColor;
-        glow.layer.shadowOpacity = 0.55;
-        glow.layer.shadowRadius = 18;
+        glow.layer.shadowOpacity = 0.60;
+        glow.layer.shadowRadius = 16;
         glow.layer.shadowOffset = CGSizeZero;
-        glow.layer.opacity = 0.70;
-        /* 3.2.8: 背面发光呼吸 —— 只用光晕透明度/模糊半径平缓呼吸, 不做缩放 */
+        glow.layer.opacity = 0.75;
+        /* 3.2.9: 背面发光呼吸 —— 按钮背后的光晕透明度/模糊半径缓慢呼吸, 不缩放 */
         if (![glow.layer animationForKey:@"diGlowBreath"]) {
             CABasicAnimation *op = [CABasicAnimation animationWithKeyPath:@"opacity"];
-            op.fromValue = @0.28; op.toValue = @1.0;
+            op.fromValue = @0.30; op.toValue = @1.0;
             op.duration = 1.8; op.autoreverses = YES; op.repeatCount = HUGE_VALF;
             op.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
             [glow.layer addAnimation:op forKey:@"diGlowBreath"];
             CABasicAnimation *sr = [CABasicAnimation animationWithKeyPath:@"shadowRadius"];
-            sr.fromValue = @10; sr.toValue = @26;
+            sr.fromValue = @9; sr.toValue = @24;
             sr.duration = 1.8; sr.autoreverses = YES; sr.repeatCount = HUGE_VALF;
             sr.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
             [glow.layer addAnimation:sr forKey:@"diGlowRadius"];
@@ -5150,41 +5152,26 @@ static void diOpenHomeBarPickWindow(void) {
             so.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
             [glow.layer addAnimation:so forKey:@"diGlowShadowOpacity"];
         }
-        /* 3.2.8: 按钮圆圈周围 —— 一圈旋转的流光(锥形渐变光环) */
-        if (spin) {
-            spin.hidden = NO;
-            CAGradientLayer *cg = (CAGradientLayer *)[spin.layer.sublayers firstObject];
-            if ([cg isKindOfClass:[CAGradientLayer class]]) {
-                cg.colors = @[(id)[accent colorWithAlphaComponent:1.0].CGColor,
-                              (id)[accent colorWithAlphaComponent:0.85].CGColor,
-                              (id)[accent colorWithAlphaComponent:0.22].CGColor,
-                              (id)[accent colorWithAlphaComponent:0.0].CGColor,
-                              (id)[accent colorWithAlphaComponent:0.0].CGColor];
-            }
-            if (![spin.layer animationForKey:@"diSpinRotate"]) {
-                CABasicAnimation *rot = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
-                rot.fromValue = @0.0;
-                rot.toValue = @(M_PI * 2.0);
-                rot.duration = 2.0;
-                rot.repeatCount = HUGE_VALF;
-                rot.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
-                [spin.layer addAnimation:rot forKey:@"diSpinRotate"];
-            }
+        /* 3.2.9: 中间图标颜色也呼吸 —— 图标透明度/亮度同步明暗变化 */
+        if (iconView) {
+            iconView.alpha = 1.0;
+            CABasicAnimation *ib = [CABasicAnimation animationWithKeyPath:@"opacity"];
+            ib.fromValue = @0.45; ib.toValue = @1.0;
+            ib.duration = 1.8; ib.autoreverses = YES; ib.repeatCount = HUGE_VALF;
+            ib.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+            [iconView.layer addAnimation:ib forKey:@"diIconBreath"];
         }
     } else {
         btn.tintColor = [UIColor colorWithWhite:0.52 alpha:0.90];
+        if (iconView) iconView.alpha = 1.0;
         glow.hidden = YES;
         [glow.layer removeAllAnimations];
-        if (spin) {
-            spin.hidden = YES;
-            [spin.layer removeAllAnimations];
-        }
     }
 }
 
 - (void)diBannerPressDown:(UIButton *)btn {
     /* 3.2.7: 按压进深 —— 拟态按钮按下时投影变浅、底色压暗 */
-    btn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.48];
+    btn.backgroundColor = [UIColor colorWithRed:0.89 green:0.895 blue:0.935 alpha:1.0];
     btn.layer.shadowOpacity = 0.08;
     btn.layer.shadowRadius = 3;
     btn.layer.shadowOffset = CGSizeMake(1, 2);
@@ -5341,32 +5328,6 @@ static void diOpenHomeBarPickWindow(void) {
         glow.hidden = YES;
         [card addSubview:glow];
 
-        /* 3.2.8: 按钮外圈旋转流光 —— 锥形渐变 + 圆环遮罩, 绕圆心持续旋转 */
-        CGFloat spinSide = btnW + 10.0;
-        UIView *spin = [[UIView alloc] initWithFrame:CGRectMake(cx - 5.0, ctlTop + 22 - 5.0, spinSide, spinSide)];
-        spin.tag = tag + 200;
-        spin.backgroundColor = [UIColor clearColor];
-        spin.userInteractionEnabled = NO;
-        spin.hidden = YES;
-        CAGradientLayer *cg = [CAGradientLayer layer];
-        cg.frame = spin.bounds;
-        cg.type = kCAGradientLayerConic;
-        cg.startPoint = CGPointMake(0.5, 0.5);
-        cg.endPoint = CGPointMake(0.5, 0.0);
-        cg.locations = @[@0.0, @0.14, @0.34, @0.52, @1.0];
-        cg.colors = @[(id)[UIColor clearColor].CGColor, (id)[UIColor clearColor].CGColor,
-                      (id)[UIColor clearColor].CGColor, (id)[UIColor clearColor].CGColor,
-                      (id)[UIColor clearColor].CGColor];
-        CAShapeLayer *mask = [CAShapeLayer layer];
-        mask.frame = spin.bounds;
-        UIBezierPath *ringPath2 = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(spin.bounds, 3.0, 3.0)];
-        mask.path = ringPath2.CGPath;
-        mask.fillColor = [UIColor clearColor].CGColor;
-        mask.strokeColor = [UIColor whiteColor].CGColor;
-        mask.lineWidth = 3.2;
-        cg.mask = mask;
-        [spin.layer addSublayer:cg];
-        [card addSubview:spin];
         [card addSubview:btn];
 
         CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
