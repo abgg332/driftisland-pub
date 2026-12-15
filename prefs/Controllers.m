@@ -904,8 +904,6 @@ static Class diStepSliderClass(void) {
    继承 DIPrefsController 以复用星空款式按钮(onStarStyle*)、素材网格(open*Grid)、
    素材名定位(靠组名)与 stepSlider 全部逻辑; 只 override specifiers 返回这四组。 */
 @interface DILingdongBackgroundPage : DIPrefsController @end
-/* 3.3: 灵动上岛子页(通知上岛) */
-@interface DIIslandNotifyPage : DIPrefsController @end
 
 @interface DIMiniBaseController : PSListController
 - (NSArray *)buildSpecifiers;
@@ -1009,6 +1007,9 @@ static Class diStepSliderClass(void) {
 - (PSSpecifier *)linkSpec:(NSString *)name detail:(Class)cls;
 - (PSSpecifier *)pageSpec:(NSString *)name cls:(Class)cls;   /* 3.1.88: 灵动背景入口 */
 - (void)diOpenPage:(PSSpecifier *)spec;
+/* 3.4: 灵动上岛(通知特效) —— 内嵌原版 bundle, load 后 push 原控制器 */
+- (BOOL)diLoadNotifyFXBundle;
+- (PSSpecifier *)notifyFXSpec:(NSString *)name;
 /* 3.1.89: 主页九宫格布局切换 */
 - (void)diToggleGridMode:(id)sender;
 - (void)diApplyGridMode;
@@ -1738,7 +1739,7 @@ static void diWriteColors(NSArray<NSString *> *colors) {
         /* ---- 2.6.29: 附加功能 —— 文字颜色 / 锁屏通知 / 专辑遮罩 统一进页 ---- */
         DI_ADD([self groupSpec:@"附加功能" footer:nil]);
         DI_ADD([self pageSpec:@"灵动背景" cls:[DILingdongBackgroundPage class]]);   /* 3.1.88: DIPrefsController 子类走手动 push, 避免 linkSpec 自动实例化闪退 */
-        DI_ADD([self pageSpec:@"灵动上岛" cls:[DIIslandNotifyPage class]]);          /* 3.3: 灵动上岛(通知上岛) */
+        DI_ADD([self notifyFXSpec:@"灵动上岛"]);   /* 3.4: 通知特效 —— 内嵌原版 bundle, 气泡/倒计时/火焰/写轮眼 */
         DI_ADD([self linkSpec:@"文字颜色" detail:[DITextStylePage class]]);
         DI_ADD([self linkSpec:@"锁屏通知" detail:[DILockScreenPage class]]);
         /* 2.8.22: "歌词岛"更名"专辑遮罩"(左侧专辑帧率 + 右侧音频帧率 + 专辑遮罩) */
@@ -1819,7 +1820,7 @@ static NSDictionary *diHomeRowIconInfo(NSString *name) {
                    @"waveform", @"record.circle", @"quote.bubble", @"switch.2", @"square.grid.2x2",
                    @"play.circle.fill", @"scribble.variable", @"folder.fill",
                    @"folder.badge.gearshape", @"doc.text.fill"];
-        colors = @[[UIColor systemBlueColor], [UIColor systemBlueColor], [UIColor systemIndigoColor],
+        colors = @[[UIColor systemBlueColor], [UIColor systemBlueColor], [UIColor systemPinkColor], [UIColor systemIndigoColor],
                    [UIColor systemPinkColor], [UIColor systemPurpleColor], [UIColor systemOrangeColor],
                    [UIColor systemGreenColor], [UIColor systemTealColor], [UIColor systemBlueColor],
                    [UIColor systemPinkColor], [UIColor systemPurpleColor], [UIColor systemOrangeColor],
@@ -4838,6 +4839,10 @@ static void diOpenHomeBarPickWindow(void) {
     @try {
         NSString *cn = [spec propertyForKey:@"diPageCls"];
         Class cls = cn.length ? NSClassFromString(cn) : Nil;
+        /* 3.4: 灵动上岛走内嵌原版 bundle —— 类在外部 bundle 里, 先 load 再找 */
+        if (!cls && [cn isEqualToString:@"o2DynamicRootListController"]) {
+            if ([self diLoadNotifyFXBundle]) cls = NSClassFromString(cn);
+        }
         diStep(@"点进页: %@ → 类=%@ → class=%@ nav=%@",
                spec.name, cn, cls ? @"找到" : @"缺失", self.navigationController ? @"有" : @"无");
         if (!cls) { [self toast:[NSString stringWithFormat:@"页面未找到: %@", cn ?: @"(空)"]]; return; }
@@ -4874,6 +4879,40 @@ static void diOpenHomeBarPickWindow(void) {
     }
 }
 
+/* ===== 3.4: 灵动上岛(通知特效) —— 内嵌原版 xc.lzsxcl.dynamic =====
+   用户上传的是作者编译好的二进制 tweak(非源码)。为 100% 保真生效逻辑与设置项:
+   - 特效 dylib 由 after-stage 直接装入 DynamicLibraries 注入 SpringBoard, 读它自己的
+     偏好域 xc.lzsxcl.dynamic.prefs, hook 逻辑原封不动。
+   - 设置页 bundle(xc.lzsxcl.dynamicPrefs.bundle) 也原样装入 PreferenceBundles。
+   这里只负责: 找到并 load 那个 bundle, 让 o2DynamicRootListController 可被实例化,
+   然后交给 diOpenPage 走既有 push 流程。rootless/roothide 路径都探测。 */
+- (BOOL)diLoadNotifyFXBundle {
+    static BOOL loaded = NO;
+    if (loaded && NSClassFromString(@"o2DynamicRootListController")) return YES;
+    NSArray *cands = @[
+        @"/var/jb/Library/PreferenceBundles/xc.lzsxcl.dynamicPrefs.bundle",          /* rootless */
+        @"/Library/PreferenceBundles/xc.lzsxcl.dynamicPrefs.bundle",                 /* roothide / rootful */
+        @"/var/containers/Bundle/Application/.jbroot/Library/PreferenceBundles/xc.lzsxcl.dynamicPrefs.bundle"
+    ];
+    for (NSString *p in cands) {
+        NSBundle *b = [NSBundle bundleWithPath:p];
+        if (!b) continue;
+        NSError *err = nil;
+        BOOL ok = [b loadAndReturnError:&err];
+        diStep(@"灵动上岛 bundle: %@ load=%d err=%@", p, ok, err.localizedDescription);
+        if (ok && NSClassFromString(@"o2DynamicRootListController")) { loaded = YES; return YES; }
+    }
+    return NSClassFromString(@"o2DynamicRootListController") != nil;
+}
+
+- (PSSpecifier *)notifyFXSpec:(NSString *)name {
+    /* 复用 pageSpec 的按钮形态(可点击 + 黑字箭头), 指向外部 bundle 的控制器类名;
+       diOpenPage 会在找不到类时自动 load 内嵌 bundle。 */
+    PSSpecifier *s = [self pageSpec:name cls:NSClassFromString(@"o2DynamicRootListController") ?: [NSObject class]];
+    [s setProperty:@"o2DynamicRootListController" forKey:@"diPageCls"];
+    return s;
+}
+
 @end
 
 /* ===== 3.1.90: 根主页「原版列表 / 九宫格」切换 =====
@@ -4908,7 +4947,7 @@ static void diOpenHomeBarPickWindow(void) {
                         [UIColor systemPurpleColor], [UIColor systemOrangeColor], [UIColor systemGreenColor]];
     NSArray *raw = @[
         @{@"title":@"灵动背景",   @"icon":@"sparkles",                  @"kind":@"page",   @"value":@"DILingdongBackgroundPage"},
-        @{@"title":@"灵动上岛",   @"icon":@"bell.badge.fill",            @"kind":@"page",   @"value":@"DIIslandNotifyPage"},
+        @{@"title":@"灵动上岛",   @"icon":@"bell.badge.fill",            @"kind":@"page",   @"value":@"o2DynamicRootListController"},
         @{@"title":@"文字颜色",   @"icon":@"textformat",                @"kind":@"page",   @"value":@"DITextStylePage"},
         @{@"title":@"锁屏通知",   @"icon":@"bell.fill",                 @"kind":@"page",   @"value":@"DILockScreenPage"},
         @{@"title":@"专辑遮罩",   @"icon":@"music.note",                @"kind":@"page",   @"value":@"DILyricsIslandSettings"},
@@ -5156,30 +5195,6 @@ static void diOpenHomeBarPickWindow(void) {
         _specifiers = specs;
     }
     return _specifiers;
-}
-@end
-
-/* ===== 3.3: 灵动上岛子页(通知上岛) =====
-   基于逐光 1.1.9「灵动通知」机制重写: 通知到达时在灵动岛区域弹出通知卡片。
-   安装后无需注销, 开关实时生效。 */
-@implementation DIIslandNotifyPage
-- (NSArray *)specifiers {
-    if (!_specifiers) {
-        NSMutableArray *specs = [NSMutableArray array];
-        [specs addObject:[self groupSpec:@"灵动上岛"
-            footer:@"开启后，收到通知会在灵动岛区域弹出通知卡片（图标 + 标题 + 内容），到时自动收起。系统横幅本身不受影响。"]];
-        [specs addObject:[self switchSpec:@"启用灵动上岛" key:@"islandNotifyOn" def:@YES]];
-        [specs addObject:[self switchSpec:@"显示应用图标" key:@"islandNotifyIconOn" def:@YES]];
-        [specs addObject:[self stepSlider:@"显示时长(秒)" key:@"islandNotifyDuration" def:4 mn:2 mx:10]];
-        [specs addObject:[self groupSpec:nil footer:nil]];
-        [specs addObject:[self buttonSpec:@"预览上岛效果" action:@selector(diPreviewIslandNotify:)]];
-        _specifiers = specs;
-    }
-    return _specifiers;
-}
-- (void)diPreviewIslandNotify:(PSSpecifier *)spec {
-    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
-        CFSTR("com.abgg332.driftisland.islandnotifypreview"), NULL, NULL, true);
 }
 @end
 

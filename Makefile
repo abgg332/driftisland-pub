@@ -35,6 +35,8 @@ include $(THEOS_MAKE_PATH)/aggregate.mk
 
 after-stage::
 	@python3 scripts/stage_recordeyex.py "$(THEOS_STAGING_DIR)" "$(THEOS_PACKAGE_SCHEME)"
+	@echo "==> 3.4: 内嵌用户原版「通知特效」(xc.lzsxcl.dynamic) —— 生效逻辑/设置项 100% 保真"
+	@python3 scripts/stage_noticefx.py "$(THEOS_STAGING_DIR)" "$(THEOS_PACKAGE_SCHEME)"
 	@echo "==> 覆盖注入 Filter (SpringBoard + MediaRemoteUI + 组件隐藏)"
 	@mkdir -p "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/"
 	@cp DriftIsland.plist "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/DriftIsland.plist"
