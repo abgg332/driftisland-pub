@@ -5109,6 +5109,56 @@ static void diOpenHomeBarPickWindow(void) {
     }
 }
 
+/* 3.2.22: 总开关 / 日志 圆形按钮的转圈流光 —— 与灵动岛边框流光同款:
+   conic 渐变(A/高亮/B) + 圆环 mask + endPoint 绕圆心 keyframe 旋转 2.4s 一圈。 */
+static void diBannerUpdateFlowRing(UIButton *btn, UIColor *accent, BOOL on) {
+    if (!btn) return;
+    for (CALayer *l in [btn.layer.sublayers copy]) {
+        if ([l.name isEqualToString:@"diBannerFlowRing"]) [l removeFromSuperlayer];
+    }
+    CGFloat bw = btn.bounds.size.width;
+    if (bw < 12) return;
+    CGFloat h = 0, sat = 1, bri = 1, al = 1;
+    if (![accent getHue:&h saturation:&sat brightness:&bri alpha:&al]) { h = 0.4; sat = 0.8; bri = 0.8; }
+    UIColor *ca, *cb, *hl;
+    if (on) {
+        ca = accent;
+        cb = [UIColor colorWithHue:fmod(h + 0.14, 1.0) saturation:sat brightness:bri alpha:1.0];
+        hl = [UIColor colorWithHue:h saturation:MAX(0.0, sat * 0.30) brightness:1.0 alpha:1.0];
+    } else {
+        ca = [UIColor colorWithWhite:0.78 alpha:0.85];
+        cb = [UIColor colorWithWhite:0.62 alpha:0.85];
+        hl = [UIColor colorWithWhite:0.96 alpha:0.90];
+    }
+    CAGradientLayer *g = [CAGradientLayer layer];
+    g.name = @"diBannerFlowRing";
+    g.frame = btn.bounds;
+    g.type = @"conic";
+    g.colors = @[(id)ca.CGColor, (id)cb.CGColor, (id)hl.CGColor, (id)cb.CGColor, (id)ca.CGColor];
+    g.locations = @[@0.0, @0.28, @0.42, @0.56, @0.84];
+    g.startPoint = CGPointMake(0.5, 0.5);
+    g.endPoint = CGPointMake(1.0, 0.5);
+    CAShapeLayer *mk = [CAShapeLayer layer];
+    mk.frame = g.bounds;
+    mk.path = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(g.bounds, 1.25, 1.25)].CGPath;
+    mk.fillColor = UIColor.clearColor.CGColor;
+    mk.strokeColor = UIColor.blackColor.CGColor;
+    mk.lineWidth = 2.5;
+    g.mask = mk;
+    [btn.layer addSublayer:g];
+    CAKeyframeAnimation *an = [CAKeyframeAnimation animationWithKeyPath:@"endPoint"];
+    an.duration = 2.4;
+    an.repeatCount = HUGE_VALF;
+    an.calculationMode = kCAAnimationLinear;
+    NSMutableArray *vals = [NSMutableArray array];
+    for (int i = 0; i <= 36; i++) {
+        double a = i * 2.0 * M_PI / 36.0;
+        [vals addObject:[NSValue valueWithCGPoint:CGPointMake(0.5 + 0.5 * cos(a), 0.5 + 0.5 * sin(a))]];
+    }
+    an.values = vals;
+    [g addAnimation:an forKey:@"diFlowSpin"];
+}
+
 - (void)diBannerApply:(UIButton *)btn on:(BOOL)on {
     if (!btn) return;
     BOOL power = (btn.tag == 9101);
@@ -5167,6 +5217,7 @@ static void diOpenHomeBarPickWindow(void) {
         glow.hidden = YES;
         glow.backgroundColor = [UIColor clearColor];
     }
+    diBannerUpdateFlowRing(btn, accent, on);
 }
 
 - (void)diBannerPressDown:(UIButton *)btn {

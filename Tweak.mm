@@ -7524,8 +7524,9 @@ static BOOL diEnhIsMusicContainer(UIView *container) {
    最顶层, 用 even-odd 遮罩把药丸内部掏空(不染岛内内容), 只留岛形外的光晕;
    位置每帧按源容器 presentationLayer 逐层换算到屏幕坐标, 展开/收回也同步。 */
 static UIView *diGlowOverlay = nil;
-static UIImageView *diGlowImgView = nil;
-static NSString *diGlowImgSig = nil;
+static CAShapeLayer *diGlowShadowLayer = nil;   /* 3.2.22: GPU 阴影层(替代位图, 零延迟 + 可实时改色) */
+static CAShapeLayer *diGlowCutoutMask = nil;    /* even-odd 遮罩: 挖空药丸内部只留岛外光晕 */
+static NSString *diGlowGeomSig = nil;
 
 static void diEnhRemoveShadow(UIView *container) {
     if (!container) return;
@@ -7546,7 +7547,7 @@ static void diEnhRemoveShadow(UIView *container) {
 }
 
 static void diEnhHideShadowOverlay(void) {
-    if (diGlowImgView && !diGlowImgView.hidden) diGlowImgView.hidden = YES;
+    if (diGlowShadowLayer && !diGlowShadowLayer.hidden) diGlowShadowLayer.hidden = YES;
 }
 
 /* 用每层自己的 presentationLayer 把 layer 的 bounds 矩形逐层换算到祖先层坐标 */
@@ -7646,62 +7647,35 @@ static UIView *diEnhGlowOverlayEnsure(UIWindow *win) {
         v.opaque = NO;
         v.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         v.layer.masksToBounds = NO;
-        UIImageView *iv = [[UIImageView alloc] initWithFrame:v.bounds];
-        iv.userInteractionEnabled = NO;
-        iv.backgroundColor = UIColor.clearColor;
-        iv.opaque = NO;
-        iv.contentMode = UIViewContentModeScaleAspectFit;
-        iv.layer.masksToBounds = NO;
-        [v addSubview:iv];
-        diGlowImgView = iv;
+        CAShapeLayer *sh = [CAShapeLayer layer];
+        sh.frame = v.bounds;
+        sh.fillColor = UIColor.clearColor.CGColor;
+        sh.strokeColor = nil;
+        sh.masksToBounds = NO;
+        sh.contentsScale = UIScreen.mainScreen.scale;
+        CAShapeLayer *mk = [CAShapeLayer layer];
+        mk.frame = v.bounds;
+        mk.fillColor = UIColor.whiteColor.CGColor;
+        mk.fillRule = kCAFillRuleEvenOdd;
+        mk.masksToBounds = NO;
+        mk.contentsScale = UIScreen.mainScreen.scale;
+        sh.mask = mk;
+        [v.layer addSublayer:sh];
         diGlowOverlay = v;
+        diGlowShadowLayer = sh;
+        diGlowCutoutMask = mk;
     }
     if (diGlowOverlay.superview != win) {
         diGlowOverlay.frame = win.bounds;
         [win addSubview:diGlowOverlay];
+        if (diGlowShadowLayer) {
+            diGlowShadowLayer.frame = diGlowOverlay.bounds;
+            diGlowCutoutMask.frame = diGlowOverlay.bounds;
+            diGlowGeomSig = nil;
+        }
     }
     if (win.subviews.lastObject != diGlowOverlay) [win bringSubviewToFront:diGlowOverlay];
     return diGlowOverlay;
-}
-
-/* 3.2.19: 阴影不再依赖 CAShapeLayer.shadow + mask 的叠加顺序(3.2.18 实测完全不显示)。
-   这里用 CoreGraphics 直接渲染一张「药丸外柔光」RGBA 位图:
-     ① 画药丸(带 shadow 参数) → 阴影向四周扩散;
-     ② 用 kCGBlendModeClear 把药丸内部挖空 → 只剩岛外光晕, 不染岛内内容。
-   然后贴到岛所在窗口最顶层的 UIImageView 上。位图只由几何+样式决定, 变化时才重画。 */
-static UIImage *diGlowRenderImage(CGFloat w, CGFloat h, CGFloat cr,
-                                  CGFloat blur, CGSize off, CGFloat margin) {
-    CGFloat iw = ceil(w + margin * 2.0), ih = ceil(h + margin * 2.0);
-    if (iw < 8 || ih < 8 || iw > 3000 || ih > 3000) return nil;
-    size_t pw = (size_t)MAX(1.0, iw), ph = (size_t)MAX(1.0, ih);
-    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-    CGContextRef c = CGBitmapContextCreate(NULL, pw, ph, 8, pw * 4, cs,
-                                           kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
-    CGColorSpaceRelease(cs);
-    if (!c) return nil;
-    CGContextClearRect(c, CGRectMake(0.0, 0.0, (CGFloat)pw, (CGFloat)ph));
-    CGMutablePathRef pillPath = CGPathCreateMutable();
-    CGRect pr = CGRectMake(margin, margin, w, h);
-    CGFloat r = MIN(cr, h * 0.5);
-    CGPathAddRoundedRect(pillPath, NULL, pr, r, r);
-    CGContextSaveGState(c);
-    CGContextSetShadowWithColor(c, off, blur, [UIColor colorWithWhite:1.0 alpha:1.0].CGColor);
-    CGContextSetFillColorWithColor(c, [UIColor colorWithWhite:1.0 alpha:1.0].CGColor);
-    CGContextAddPath(c, pillPath);
-    CGContextFillPath(c);
-    CGContextRestoreGState(c);
-    CGContextSaveGState(c);
-    CGContextSetBlendMode(c, kCGBlendModeClear);
-    CGContextAddPath(c, pillPath);
-    CGContextFillPath(c);
-    CGContextRestoreGState(c);
-    CGPathRelease(pillPath);
-    CGImageRef cg = CGBitmapContextCreateImage(c);
-    CGContextRelease(c);
-    if (!cg) return nil;
-    UIImage *img = [UIImage imageWithCGImage:cg scale:1.0 orientation:UIImageOrientationUp];
-    CGImageRelease(cg);
-    return [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
 }
 
 static UIColor *diEnhMixColor(UIColor *a, UIColor *b, double t) {
@@ -7733,8 +7707,6 @@ static UIColor *diEnhShadowFlowColor(UIColor *base) {
 
 static void diEnhApplyShadowOverlay(UIView *container) {
     if (!container) return;
-    /* 3.2.19: 直接挂在岛内容所在的窗口(container.window)最顶层。
-       之前 diEnhGlowWindow() 可能拿到另一个 SBSystemApertureWindow 实例, 也修掉。 */
     UIWindow *srcWin = container.window;
     if (!srcWin) return;
     UIView *clip = diEnhFindClip(container);
@@ -7765,53 +7737,66 @@ static void diEnhApplyShadowOverlay(UIView *container) {
     double ang = diEnhShadowAngle * M_PI / 180.0;
     CGSize off = CGSizeMake(cos(ang) * dist, sin(ang) * dist);
     CGFloat blur = MAX(4.0, dist * 0.85 + 5.0);
-    CGFloat margin = ceil(blur * 2.4 + fabs(off.width) + fabs(off.height) + 6.0);
+    CGFloat opacity = (float)MIN(1.0, MAX(0.05, power * 1.25));
 
     diEnhGlowOverlayEnsure(srcWin);
-    UIImageView *iv = diGlowImgView;
-    if (!iv) return;
-    /* 3.2.20: 位图只表达几何(白色柔光+挖空), 颜色交给 tintColor,
-       因此几何变化时才重绘; 1x 位图让每帧重绘从 >16ms 降到 <2ms,
-       展开/收回时不再出现落后一两帧的残留"框"。 */
-    NSString *sig = [NSString stringWithFormat:@"%.2f,%.2f,%.2fx%.2f-%.2f-%.2f,%.2f-%.2f-%.2f",
+    CAShapeLayer *sh = diGlowShadowLayer;
+    CAShapeLayer *mk = diGlowCutoutMask;
+    if (!sh || !mk) return;
+
+    /* 3.2.22: 3.2.21 的位图虽已降到 1x, 真机偶发拖影 + 模板 tint 颜色不生效。
+       改为纯 GPU 阴影层: fillColor=发光色(会被遮罩挖掉), shadowPath=药丸形状,
+       逐帧只更新 path / 遮罩 path / 颜色, 由渲染服务实时合成, 无位图光栅/上传延迟。
+       3.2.18 之所以不可见是两个 bug: ① fillColor=clear 导致阴影源 alpha 为 0;
+       ② 扫到的是另一个 SBSystemApertureWindow。这里两者都已修正。 */
+    NSString *sig = [NSString stringWithFormat:@"%.2f,%.2f,%.2fx%.2f-%.2f-%.2f,%.2f-%.2f",
                      r.origin.x, r.origin.y, r.size.width, r.size.height, cr,
-                     off.width, off.height, blur, margin];
-    if (![diGlowImgSig isEqualToString:sig]) {
-        diGlowImgSig = sig;
-        UIImage *img = diGlowRenderImage(r.size.width, r.size.height, cr, blur, off, margin);
-        if (img) {
-            [CATransaction begin]; [CATransaction setDisableActions:YES];
-            iv.image = img;
-            iv.frame = CGRectMake(r.origin.x - margin, r.origin.y - margin,
-                                  r.size.width + margin * 2.0, r.size.height + margin * 2.0);
-            [CATransaction commit];
-            iv.hidden = NO;
-        }
+                     off.width, off.height, blur];
+    if (![diGlowGeomSig isEqualToString:sig]) {
+        diGlowGeomSig = sig;
+        CGMutablePathRef pill = CGPathCreateMutable();
+        CGFloat rr = MIN(cr, r.size.height * 0.5);
+        CGPathAddRoundedRect(pill, NULL, r, rr, rr);
+        CGMutablePathRef cut = CGPathCreateMutable();
+        CGRect big = CGRectInset(sh.bounds, -80.0, -80.0);
+        CGPathAddRect(cut, NULL, big);
+        CGPathAddPath(cut, NULL, pill);
+        [CATransaction begin]; [CATransaction setDisableActions:YES];
+        sh.path = pill;
+        sh.shadowPath = pill;
+        mk.path = cut;
+        [CATransaction commit];
+        CGPathRelease(pill);
+        CGPathRelease(cut);
     }
-    CGFloat a = MIN(1.0, MAX(0.05, power * 1.25));
-    iv.tintColor = [sc colorWithAlphaComponent:a];
-    iv.hidden = NO;
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    sh.fillColor = sc.CGColor;
+    sh.shadowColor = sc.CGColor;
+    sh.shadowOffset = off;
+    sh.shadowRadius = blur;
+    sh.shadowOpacity = opacity;
+    sh.hidden = NO;
+    [CATransaction commit];
     if (diEnhShadowBreath) {
-        if (![iv.layer animationForKey:@"diGlowBreath"]) {
-            CABasicAnimation *ba = [CABasicAnimation animationWithKeyPath:@"opacity"];
-            ba.fromValue = @(0.45);
-            ba.toValue = @(1.0);
+        if (![sh animationForKey:@"diGlowBreath"]) {
+            CABasicAnimation *ba = [CABasicAnimation animationWithKeyPath:@"shadowOpacity"];
+            ba.fromValue = @(opacity * 0.45);
+            ba.toValue = @(opacity);
             ba.duration = 1.2;
             ba.autoreverses = YES;
             ba.repeatCount = HUGE_VALF;
             ba.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-            [iv.layer addAnimation:ba forKey:@"diGlowBreath"];
+            [sh addAnimation:ba forKey:@"diGlowBreath"];
         }
-    } else if ([iv.layer animationForKey:@"diGlowBreath"]) {
-        [iv.layer removeAnimationForKey:@"diGlowBreath"];
+    } else if ([sh animationForKey:@"diGlowBreath"]) {
+        [sh removeAnimationForKey:@"diGlowBreath"];
     }
     static int sLogged = 0;
     if (sLogged < 6) {
         sLogged++;
-        RLog(@"[灵动岛增强] 背部发光(窗口位图): win=%@ rect=%.0f,%.0f %.0fx%.0f cr=%.1f power=%.2f blur=%.1f flow=%d img=%@",
+        RLog(@"[灵动岛增强] 背部发光(GPU阴影): win=%@ rect=%.0f,%.0f %.0fx%.0f cr=%.1f power=%.2f blur=%.1f flow=%d",
              NSStringFromClass(srcWin.class), r.origin.x, r.origin.y, r.size.width, r.size.height, cr, power, blur,
-             diEnhShadowFlow ? 1 : 0,
-             iv.image ? [NSString stringWithFormat:@"%.0fx%.0f", iv.image.size.width, iv.image.size.height] : @"nil");
+             diEnhShadowFlow ? 1 : 0);
     }
 }
 
@@ -7866,15 +7851,10 @@ static void diEnhTickAll(void) {
     for (UIView *c in arr) {
         if (!c.window || c.hidden || c.alpha < 0.01) continue;
         if (diEnhBorderOn) {
-            if (diEnhAnyAnimating(c)) {
-                DIBorderView *bv = objc_getAssociatedObject(c, &kDIEnhBorderViewKey);
-                BOOL otherAnim = NO;
-                if (bv) for (NSString *k in bv.layer.animationKeys)
-                    if (![k isEqualToString:@"diBorderFlow"]) { otherAnim = YES; break; }
-                if (bv && !otherAnim) {
-                    @try { diEnhDriveBorderPresentation(c); } @catch (__unused NSException *e) {}
-                }
-            } else {
+            /* 3.2.22: 每帧都按 presentation 摆一次边框, 系统动画未在 container.layer
+               上挂 animationKeys 时也不会跳到终点, 消除展开/收回时残留的"框"。 */
+            @try { diEnhDriveBorderPresentation(c); } @catch (__unused NSException *e) {}
+            if (!diEnhAnyAnimating(c)) {
                 @try { diEnhApplyBorder(c, NO); } @catch (__unused NSException *e) {}
             }
         }
