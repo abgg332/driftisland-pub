@@ -9,6 +9,7 @@
 //
 
 #import "DIGlobalSwitch.h"
+#import <Preferences/PSSpecifier.h>
 #import <QuartzCore/QuartzCore.h>
 #import <CoreFoundation/CoreFoundation.h>
 #import <math.h>
@@ -415,54 +416,47 @@ static UIColor *DNSGradEnd(BOOL on) {
 
 #pragma mark - DIGlobalSwitchPage (设置页容器)
 
-static BOOL digs_readOn(void) {
-    CFPreferencesAppSynchronize((__bridge CFStringRef)kGlobalSwitchDomain);
-    id v = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)kGlobalSwitchKey,
-                                                       (__bridge CFStringRef)kGlobalSwitchDomain));
-    return v ? [v boolValue] : NO;
-}
-
-static void digs_writeOn(BOOL on) {
-    CFPreferencesSetAppValue((__bridge CFStringRef)kGlobalSwitchKey,
-                             (__bridge CFPropertyListRef)@(on),
-                             (__bridge CFStringRef)kGlobalSwitchDomain);
-    CFPreferencesAppSynchronize((__bridge CFStringRef)kGlobalSwitchDomain);
-    notify_post("com.abgg332.driftisland/global-switch-changed");
-}
+/* 3.2.27: 改用内嵌的「骚强动态开关」原版 tweak —— 它是 hook 系统 UISwitch 的,
+   所以这里必须放一个真正的 UISwitch (PSSwitchCell) 才会被 hook 成完美动画开关。
+   上次自绘 DIGlobalSwitch 不显示的根因: viewDidLoad 里 self.view.bounds 尚未布局
+   (宽度=0) → frame 为负 → 所有子视图失效, 只剩背景蓝色胶囊。
+   开关读写 com.saoqiang.switchart 的 enabled (与 postinst 默认值一致, 默认开)。 */
+static NSString *const kSQDomain = @"com.saoqiang.switchart";
 
 @implementation DIGlobalSwitchPage
 
-- (NSArray *)specifiers { return @[]; }
+- (NSArray *)specifiers {
+    if (!_specifiers) {
+        NSMutableArray *specs = [NSMutableArray array];
 
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    self.title = @"全局开关";
-    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+        PSSpecifier *group = [PSSpecifier groupSpecifierWithName:@"动画开关"];
+        [group setProperty:@"开启后，系统内所有开关（含本页）显示动态动画效果；关闭则恢复系统原生样式。"
+                   forKey:@"footerText"];
+        [specs addObject:group];
 
-    CGFloat side = MIN(self.view.bounds.size.width - 48, 240);
-    CGFloat h = side * 0.52;
-    CGRect swFrame = CGRectMake((self.view.bounds.size.width - side) / 2.0, 120, side, h);
-    DIGlobalSwitch *sw = [[DIGlobalSwitch alloc] initWithFrame:swFrame];
-    sw.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
-    [sw setOn:digs_readOn() animated:NO];
-    __weak DIGlobalSwitch *weakSw = sw;
-    sw.changeAction = ^(BOOL on) {
-        digs_writeOn(on);
-        if (on) [weakSw startCloudFloating];
-        else    [weakSw stopCloudFloating];
-    };
-    [self.view addSubview:sw];
-    if (sw.on) [sw startCloudFloating];
+        PSSpecifier *sw = [PSSpecifier preferenceSpecifierNamed:@"启用动画开关"
+            target:self set:@selector(digsSet:specifier:) get:@selector(digsGet:)
+            detail:nil cell:PSSwitchCell edit:nil];
+        [sw setProperty:@"enabled" forKey:@"key"];
+        [specs addObject:sw];
 
-    UILabel *tip = [[UILabel alloc] initWithFrame:CGRectMake(24, CGRectGetMaxY(swFrame) + 20,
-                                                             self.view.bounds.size.width - 48, 60)];
-    tip.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    tip.text = @"日月星云动画开关。点击或拖动切换，状态即时保存。";
-    tip.textColor = [UIColor secondaryLabelColor];
-    tip.font = [UIFont systemFontOfSize:14];
-    tip.numberOfLines = 0;
-    tip.textAlignment = NSTextAlignmentCenter;
-    [self.view addSubview:tip];
+        _specifiers = specs;
+    }
+    return _specifiers;
+}
+
+- (id)digsGet:(PSSpecifier *)spec {
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kSQDomain);
+    id v = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("enabled"),
+                                 (__bridge CFStringRef)kSQDomain));
+    return v ?: @YES;
+}
+
+- (void)digsSet:(id)value specifier:(PSSpecifier *)spec {
+    CFPreferencesSetAppValue(CFSTR("enabled"), (__bridge CFPropertyListRef)value,
+                             (__bridge CFStringRef)kSQDomain);
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kSQDomain);
+    notify_post("com.saoqiang.switchart.preferences-changed");
 }
 
 @end
