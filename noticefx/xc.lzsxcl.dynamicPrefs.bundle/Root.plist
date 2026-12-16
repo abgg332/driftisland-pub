@@ -616,7 +616,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>默认自动读取 /var/mobile/灵动岛/帧率素材/ 下的图片；也可在下方填写自定义目录（留空则用默认路径）。</string>
+			<string>点击「写轮眼帧率素材」直接选择素材文件夹（与「帧率」功能一样）；不单独选择时跟随帧率素材设置。</string>
 		</dict>
 		<dict>
 			<key>PostNotification</key>
@@ -649,20 +649,14 @@
 			<string>关闭则只播放序列帧，不旋转。</string>
 		</dict>
 		<dict>
-			<key>PostNotification</key>
-			<string>xc.lzsxcl.dynamic.prefs.changed</string>
+			<key>action</key>
+			<string>diPickSharinganFrames</string>
 			<key>cell</key>
-			<string>PSEditTextCell</string>
-			<key>default</key>
-			<string></string>
-			<key>defaults</key>
-			<string>xc.lzsxcl.dynamic.prefs</string>
-			<key>key</key>
-			<string>SharinganFramePath</string>
+			<string>PSButtonCell</string>
+			<key>isDestructive</key>
+			<false/>
 			<key>label</key>
-			<string>帧率素材路径</string>
-			<key>placeholder</key>
-			<string>/var/mobile/灵动岛/帧率素材</string>
+			<string>写轮眼帧率素材</string>
 		</dict>
 		<dict>
 			<key>PostNotification</key>

@@ -7522,10 +7522,8 @@ static BOOL diEnhIsMusicContainer(UIView *container) {
    最顶层, 用 even-odd 遮罩把药丸内部掏空(不染岛内内容), 只留岛形外的光晕;
    位置每帧按源容器 presentationLayer 逐层换算到屏幕坐标, 展开/收回也同步。 */
 static UIView *diGlowOverlay = nil;
-static CAShapeLayer *diGlowOverlayShape = nil;
-static CAShapeLayer *diGlowOverlayMask = nil;
-static NSString *diGlowStyleSig = nil;
-static NSString *diGlowGeomSig = nil;
+static UIImageView *diGlowImgView = nil;
+static NSString *diGlowImgSig = nil;
 
 static void diEnhRemoveShadow(UIView *container) {
     if (!container) return;
@@ -7546,7 +7544,7 @@ static void diEnhRemoveShadow(UIView *container) {
 }
 
 static void diEnhHideShadowOverlay(void) {
-    if (diGlowOverlayShape && !diGlowOverlayShape.hidden) diGlowOverlayShape.hidden = YES;
+    if (diGlowImgView && !diGlowImgView.hidden) diGlowImgView.hidden = YES;
 }
 
 /* 用每层自己的 presentationLayer 把 layer 的 bounds 矩形逐层换算到祖先层坐标 */
@@ -7637,99 +7635,87 @@ static BOOL diEnhLiveGeom(UIView *container, CGSize *outSz, CGFloat *outCr) {
     return YES;
 }
 
-static UIWindow *diEnhGlowWindow(void) {
-    Class cls = NSClassFromString(@"SBSystemApertureWindow");
-    if (!cls) return nil;
-    for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
-        if (![sc isKindOfClass:UIWindowScene.class]) continue;
-        for (UIWindow *w in ((UIWindowScene *)sc).windows) {
-            if ([w isKindOfClass:cls]) return w;
-        }
-    }
-    return nil;
-}
-
-static UIView *diEnhGlowOverlayEnsure(UIWindow *apWin) {
+static UIView *diEnhGlowOverlayEnsure(UIWindow *win) {
+    if (!win) return nil;
     if (!diGlowOverlay) {
-        UIView *v = [[UIView alloc] initWithFrame:apWin.bounds];
+        UIView *v = [[UIView alloc] initWithFrame:win.bounds];
         v.userInteractionEnabled = NO;
         v.backgroundColor = UIColor.clearColor;
         v.opaque = NO;
         v.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         v.layer.masksToBounds = NO;
-        CAShapeLayer *sh = [CAShapeLayer layer];
-        sh.fillColor = UIColor.clearColor.CGColor;
-        sh.backgroundColor = UIColor.clearColor.CGColor;
-        sh.masksToBounds = NO;
-        sh.contentsScale = UIScreen.mainScreen.scale;
-        CAShapeLayer *mk = [CAShapeLayer layer];
-        mk.fillColor = UIColor.whiteColor.CGColor;
-        mk.fillRule = kCAFillRuleEvenOdd;
-        mk.contentsScale = UIScreen.mainScreen.scale;
-        sh.mask = mk;              /* 掏空药丸内部, 光晕只留在岛外 */
-        [v.layer addSublayer:sh];
+        UIImageView *iv = [[UIImageView alloc] initWithFrame:v.bounds];
+        iv.userInteractionEnabled = NO;
+        iv.backgroundColor = UIColor.clearColor;
+        iv.opaque = NO;
+        iv.contentMode = UIViewContentModeCenter;
+        iv.layer.masksToBounds = NO;
+        [v addSubview:iv];
+        diGlowImgView = iv;
         diGlowOverlay = v;
-        diGlowOverlayShape = sh;
-        diGlowOverlayMask = mk;
     }
-    UIView *host = apWin;
-    /* 放在窗口最顶层: 窗口内容透明, 药丸内部由 even-odd 遮罩挖掉, 不会染到岛内 */
-    if (diGlowOverlay.superview != host) {
-        diGlowOverlay.frame = host.bounds;
-        [host addSubview:diGlowOverlay];
+    if (diGlowOverlay.superview != win) {
+        diGlowOverlay.frame = win.bounds;
+        [win addSubview:diGlowOverlay];
     }
-    if (host.subviews.lastObject != diGlowOverlay) [host bringSubviewToFront:diGlowOverlay];
+    if (win.subviews.lastObject != diGlowOverlay) [win bringSubviewToFront:diGlowOverlay];
     return diGlowOverlay;
 }
 
-static void diEnhShadowStyleOn(CAShapeLayer *lay) {
-    UIColor *sc = diEnhShadowColor ?: [UIColor colorWithRed:0.55 green:0.30 blue:1.00 alpha:1.0];
-    CGFloat power = (CGFloat)diEnhShadowPower / 100.0;
-    if (power < 0) power = 0; if (power > 1) power = 1;
-    CGFloat dist = (CGFloat)diEnhShadowDist;
-    double ang = diEnhShadowAngle * M_PI / 180.0;
-    CGSize off = CGSizeMake(cos(ang) * dist, sin(ang) * dist);
-    CGFloat radius = MAX(8.0, dist * 1.1 + 8.0);
-    NSString *sig = [NSString stringWithFormat:@"g-%@-%.2f-%.1f,%.1f-%.1f-%d",
-                     diHexFromUIColor(sc) ?: @"S", power, off.width, off.height, radius,
-                     diEnhShadowBreath ? 1 : 0];
-    if ([diGlowStyleSig isEqualToString:sig]) return;
-    diGlowStyleSig = sig;
-    lay.shadowColor = sc.CGColor;
-    lay.shadowOffset = off;
-    lay.shadowRadius = radius;
-    lay.shadowOpacity = (float)power;
-    [lay removeAnimationForKey:@"diEnhShadowBreath"];
-    if (diEnhShadowBreath) {
-        CABasicAnimation *ba = [CABasicAnimation animationWithKeyPath:@"shadowOpacity"];
-        ba.fromValue = @(power * 0.35);
-        ba.toValue = @(power);
-        ba.duration = 1.2;
-        ba.autoreverses = YES;
-        ba.repeatCount = HUGE_VALF;
-        ba.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-        [lay addAnimation:ba forKey:@"diEnhShadowBreath"];
-    }
+/* 3.2.19: 阴影不再依赖 CAShapeLayer.shadow + mask 的叠加顺序(3.2.18 实测完全不显示)。
+   这里用 CoreGraphics 直接渲染一张「药丸外柔光」RGBA 位图:
+     ① 画药丸(带 shadow 参数) → 阴影向四周扩散;
+     ② 用 kCGBlendModeClear 把药丸内部挖空 → 只剩岛外光晕, 不染岛内内容。
+   然后贴到岛所在窗口最顶层的 UIImageView 上。位图只由几何+样式决定, 变化时才重画。 */
+static UIImage *diGlowRenderImage(CGFloat w, CGFloat h, CGFloat cr, UIColor *sc,
+                                  CGFloat power, CGSize off, CGFloat blur, CGFloat margin) {
+    CGFloat iw = ceil(w + margin * 2.0), ih = ceil(h + margin * 2.0);
+    if (iw < 8 || ih < 8 || iw > 3000 || ih > 3000) return nil;
+    CGFloat scale = MIN(UIScreen.mainScreen.scale, 2.0);
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+    fmt.opaque = NO;
+    fmt.scale = scale;
+    UIGraphicsImageRenderer *ren = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(iw, ih) format:fmt];
+    return [ren imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        CGContextRef c = ctx.CGContext;
+        CGMutablePathRef pillPath = CGPathCreateMutable();
+        CGRect pr = CGRectMake(margin, margin, w, h);
+        CGFloat r = MIN(cr, h * 0.5);
+        CGPathAddRoundedRect(pillPath, NULL, pr, r, r);
+        /* ① 带阴影填充: 生成向外扩散的柔光 */
+        CGContextSaveGState(c);
+        CGColorRef shc = [sc colorWithAlphaComponent:MIN(1.0, MAX(0.0, power) * 1.25)].CGColor;
+        CGContextSetShadowWithColor(c, CGSizeMake(off.width, off.height), blur, shc);
+        CGContextSetFillColorWithColor(c, [sc colorWithAlphaComponent:1.0].CGColor);
+        CGContextAddPath(c, pillPath);
+        CGContextFillPath(c);
+        CGContextRestoreGState(c);
+        /* ② 挖空药丸内部, 只留岛外光晕 */
+        CGContextSaveGState(c);
+        CGContextSetBlendMode(c, kCGBlendModeClear);
+        CGContextAddPath(c, pillPath);
+        CGContextFillPath(c);
+        CGContextRestoreGState(c);
+        CGPathRelease(pillPath);
+    }];
 }
 
 static void diEnhApplyShadowOverlay(UIView *container) {
     if (!container) return;
+    /* 3.2.19: 直接挂在岛内容所在的窗口(container.window)最顶层。
+       之前 diEnhGlowWindow() 可能拿到另一个 SBSystemApertureWindow 实例, 也修掉。 */
     UIWindow *srcWin = container.window;
     if (!srcWin) return;
-    UIWindow *apWin = diEnhGlowWindow();
-    if (!apWin) return;
     UIView *clip = diEnhFindClip(container);
     if (!clip) clip = container;
-    CGRect rSrc = diEnhPresentationRootRect(clip.layer);
-    if (rSrc.size.width < 8 || rSrc.size.height < 8 || isnan(rSrc.origin.x) || isnan(rSrc.origin.y)) {
-        rSrc = [clip convertRect:clip.bounds toView:nil];
+    CGRect r = diEnhPresentationRootRect(clip.layer);
+    if (r.size.width < 8 || r.size.height < 8 || isnan(r.origin.x) || isnan(r.origin.y)) {
+        r = [clip convertRect:clip.bounds toView:nil];
     }
-    if (rSrc.size.width < 8 || rSrc.size.height < 8 || isnan(rSrc.origin.x)) return;
-    /* 源窗口坐标 → 屏幕 → 屏幕上的 SBSystemApertureWindow 坐标 */
-    CGPoint sOff = srcWin.frame.origin;
-    CGRect rScreen = CGRectOffset(rSrc, sOff.x - srcWin.bounds.origin.x, sOff.y - srcWin.bounds.origin.y);
-    CGRect r = CGRectOffset(rScreen, -apWin.frame.origin.x + apWin.bounds.origin.x,
-                                     -apWin.frame.origin.y + apWin.bounds.origin.y);
+    if (r.size.width < 8 || r.size.height < 8 || isnan(r.origin.x) || isnan(r.origin.y)) return;
+    r.origin.x -= srcWin.bounds.origin.x;
+    r.origin.y -= srcWin.bounds.origin.y;
+
     CGFloat cr = 0; CGSize sz = CGSizeZero;
     if (!diEnhLiveGeom(container, &sz, &cr)) {
         cr = MIN(r.size.height * 0.5, 26.0);
@@ -7738,43 +7724,55 @@ static void diEnhApplyShadowOverlay(UIView *container) {
     if (cr < 0.5) cr = MIN(r.size.height * 0.5, 26.0);
 
     CGFloat power = (CGFloat)diEnhShadowPower / 100.0;
+    if (power < 0) power = 0;
     if (power > 1) power = 1;
+    if (power < 0.005) return;
+
+    UIColor *sc = diEnhShadowColor ?: [UIColor colorWithRed:0.55 green:0.30 blue:1.00 alpha:1.0];
     CGFloat dist = (CGFloat)diEnhShadowDist;
-    CGFloat radius = MAX(8.0, dist * 1.1 + 8.0);
-    CGFloat margin = ceil(radius * 2.2 + dist + 30.0);
+    double ang = diEnhShadowAngle * M_PI / 180.0;
+    CGSize off = CGSizeMake(cos(ang) * dist, sin(ang) * dist);
+    CGFloat blur = MAX(4.0, dist * 0.85 + 5.0);
+    CGFloat margin = ceil(blur * 2.4 + fabs(off.width) + fabs(off.height) + 6.0);
 
-    UIView *ov = diEnhGlowOverlayEnsure(apWin);
-    (void)ov;
-    CAShapeLayer *lay = diGlowOverlayShape;
-    CAShapeLayer *mk = diGlowOverlayMask;
-    if (!lay || !mk) return;
-    lay.hidden = NO;
-
-    NSString *gsig = [NSString stringWithFormat:@"%.2f,%.2f,%.2fx%.2f-%.1f",
-                      r.origin.x, r.origin.y, r.size.width, r.size.height, cr];
-    if (![diGlowGeomSig isEqualToString:gsig]) {
-        diGlowGeomSig = gsig;
-        [CATransaction begin]; [CATransaction setDisableActions:YES];
-        CGRect fr = CGRectInset(r, -margin, -margin);
-        lay.frame = fr;
-        UIBezierPath *pill = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(margin, margin, r.size.width, r.size.height)
-                                                        cornerRadius:cr];
-        lay.path = pill.CGPath;
-        lay.shadowPath = pill.CGPath;
-        mk.frame = CGRectMake(0.0, 0.0, fr.size.width, fr.size.height);
-        UIBezierPath *outer = [UIBezierPath bezierPathWithRect:CGRectInset(mk.bounds, -4.0, -4.0)];
-        [outer appendPath:pill];
-        mk.path = outer.CGPath;
-        mk.fillRule = kCAFillRuleEvenOdd;
-        [CATransaction commit];
+    diEnhGlowOverlayEnsure(srcWin);
+    UIImageView *iv = diGlowImgView;
+    if (!iv) return;
+    NSString *sig = [NSString stringWithFormat:@"%.2f,%.2f,%.2fx%.2f-%.2f-%@-%.2f-%.2f,%.2f-%.2f-%d",
+                     r.origin.x, r.origin.y, r.size.width, r.size.height, cr,
+                     diHexFromUIColor(sc) ?: @"S", power, off.width, off.height, blur,
+                     diEnhShadowBreath ? 1 : 0];
+    if (![diGlowImgSig isEqualToString:sig]) {
+        diGlowImgSig = sig;
+        UIImage *img = diGlowRenderImage(r.size.width, r.size.height, cr, sc, power, off, blur, margin);
+        if (img) {
+            iv.image = img;
+            iv.frame = CGRectMake(r.origin.x - margin, r.origin.y - margin,
+                                  r.size.width + margin * 2.0, r.size.height + margin * 2.0);
+            iv.hidden = NO;
+        }
     }
-    diEnhShadowStyleOn(lay);
+    iv.hidden = NO;
+    if (diEnhShadowBreath) {
+        if (![iv.layer animationForKey:@"diGlowBreath"]) {
+            CABasicAnimation *ba = [CABasicAnimation animationWithKeyPath:@"opacity"];
+            ba.fromValue = @(0.45);
+            ba.toValue = @(1.0);
+            ba.duration = 1.2;
+            ba.autoreverses = YES;
+            ba.repeatCount = HUGE_VALF;
+            ba.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+            [iv.layer addAnimation:ba forKey:@"diGlowBreath"];
+        }
+    } else if ([iv.layer animationForKey:@"diGlowBreath"]) {
+        [iv.layer removeAnimationForKey:@"diGlowBreath"];
+    }
     static int sLogged = 0;
-    if (sLogged < 4) {
+    if (sLogged < 6) {
         sLogged++;
-        RLog(@"[灵动岛增强] 背部发光(屏幕窗口): apWin=%@ srcWin=%@ rect=%.0f,%.0f %.0fx%.0f cr=%.1f mask=%d",
-             NSStringFromClass(apWin.class), NSStringFromClass(srcWin.class),
-             r.origin.x, r.origin.y, r.size.width, r.size.height, cr, (int)apWin.layer.masksToBounds);
+        RLog(@"[灵动岛增强] 背部发光(窗口位图): win=%@ rect=%.0f,%.0f %.0fx%.0f cr=%.1f power=%.2f blur=%.1f img=%@",
+             NSStringFromClass(srcWin.class), r.origin.x, r.origin.y, r.size.width, r.size.height, cr, power, blur,
+             iv.image ? [NSString stringWithFormat:@"%.0fx%.0f", iv.image.size.width, iv.image.size.height] : @"nil");
     }
 }
 
@@ -8015,27 +8013,67 @@ static id diFirePref(NSString *key) {
                                                        CFSTR("xc.lzsxcl.dynamic.prefs")));
 }
 
-static CGImageRef diFireWhiteParticle(void) {
-    static CGImageRef img = NULL;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        size_t w = 16, h = 16;
-        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-        CGContextRef ctx = CGBitmapContextCreate(NULL, w, h, 8, w * 4, cs,
-                                                 kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
-        if (ctx) {
-            CGFloat comps[12] = { 1, 1, 1, 0.95,  1, 1, 1, 0.38,  1, 1, 1, 0.0 };
-            CGFloat locs[3] = { 0.0, 0.55, 1.0 };
-            CGGradientRef grad = CGGradientCreateWithColorComponents(cs, comps, locs, 3);
-            CGPoint c = CGPointMake(w / 2.0, h / 2.0);
-            CGContextDrawRadialGradient(ctx, grad, c, 0.0, c, w / 2.0, 0);
-            CGGradientRelease(grad);
-            img = CGBitmapContextCreateImage(ctx);
-            CGContextRelease(ctx);
+/* 3.2.19: 原版火焰粒子贴图可能是很大的糊图, 3.2.18 直接换成 16x16 白点
+   导致火焰缩成小颗粒。这里保留原图尺寸和轮廓, 只把 RGB 洗白(保留 alpha),
+   再用 cell.color 染色, 火焰大小/形状与渐变前完全一致。 */
+static CGImageRef diFireCreateWhiteImage(CGImageRef src) {
+    if (!src) return NULL;
+    size_t w = CGImageGetWidth(src), h = CGImageGetHeight(src);
+    if (w < 1 || h < 1 || w > 4096 || h > 4096) return NULL;
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(NULL, w, h, 8, w * 4, cs,
+                                             kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGImageRef out = NULL;
+    if (ctx) {
+        CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+        CGContextDrawImage(ctx, CGRectMake(0, 0, (CGFloat)w, (CGFloat)h), src);
+        CGContextSetBlendMode(ctx, kCGBlendModeSourceIn);
+        CGContextSetFillColorWithColor(ctx, [UIColor whiteColor].CGColor);
+        CGContextFillRect(ctx, CGRectMake(0, 0, (CGFloat)w, (CGFloat)h));
+        out = CGBitmapContextCreateImage(ctx);
+        CGContextRelease(ctx);
+    }
+    CGColorSpaceRelease(cs);
+    return out;
+}
+
+static char kDIFireCellOrigKey;
+static char kDIFireCellWhiteKey;
+
+static void diFireRestoreCellParticle(CAEmitterCell *c) {
+    if (![c isKindOfClass:CAEmitterCell.class]) return;
+    id orig = objc_getAssociatedObject(c, &kDIFireCellOrigKey);
+    if ([orig isKindOfClass:UIImage.class] && ((UIImage *)orig).CGImage) {
+        c.contents = (__bridge id)((UIImage *)orig).CGImage;
+    }
+    objc_setAssociatedObject(c, &kDIFireCellOrigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(c, &kDIFireCellWhiteKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static void diFireWhitenCellParticle(CAEmitterCell *c) {
+    if (![c isKindOfClass:CAEmitterCell.class]) return;
+    UIImage *white = objc_getAssociatedObject(c, &kDIFireCellWhiteKey);
+    if (!white) {
+        id cur = c.contents;
+        CGImageRef src = NULL;
+        if (cur) {
+            if (CFGetTypeID((__bridge CFTypeRef)cur) == CGImageGetTypeID()) {
+                src = (__bridge CGImageRef)cur;
+            } else if ([cur isKindOfClass:UIImage.class]) {
+                src = ((UIImage *)cur).CGImage;
+            }
         }
-        CGColorSpaceRelease(cs);
-    });
-    return img;
+        if (!src) return;
+        UIImage *orig = [UIImage imageWithCGImage:src];
+        CGImageRef wg = diFireCreateWhiteImage(src);
+        if (!wg) return;
+        white = [UIImage imageWithCGImage:wg];
+        CGImageRelease(wg);
+        objc_setAssociatedObject(c, &kDIFireCellOrigKey, orig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(c, &kDIFireCellWhiteKey, white, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (white.CGImage && c.contents != (__bridge id)white.CGImage)
+        c.contents = (__bridge id)white.CGImage;
 }
 
 static UIColor *diFireMixColor(NSArray<UIColor *> *cols, double t) {
@@ -8084,16 +8122,16 @@ static void diFireApplyGradient(UIView *v) {
         if ([o isKindOfClass:CAEmitterLayer.class]) em = (CAEmitterLayer *)o;
     } @catch (__unused NSException *e) {}
     NSArray *cells = em.emitterCells;
-    CAEmitterCell *cell = cells.firstObject;
     if (mode != 2) {
         if (objc_getAssociatedObject(v, &kDIFireGradOnKey)) {
             objc_setAssociatedObject(v, &kDIFireGradOnKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            for (CAEmitterCell *c in cells) diFireRestoreCellParticle(c);
             @try { if (gDIFireOrigApply) gDIFireOrigApply(v, NSSelectorFromString(@"applyFireColor")); }
             @catch (__unused NSException *e) {}
         }
         return;
     }
-    if (!cell) return;
+    if (!cells.count) return;
     UIColor *ca = sA, *cb = sB, *cc = sC, *cd = sD;
     BOOL flow = sFlow;
     double t = flow ? fmod(CFAbsoluteTimeGetCurrent() / 2.4, 1.0) : 0.0;
@@ -8106,9 +8144,11 @@ static void diFireApplyGradient(UIView *v) {
             RLog(@"[天照] 渐变色已应用: cells=%lu flow=%d", (unsigned long)cells.count, flow ? 1 : 0);
         }
     }
-    CGImageRef pimg = diFireWhiteParticle();
-    if (pimg) cell.contents = (__bridge id)pimg;
-    cell.color = [col colorWithAlphaComponent:0.62].CGColor;
+    CGColorRef cc2 = [col colorWithAlphaComponent:0.92].CGColor;
+    for (CAEmitterCell *c in cells) {
+        diFireWhitenCellParticle(c);
+        c.color = cc2;
+    }
 }
 
 static void diFireHookedApply(id self, SEL _cmd) {
