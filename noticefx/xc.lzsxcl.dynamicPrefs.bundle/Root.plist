@@ -199,13 +199,11 @@
 			<array>
 				<string>图标色</string>
 				<string>自选色</string>
-				<string>渐变色</string>
 			</array>
 			<key>validValues</key>
 			<array>
 				<string>0</string>
 				<string>1</string>
-				<string>2</string>
 			</array>
 		</dict>
 		<dict>
@@ -486,76 +484,6 @@
 			<key>PostNotification</key>
 			<string>xc.lzsxcl.dynamic.prefs.changed</string>
 			<key>cell</key>
-			<string>o2ColorCell</string>
-			<key>default</key>
-			<string>FF3B30</string>
-			<key>defaults</key>
-			<string>xc.lzsxcl.dynamic.prefs</string>
-			<key>key</key>
-			<string>FireGradColorA</string>
-			<key>label</key>
-			<string>火焰渐变起色</string>
-		</dict>
-		<dict>
-			<key>PostNotification</key>
-			<string>xc.lzsxcl.dynamic.prefs.changed</string>
-			<key>cell</key>
-			<string>o2ColorCell</string>
-			<key>default</key>
-			<string>FF9500</string>
-			<key>defaults</key>
-			<string>xc.lzsxcl.dynamic.prefs</string>
-			<key>key</key>
-			<string>FireGradColorB</string>
-			<key>label</key>
-			<string>火焰渐变终色</string>
-		</dict>
-		<dict>
-			<key>PostNotification</key>
-			<string>xc.lzsxcl.dynamic.prefs.changed</string>
-			<key>cell</key>
-			<string>o2ColorCell</string>
-			<key>default</key>
-			<string>FFD60A</string>
-			<key>defaults</key>
-			<string>xc.lzsxcl.dynamic.prefs</string>
-			<key>key</key>
-			<string>FireGradColorC</string>
-			<key>label</key>
-			<string>火焰渐变中色</string>
-		</dict>
-		<dict>
-			<key>PostNotification</key>
-			<string>xc.lzsxcl.dynamic.prefs.changed</string>
-			<key>cell</key>
-			<string>o2ColorCell</string>
-			<key>default</key>
-			<string>FF375F</string>
-			<key>defaults</key>
-			<string>xc.lzsxcl.dynamic.prefs</string>
-			<key>key</key>
-			<string>FireGradColorD</string>
-			<key>label</key>
-			<string>火焰渐变尾色</string>
-		</dict>
-		<dict>
-			<key>PostNotification</key>
-			<string>xc.lzsxcl.dynamic.prefs.changed</string>
-			<key>cell</key>
-			<string>o2SwitchCell</string>
-			<key>default</key>
-			<string>1</string>
-			<key>key</key>
-			<string>FireGradFlow</string>
-			<key>label</key>
-			<string>火焰渐变流动</string>
-			<key>defaults</key>
-			<string>xc.lzsxcl.dynamic.prefs</string>
-		</dict>
-		<dict>
-			<key>PostNotification</key>
-			<string>xc.lzsxcl.dynamic.prefs.changed</string>
-			<key>cell</key>
 			<string>o2SliderCell</string>
 			<key>decimals</key>
 			<string>2</string>
@@ -616,7 +544,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>点击「写轮眼帧率素材」直接选择素材文件夹（与「帧率」功能一样）；不单独选择时跟随帧率素材设置。</string>
+			<string>路径/var/mobile/Library/Preferences/naruto图片命名为narytomaxpro1-n</string>
 		</dict>
 		<dict>
 			<key>PostNotification</key>
@@ -647,16 +575,6 @@
 			<string>写轮眼旋转</string>
 			<key>subtitle</key>
 			<string>关闭则只播放序列帧，不旋转。</string>
-		</dict>
-		<dict>
-			<key>action</key>
-			<string>diPickSharinganFrames</string>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>isDestructive</key>
-			<false/>
-			<key>label</key>
-			<string>写轮眼帧率素材</string>
 		</dict>
 		<dict>
 			<key>PostNotification</key>

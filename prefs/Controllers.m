@@ -2388,127 +2388,6 @@ static NSDictionary *diHomeRowIconInfo(NSString *name) {
 
 @end
 
-/* ===== 3.2.19: 写轮眼帧率素材选择页 =====
-   用户要求跟「帧率」功能一样: 点一下直接列出帧率素材文件夹, 点了就选,
-   而不是手动输入路径。选中后把完整目录写进 xc.lzsxcl.dynamic.prefs 的
-   SharinganFramePath, 并发通知让 SpringBoard 侧重新加载序列帧。 */
-@interface DISharinganFramesController : PSListController @end
-@implementation DISharinganFramesController
-
-- (NSArray<NSString *> *)diFolders {
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSMutableArray<NSString *> *dirs = [NSMutableArray array];
-    BOOL hasDirectImg = NO;
-    for (NSString *n in [fm contentsOfDirectoryAtPath:kFrameDir error:NULL]) {
-        if (n.length == 0 || [n hasPrefix:@"."]) continue;
-        NSString *p = [kFrameDir stringByAppendingPathComponent:n];
-        BOOL isDir = NO;
-        if (![fm fileExistsAtPath:p isDirectory:&isDir]) continue;
-        if (isDir) {
-            [dirs addObject:n];
-        } else {
-            NSString *ext = n.pathExtension.lowercaseString;
-            if ([ext isEqualToString:@"png"] || [ext isEqualToString:@"jpg"] || [ext isEqualToString:@"jpeg"])
-                hasDirectImg = YES;
-        }
-    }
-    NSArray *sorted = diSortStrs(dirs);
-    NSMutableArray<NSString *> *out = [NSMutableArray array];
-    if (hasDirectImg) [out addObject:@"__ROOT__"];
-    [out addObjectsFromArray:sorted];
-    return out;
-}
-
-- (NSString *)diCurrentPath {
-    CFPreferencesAppSynchronize(CFSTR("xc.lzsxcl.dynamic.prefs"));
-    id v = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("SharinganFramePath"),
-                                                       CFSTR("xc.lzsxcl.dynamic.prefs")));
-    return [v isKindOfClass:NSString.class] ? [(NSString *)v stringByTrimmingCharactersInSet:
-            NSCharacterSet.whitespaceAndNewlineCharacterSet] : @"";
-}
-
-- (NSArray *)specifiers {
-    if (!_specifiers) {
-        NSMutableArray *specs = [NSMutableArray array];
-        NSString *cur = [self diCurrentPath];
-        PSSpecifier *g = [PSSpecifier preferenceSpecifierNamed:@"选择写轮眼帧率素材" target:nil
-            set:NULL get:NULL detail:nil cell:PSGroupCell edit:nil];
-        NSString *ft = [NSString stringWithFormat:@"点击选择素材文件夹，直接用于写轮眼序列帧。素材目录: %@\n当前: %@",
-                        kFrameDir, cur.length ? cur : @"跟随「帧率」里的素材选择"];
-        [g setProperty:ft forKey:@"footerText"];
-        [specs addObject:g];
-
-        PSSpecifier *follow = [PSSpecifier preferenceSpecifierNamed:(cur.length ? @"跟随帧率素材选择" : @"✓ 跟随帧率素材选择")
-            target:self set:NULL get:NULL detail:nil cell:PSButtonCell edit:nil];
-        [follow setButtonAction:@selector(pick:)];
-        [follow setProperty:@"" forKey:@"framePath"];
-        [specs addObject:follow];
-
-        NSArray<NSString *> *folders = [self diFolders];
-        for (NSString *f in folders) {
-            BOOL isRoot = [f isEqualToString:@"__ROOT__"];
-            NSString *full = isRoot ? kFrameDir : [kFrameDir stringByAppendingPathComponent:f];
-            NSString *name = isRoot ? @"全部帧 (帧率素材目录)" : f;
-            BOOL isCur = cur.length && [cur isEqualToString:full];
-            PSSpecifier *sp = [PSSpecifier preferenceSpecifierNamed:(isCur ? [@"✓ " stringByAppendingString:name] : name)
-                target:self set:NULL get:NULL detail:nil cell:PSButtonCell edit:nil];
-            [sp setButtonAction:@selector(pick:)];
-            [sp setProperty:full forKey:@"framePath"];
-            [specs addObject:sp];
-        }
-        if (folders.count == 0) {
-            PSSpecifier *none = [PSSpecifier preferenceSpecifierNamed:@"（帧率素材目录为空）"
-                target:nil set:NULL get:NULL detail:nil cell:PSGroupCell edit:nil];
-            [none setProperty:[NSString stringWithFormat:@"请先把帧图片/文件夹放入 %@", kFrameDir] forKey:@"footerText"];
-            [specs addObject:none];
-        }
-        _specifiers = specs;
-    }
-    return _specifiers;
-}
-
-- (void)pick:(PSSpecifier *)sp {
-    NSString *p = [sp propertyForKey:@"framePath"] ?: @"";
-    CFPreferencesSetAppValue(CFSTR("SharinganFramePath"),
-                             p.length ? (__bridge CFPropertyListRef)p : NULL,
-                             CFSTR("xc.lzsxcl.dynamic.prefs"));
-    CFPreferencesAppSynchronize(CFSTR("xc.lzsxcl.dynamic.prefs"));
-    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
-        CFSTR("xc.lzsxcl.dynamic.prefs.changed"), NULL, NULL, YES);
-    [self.navigationController popViewControllerAnimated:YES];
-}
-
-- (void)reloadSpecifiers {
-    _specifiers = nil;
-    [super reloadSpecifiers];
-}
-
-@end
-
-static void diSharinganPickerOpen(id self) {
-    if (![self isKindOfClass:UIViewController.class]) return;
-    UIViewController *host = (UIViewController *)self;
-    DISharinganFramesController *vc = [[DISharinganFramesController alloc] init];
-    if (host.navigationController) {
-        [host.navigationController pushViewController:vc animated:YES];
-    } else {
-        UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
-        [host presentViewController:nav animated:YES completion:nil];
-    }
-}
-static void diSharinganPickNoArg(id self, SEL _cmd) { diSharinganPickerOpen(self); }
-static void diSharinganPickWithArg(id self, SEL _cmd, id arg) { diSharinganPickerOpen(self); }
-static void diSharinganInjectPicker(void) {
-    Class oc = NSClassFromString(@"o2DynamicRootListController");
-    if (!oc) return;
-    SEL s0 = NSSelectorFromString(@"diPickSharinganFrames");
-    SEL s1 = NSSelectorFromString(@"diPickSharinganFrames:");
-    if (!class_getInstanceMethod(oc, s0))
-        class_addMethod(oc, s0, (IMP)diSharinganPickNoArg, "v@:");
-    if (!class_getInstanceMethod(oc, s1))
-        class_addMethod(oc, s1, (IMP)diSharinganPickWithArg, "v@:@");
-}
-
 #pragma mark - 素材预览网格
 
 static NSCache *diThumbCache(void) {
@@ -5052,9 +4931,8 @@ static void diOpenHomeBarPickWindow(void) {
             const char *de = dlerror();
             diStep(@"灵动通知 dlopen %@ → %p err=%s", ep, h, de ? de : "");
         }
-        if (NSClassFromString(@"o2DynamicRootListController")) { diSharinganInjectPicker(); loaded = YES; return YES; }
+        if (NSClassFromString(@"o2DynamicRootListController")) { loaded = YES; return YES; }
     }
-    if (NSClassFromString(@"o2DynamicRootListController")) diSharinganInjectPicker();
     return NSClassFromString(@"o2DynamicRootListController") != nil;
 }
 
@@ -5718,12 +5596,13 @@ static UIWindow *gEnhShadowWin = nil;
         DI_SUB([self buttonSpec:@"边框渐变色" action:@selector(diOpenIslandFxColors:)]);
         DI_SUB([self stepSlider:@"边框粗细" key:@"diEnhBorderW" def:2 mn:0 mx:8]);
         DI_SUB([self switchSpec:@"边框流光" key:@"diEnhBorderFlow" def:@YES]);
-        DI_SUB([self groupSpec:@"背部发光" footer:@"仅在音乐岛出现时于岛背后投出光晕；角度 0°=右 90°=下 180°=左 270°=上"]);
+        DI_SUB([self groupSpec:@"背部发光" footer:@"仅在音乐岛出现时于岛背后投出光晕；角度 0°=右 90°=下 180°=左 270°=上；发光流光复用边框渐变色"]);
         DI_SUB([self switchSpec:@"背部发光" key:@"diEnhShadowOn" def:@NO]);
         DI_SUB([self stepSlider:@"发光角度" key:@"diEnhShadowAngle" def:90 mn:0 mx:360]);
         DI_SUB([self stepSlider:@"发光距离" key:@"diEnhShadowDist" def:12 mn:0 mx:40]);
         DI_SUB([self stepSlider:@"发光强度" key:@"diEnhShadowPower" def:70 mn:0 mx:100]);
         DI_SUB([self buttonSpec:@"发光颜色" action:@selector(diOpenEnhShadowColor:)]);
+        DI_SUB([self switchSpec:@"发光流光" key:@"diEnhShadowFlow" def:@NO]);
         DI_SUB([self switchSpec:@"呼吸动态" key:@"diEnhShadowBreath" def:@NO]);
 
         /* ---- 小岛素材 ---- */
