@@ -3,7 +3,7 @@ ARCHS = arm64 arm64e
 
 include $(THEOS)/makefiles/common.mk
 
-TWEAK_NAME = DriftIsland DIWidgetHide DIAudio
+TWEAK_NAME = DriftIsland DIWidgetHide DIAudio DISwitchFX
 DriftIsland_FILES = Tweak.mm DIAlbumMask.mm DIRecordingFrames364.mm DIWaveColor370.mm
 DriftIsland_CFLAGS = -fobjc-arc -std=c++17
 
@@ -20,6 +20,13 @@ DIWidgetHide_FILES = DIWidgetHide.mm
 DIWidgetHide_CFLAGS = -fobjc-arc
 DIWidgetHide_FRAMEWORKS = UIKit Foundation
 DIWidgetHide_LDFLAGS = -F$(THEOS_VENDOR_LIBRARY_PATH) -framework CydiaSubstrate
+
+# 3.2.34: 全局开关视频效果(粒子昼夜 / 光影昼夜) —— hook 系统 UISwitch, 仅当
+# 全局开关页选中这两套新主题(GlobalSwitchStyle=1/2)时接管外观。
+DISwitchFX_FILES = DISwitchFX.m
+DISwitchFX_CFLAGS = -fobjc-arc
+DISwitchFX_FRAMEWORKS = UIKit Foundation QuartzCore
+DISwitchFX_LDFLAGS = -F$(THEOS_VENDOR_LIBRARY_PATH) -framework CydiaSubstrate
 
 # 3.0.45: 音频能量采样端 —— 只注入 mediaserverd, hook AudioUnitRender 算 RMS,
 # 本机 socket 推给 SpringBoard 侧做专辑律动/粒子。不动音频数据, 卸载即还原。
@@ -42,6 +49,7 @@ after-stage::
 	@cp DriftIsland.plist "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/DriftIsland.plist"
 	@cp DIWidgetHide.plist "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/DIWidgetHide.plist"
 	@cp DIAudio.plist "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/DIAudio.plist"
+	@cp DISwitchFX.plist "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/DISwitchFX.plist"
 	@echo "==> 3.0.3 捆绑原生播放器 (0.3.20 原版二进制 + 启动自禁用两条指令补丁; 保留 rootless/roothide 双 rpath)"
 	@mkdir -p "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/"
 	@mkdir -p "$(THEOS_STAGING_DIR)/Library/Application Support/NativePlayerOriginal/"

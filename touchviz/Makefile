@@ -46,6 +46,7 @@ TouchViz_CFLAGS += -ILNTouchVisualizer
 TouchViz_CFLAGS += -ILNTouchVisualizer/Private
 TouchViz_CFLAGS += -DPACKAGE_VERSION=\"$(PACKAGE_VERSION)\"
 TouchViz_CFLAGS += -Wno-error=deprecated-declarations
+TouchViz_CFLAGS += -Wno-error=objc-designated-initializers
 
 ifeq ($(THEOS_DEVICE_SIMULATOR),1)
 TouchViz_CFLAGS += -DIPHONE_SIMULATOR_ROOT=\"$(IPHONE_SIMULATOR_ROOT)\"

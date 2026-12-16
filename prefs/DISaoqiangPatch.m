@@ -3,15 +3,21 @@
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import <notify.h>
 
-/* 3.2.33 — 继续按用户要求精简全局开关页面:
-   1) 主题菜单再删除 5 个(须佐与夜凯/极光/荧光珊瑚/星云/冥龙锁链), 累计删除 13 个, 保留 6 个;
-   2) 删除「换上你的宇宙」整块自定义素材功能区(含底部说明与版权行);
-   3) 整页强制浅色模式(白底+深色文字+浅色导航栏);
-   4) 页面标题由「动态开关」改为「全局开关」(zh-Hans 本地化同步)。
-   仍然不改 themeNames 数组, 只过滤主题菜单 UIAction, 避免索引越界闪退。 */
+/* 3.2.34 —
+   1) 标题彻底改为「全局开关」(bundle 名称/root plist/运行时 title 强设);
+   2) 真正整页浅色: 移除深色渐变背景层, 把所有深色卡片/容器背景改为白色, 保留深色文字;
+   3) 主题菜单在过滤删除的 13 个主题后, 追加上视频里的两套开关效果:
+      「粒子昼夜开关」/「光影昼夜开关」(由 DISwitchFX.dylib 全局渲染);
+      选择它们时写入 com.abgg332.driftisland 的 GlobalSwitchStyle = 1 / 2,
+      选择原内置主题时复位为 0 (回到骚强动态开关)。
+   仍然不改 themeNames 数组、不 swizzle 生命周期方法, 避免闪退。 */
 
 static BOOL diSQInstalled = NO;
+static NSString *const kDIStyleDomain = @"com.abgg332.driftisland";
+static NSString *const kDIStyleKey = @"GlobalSwitchStyle";
+static NSString *const kDIStyleNotify = @"com.abgg332.driftisland.switchfx";
 
 static id diSQMsg0(id obj, SEL sel) {
     if (!obj || !sel || ![obj respondsToSelector:sel]) return nil;
@@ -29,6 +35,22 @@ static void diSQDispatchMain(double delay, dispatch_block_t block) {
     }
 }
 
+static NSInteger diSQCurrentStyle(void) {
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kDIStyleDomain);
+    id v = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)kDIStyleKey,
+                                                       (__bridge CFStringRef)kDIStyleDomain));
+    return [v respondsToSelector:@selector(integerValue)] ? [v integerValue] : 0;
+}
+
+static void diSQSetStyle(NSInteger style) {
+    CFPreferencesSetAppValue((__bridge CFStringRef)kDIStyleKey,
+                             (__bridge CFPropertyListRef)@(style),
+                             (__bridge CFStringRef)kDIStyleDomain);
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kDIStyleDomain);
+    notify_post(kDIStyleNotify.UTF8String);
+    notify_post("com.abgg332.driftisland.reload");
+}
+
 /* 用户截图划线要求删除的 13 个主题; 保留其余 6 个
    (鸦群与白鸽 / 彩虹云 / 写轮眼·蓝 / 写轮眼·绿 / 果冻 / 昼夜)。 */
 static NSArray<NSString *> *diSQRemovedThemes(void) {
@@ -38,6 +60,10 @@ static NSArray<NSString *> *diSQRemovedThemes(void) {
         @"鬼面封印", @"魔刀出鞘",
         @"须佐与夜凯", @"极光", @"荧光珊瑚", @"星云", @"冥龙锁链"
     ];
+}
+
+static NSArray<NSString *> *diSQKeptThemes(void) {
+    return @[@"鸦群与白鸽", @"彩虹云", @"写轮眼·蓝", @"写轮眼·绿", @"果冻", @"昼夜"];
 }
 
 static NSString *diSQNormalize(NSString *s) {
@@ -55,19 +81,47 @@ static BOOL diSQIsRemovedTheme(id nameObj) {
     return NO;
 }
 
+static BOOL diSQIsKeptTheme(id nameObj) {
+    NSString *name = diSQNormalize((NSString *)nameObj);
+    for (NSString *k in diSQKeptThemes()) {
+        if ([name rangeOfString:k].location != NSNotFound) return YES;
+    }
+    return NO;
+}
+
+static UIAction *diSQStyleAction(NSString *title, NSInteger style) {
+    UIAction *a = [UIAction actionWithTitle:title image:nil identifier:nil
+                                   handler:^(__kindof UIAction *act) {
+        diSQSetStyle(style);
+    }];
+    a.state = (diSQCurrentStyle() == style) ? UIMenuElementStateOn : UIMenuElementStateOff;
+    return a;
+}
+
 /* 返回过滤后的 UIMenu; 若无变化返回 nil */
 static UIMenu *diSQFilteredMenu(id menuObj) {
     if (![menuObj isKindOfClass:[UIMenu class]]) return nil;
     UIMenu *menu = (UIMenu *)menuObj;
     NSArray<UIMenuElement *> *children = menu.children;
     if (children.count == 0) return nil;
+
+    BOOL isThemeMenu = NO;
     NSMutableArray<UIMenuElement *> *kept = [NSMutableArray arrayWithCapacity:children.count];
     BOOL changed = NO;
+    BOOL hasParticle = NO, hasGlass = NO;
     for (UIMenuElement *el in children) {
         NSString *title = nil;
         @try { title = diSQMsg0(el, @selector(title)); } @catch (NSException *e) { title = nil; }
-        if (diSQIsRemovedTheme(title)) { changed = YES; continue; }
+        NSString *norm = diSQNormalize(title);
+        if ([norm containsString:@"粒子昼夜"]) { hasParticle = YES; isThemeMenu = YES; }
+        if ([norm containsString:@"光影昼夜"]) { hasGlass = YES; isThemeMenu = YES; }
+        if (diSQIsRemovedTheme(title)) { changed = YES; isThemeMenu = YES; continue; }
+        if (diSQIsKeptTheme(title)) isThemeMenu = YES;
         [kept addObject:el];
+    }
+    if (isThemeMenu) {
+        if (!hasParticle) { [kept addObject:diSQStyleAction(@"粒子昼夜开关", 1)]; changed = YES; }
+        if (!hasGlass) { [kept addObject:diSQStyleAction(@"光影昼夜开关", 2)]; changed = YES; }
     }
     if (!changed) return nil;
     UIMenu *newMenu = nil;
@@ -145,9 +199,7 @@ static BOOL diSQHideCustomSectionWalk(UIView *view) {
             if ([txt containsString:@"换上你的宇宙"]) {
                 diSQHideFromNode(view);
                 found = YES;
-            }
-            /* 兜底: 若标题被语言/版本变化, 这些说明/标题也一并隐藏 */
-            else if ([txt containsString:@"四份素材"] ||
+            } else if ([txt containsString:@"四份素材"] ||
                      [txt containsString:@"拇指素材"] ||
                      [txt containsString:@"轨道素材"] ||
                      [txt containsString:@"支持相册"] ||
@@ -163,14 +215,49 @@ static BOOL diSQHideCustomSectionWalk(UIView *view) {
     return found;
 }
 
-/* 3.2.33: 整页浅色模式 —— 白底 + 深色文字 + 浅色导航栏 + 隐藏深色渐变背景层 */
-static void diSQApplyLightWalk(UIView *view) {
+static CGFloat diSQColorLum(UIColor *c) {
+    if (![c isKindOfClass:[UIColor class]]) return 1.0;
+    CGFloat r = 0, g = 0, b = 0, a = 0;
+    if (![c getRed:&r green:&g blue:&b alpha:&a]) {
+        if ([c getWhite:&r alpha:&a]) { g = b = r; }
+        else return 1.0;
+    }
+    if (a <= 0.02) return 1.0;
+    return 0.299 * r + 0.587 * g + 0.114 * b;
+}
+
+/* 3.2.34: 整页浅色 —— 把深色背景统一换成白色/浅灰, 文字用深色 */
+static void diSQApplyLightWalk(UIView *view, BOOL isRoot) {
+    if (!view) return;
+    @try {
+        UIColor *bg = view.backgroundColor;
+        if (bg && diSQColorLum(bg) < 0.45) {
+            if (isRoot) view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+            else if ([view isKindOfClass:[UIScrollView class]] || [view isKindOfClass:[UITableView class]])
+                view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+            else view.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+        }
+        CALayer *lay = view.layer;
+        if (lay.backgroundColor) {
+            UIColor *lbc = [UIColor colorWithCGColor:lay.backgroundColor];
+            if (lbc && diSQColorLum(lbc) < 0.45) {
+                lay.backgroundColor = (isRoot ? [UIColor systemGroupedBackgroundColor]
+                                              : [UIColor secondarySystemGroupedBackgroundColor]).CGColor;
+            }
+        }
+    } @catch (NSException *e) { }
+
     if ([view isKindOfClass:[UILabel class]]) {
         UILabel *l = (UILabel *)view;
-        @try { l.textColor = [UIColor labelColor]; } @catch (NSException *e) { }
+        @try {
+            if (!l.textColor || diSQColorLum(l.textColor) > 0.55)
+                l.textColor = [UIColor labelColor];
+        } @catch (NSException *e) { }
     } else if ([view isKindOfClass:[UIButton class]]) {
         UIButton *b = (UIButton *)view;
         @try {
+            if (b.backgroundColor && diSQColorLum(b.backgroundColor) < 0.45)
+                b.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
             [b setTitleColor:[UIColor systemPurpleColor] forState:UIControlStateNormal];
             [b setTitleColor:[UIColor tertiaryLabelColor] forState:UIControlStateDisabled];
             if (!b.tintColor) b.tintColor = [UIColor systemPurpleColor];
@@ -188,8 +275,9 @@ static void diSQApplyLightWalk(UIView *view) {
         UITextField *tf = (UITextField *)view;
         @try { tf.textColor = [UIColor labelColor]; } @catch (NSException *e) { }
     }
-    for (UIView *sub in [view subviews]) {
-        diSQApplyLightWalk(sub);
+    NSArray<UIView *> *subs = view.subviews;
+    for (UIView *sub in subs) {
+        diSQApplyLightWalk(sub, NO);
     }
 }
 
@@ -200,15 +288,23 @@ static void diSQApplyLightController(UIViewController *vc) {
         if (v) {
             v.backgroundColor = [UIColor systemGroupedBackgroundColor];
             v.tintColor = [UIColor systemPurpleColor];
-        }
-    } @catch (NSException *e) { }
-    @try {
-        SEL bdSel = NSSelectorFromString(@"saoqiang_switchart_backdrop");
-        id bd = diSQMsg0(vc, bdSel);
-        if ([bd isKindOfClass:[CALayer class]]) {
-            ((CALayer *)bd).hidden = YES;
-        } else if ([bd isKindOfClass:[UIView class]]) {
-            ((UIView *)bd).hidden = YES;
+            /* 去掉原版深色渐变背景层(即使 getter 失效也直接扫 root layer) */
+            SEL bdSel = NSSelectorFromString(@"saoqiang_switchart_backdrop");
+            id bd = diSQMsg0(vc, bdSel);
+            if ([bd isKindOfClass:[CALayer class]]) {
+                ((CALayer *)bd).hidden = YES;
+                [(CALayer *)bd removeFromSuperlayer];
+            } else if ([bd isKindOfClass:[UIView class]]) {
+                ((UIView *)bd).hidden = YES;
+                [(UIView *)bd removeFromSuperview];
+            }
+            NSArray<CALayer *> *rootLayers = [v.layer.sublayers copy];
+            for (CALayer *sl in rootLayers) {
+                if ([sl isKindOfClass:[CAGradientLayer class]]) {
+                    sl.hidden = YES;
+                    [sl removeFromSuperlayer];
+                }
+            }
         }
     } @catch (NSException *e) { }
     @try {
@@ -227,9 +323,7 @@ static void diSQApplyLightController(UIViewController *vc) {
     @try {
         UIView *v = vc.view;
         if (v) {
-            /* 先隐藏自定义素材整块, 再统一改文字/控件颜色 */
             diSQHideCustomSectionWalk(v);
-            /* 兜底: 原控制器按字典保存的素材按钮/标签也一并隐藏 */
             SEL impSel = NSSelectorFromString(@"saoqiang_switchart_importButtons");
             id imp = diSQMsg0(vc, impSel);
             if ([imp isKindOfClass:[NSDictionary class]]) {
@@ -244,17 +338,21 @@ static void diSQApplyLightController(UIViewController *vc) {
                     if ([btn isKindOfClass:[UIView class]]) ((UIView *)btn).superview.hidden = YES;
                 }
             }
-            diSQApplyLightWalk(v);
+            diSQApplyLightWalk(v, YES);
         }
     } @catch (NSException *e) { }
 }
 
 @implementation DISaoqiangPatch
 
-/* 浅色外观 + 删语言按钮 + 隐藏自定义素材区 + 过滤主题菜单 */
+/* 浅色外观 + 标题 + 删语言按钮 + 隐藏自定义素材区 + 过滤主题菜单 */
 + (void)applyAppearance:(id)vcObj {
     if (![vcObj isKindOfClass:[UIViewController class]]) return;
     UIViewController *vc = (UIViewController *)vcObj;
+    @try {
+        vc.title = @"全局开关";
+        vc.navigationItem.title = @"全局开关";
+    } @catch (NSException *e) { }
     @try { vc.navigationItem.rightBarButtonItem = nil; } @catch (NSException *e) { }
     diSQApplyLightController(vc);
     diSQFilterForController(vc);
@@ -265,7 +363,7 @@ static void diSQApplyLightController(UIViewController *vc) {
     Class cls = NSClassFromString(@"SaoqiangSwitchArtRootListController");
     if (!cls) return;
 
-    /* 1) 主题标签/菜单刷新后, 延迟过滤菜单 */
+    /* 1) 主题标签/菜单刷新后, 延迟过滤菜单并追加两套新开关 */
     SEL utlSel = NSSelectorFromString(@"saoqiang_switchart_updateThemeLabels");
     Method utl = class_getInstanceMethod(cls, utlSel);
     if (utl) {
@@ -288,12 +386,13 @@ static void diSQApplyLightController(UIViewController *vc) {
         method_setImplementation(utl, newIMP);
     }
 
-    /* 2) 主题切换后也会重建菜单, 再兜底过滤一次 */
+    /* 2) 主题切换后也会重建菜单, 再兜底过滤一次; 选回内置主题时复位新开关 */
     SEL tcSel = NSSelectorFromString(@"saoqiang_switchart_themeChanged:");
     Method tcM = class_getInstanceMethod(cls, tcSel);
     if (tcM) {
         IMP origIMP = method_getImplementation(tcM);
         IMP newIMP = imp_implementationWithBlock(^void(id self, long idx) {
+            if (diSQCurrentStyle() != 0) diSQSetStyle(0);
             @try {
                 ((void (*)(id, SEL, long))origIMP)(self, tcSel, idx);
             } @catch (NSException *e) { }
