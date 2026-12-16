@@ -985,6 +985,8 @@ static Class diStepSliderClass(void) {
 @implementation DITVZPrefsPage
 @end
 @interface DIPlayerEntryPage : DIMiniBaseController @end
+/* 3.2.26: 全局开关 —— 移植自苏苏开关的日月星云动画开关控件(独立页面) */
+@interface DIGlobalSwitchPage : PSListController @end
 /* 3.0.45: 律动特效页 —— 总开关/封面律动/环/粒子/参数/渐变色全在这一页 */
 @interface DIFxPage : DIMiniBaseController
 /* 3.0.57: 颜色行用系统取色盘; 这几个方法在 @implementation 内部前后互相调用, 先声明一遍 */
@@ -1762,6 +1764,8 @@ static void diWriteColors(NSArray<NSString *> *colors) {
         DI_ADD([self linkSpec:@"组件隐藏" detail:[DIWidgetHidePage class]]);
         /* 2.9.75: 播放器入口 —— 组件隐藏下面同级(不在里面); 内置原生播放器(控制中心播放器增强) */
         DI_ADD([self linkSpec:@"原生播放" detail:[DIPlayerEntryPage class]]);
+        /* 3.2.26: 全局开关 —— 原生播放后面新增, 移植苏苏开关的日月星云动画开关控件 */
+        DI_ADD([self pageSpec:@"全局开关" cls:[DIGlobalSwitchPage class]]);
         DI_ADD([self linkSpec:@"录屏轨迹" detail:[DIRecordingTrailEmbeddedPage314 class]]);
 
         DI_ADD([self groupSpec:@"工具" footer:@"视频素材目录: /var/mobile/灵动岛\n频谱帧率素材目录: /var/mobile/灵动岛/帧率素材"]);
@@ -1822,16 +1826,16 @@ static NSDictionary *diHomeRowIconInfo(NSString *name) {
     dispatch_once(&once, ^{
         titles = @[@"总开关", @"灵动背景", @"灵动通知", @"文字颜色", @"锁屏通知", @"专辑遮罩",
                    @"频谱颜色", @"录屏功能", @"歌词位置", @"控制中心", @"组件隐藏", @"原生播放",
-                   @"录屏轨迹", @"跳转素材目录", @"跳转帧率目录", @"日志开关"];
+                   @"全局开关", @"录屏轨迹", @"跳转素材目录", @"跳转帧率目录", @"日志开关"];
         icons  = @[@"power", @"sparkles", @"bell.badge.fill", @"textformat", @"bell.fill", @"music.note",
                    @"waveform", @"record.circle", @"quote.bubble", @"switch.2", @"square.grid.2x2",
-                   @"play.circle.fill", @"scribble.variable", @"folder.fill",
+                   @"play.circle.fill", @"switch.2", @"scribble.variable", @"folder.fill",
                    @"folder.badge.gearshape", @"doc.text.fill"];
         colors = @[[UIColor systemBlueColor], [UIColor systemBlueColor], [UIColor systemPinkColor], [UIColor systemIndigoColor],
                    [UIColor systemPinkColor], [UIColor systemPurpleColor], [UIColor systemOrangeColor],
                    [UIColor systemGreenColor], [UIColor systemTealColor], [UIColor systemBlueColor],
-                   [UIColor systemPinkColor], [UIColor systemPurpleColor], [UIColor systemOrangeColor],
-                   [UIColor systemGreenColor], [UIColor systemOrangeColor], [UIColor systemTealColor],
+                   [UIColor systemPinkColor], [UIColor systemPurpleColor], [UIColor systemYellowColor],
+                   [UIColor systemOrangeColor], [UIColor systemGreenColor], [UIColor systemOrangeColor], [UIColor systemTealColor],
                    [UIColor systemPurpleColor]];
     });
     if (![name isKindOfClass:NSString.class]) return nil;
@@ -4989,6 +4993,7 @@ static void diOpenHomeBarPickWindow(void) {
         @{@"title":@"控制中心",   @"icon":@"switch.2",                  @"kind":@"page",   @"value":@"DICCSettings"},
         @{@"title":@"组件隐藏",   @"icon":@"square.grid.2x2",           @"kind":@"page",   @"value":@"DIWidgetHidePage"},
         @{@"title":@"原生播放",   @"icon":@"play.circle.fill",          @"kind":@"page",   @"value":@"DIPlayerEntryPage"},
+        @{@"title":@"全局开关",   @"icon":@"switch.2",                  @"kind":@"page",   @"value":@"DIGlobalSwitchPage"},
         @{@"title":@"录屏轨迹",   @"icon":@"scribble.variable",         @"kind":@"page",   @"value":@"DIRecordingTrailEmbeddedPage314"},
     ];
     NSMutableArray *out = [NSMutableArray array];
