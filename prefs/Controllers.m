@@ -1012,6 +1012,9 @@ static Class diStepSliderClass(void) {
 /* 3.4: 灵动上岛(通知特效) —— 内嵌原版 bundle, load 后 push 原控制器 */
 - (BOOL)diLoadNotifyFXBundle;
 - (PSSpecifier *)notifyFXSpec:(NSString *)name;
+/* 3.2.29: 全局开关 —— 内嵌骚强开关原版设置页 bundle, load 后 push 原控制器(图二完整界面) */
+- (BOOL)diLoadSaoqiangPrefsBundle;
+- (PSSpecifier *)saoqiangSwitchSpec:(NSString *)name;
 /* 3.1.89: 主页九宫格布局切换 */
 - (void)diToggleGridMode:(id)sender;
 - (void)diApplyGridMode;
@@ -1764,8 +1767,8 @@ static void diWriteColors(NSArray<NSString *> *colors) {
         DI_ADD([self linkSpec:@"组件隐藏" detail:[DIWidgetHidePage class]]);
         /* 2.9.75: 播放器入口 —— 组件隐藏下面同级(不在里面); 内置原生播放器(控制中心播放器增强) */
         DI_ADD([self linkSpec:@"原生播放" detail:[DIPlayerEntryPage class]]);
-        /* 3.2.26: 全局开关 —— 原生播放后面新增, 移植苏苏开关的日月星云动画开关控件 */
-        DI_ADD([self pageSpec:@"全局开关" cls:[DIGlobalSwitchPage class]]);
+        /* 3.2.29: 全局开关 —— 原生播放后面, 内嵌骚强原版设置页 bundle, 点进去即图二完整界面 */
+        DI_ADD([self saoqiangSwitchSpec:@"全局开关"]);
         DI_ADD([self linkSpec:@"录屏轨迹" detail:[DIRecordingTrailEmbeddedPage314 class]]);
 
         DI_ADD([self groupSpec:@"工具" footer:@"视频素材目录: /var/mobile/灵动岛\n频谱帧率素材目录: /var/mobile/灵动岛/帧率素材"]);
@@ -4860,6 +4863,10 @@ static void diOpenHomeBarPickWindow(void) {
         if (!cls && [cn isEqualToString:@"o2DynamicRootListController"]) {
             if ([self diLoadNotifyFXBundle]) cls = NSClassFromString(cn);
         }
+        /* 3.2.29: 全局开关走内嵌骚强原版设置页 bundle —— 类在外部 bundle 里, 先 load 再找 */
+        if (!cls && [cn isEqualToString:@"SaoqiangSwitchArtRootListController"]) {
+            if ([self diLoadSaoqiangPrefsBundle]) cls = NSClassFromString(cn);
+        }
         diStep(@"点进页: %@ → 类=%@ → class=%@ nav=%@",
                spec.name, cn, cls ? @"找到" : @"缺失", self.navigationController ? @"有" : @"无");
         if (!cls) { [self toast:[NSString stringWithFormat:@"页面未找到: %@", cn ?: @"(空)"]]; return; }
@@ -4948,6 +4955,50 @@ static void diOpenHomeBarPickWindow(void) {
     return s;
 }
 
+/* ===== 3.2.29: 全局开关 —— 内嵌骚强开关原版设置页 bundle (图二完整界面) =====
+   原版设置页控制器 SaoqiangSwitchArtRootListController 在 SaoqiangSwitchArtPrefs.bundle 里。
+   bundle 可执行文件由 after-stage 原样装入 PreferenceBundles(仅 roothide)。
+   这里只负责: 找到并 load 那个 bundle, 让控制器类可被实例化, 交给 diOpenPage push。 */
+- (BOOL)diLoadSaoqiangPrefsBundle {
+    static BOOL loaded = NO;
+    if (loaded && NSClassFromString(@"SaoqiangSwitchArtRootListController")) return YES;
+    NSMutableArray *cands = [NSMutableArray array];
+    for (NSBundle *lb in [NSBundle allBundles]) {
+        NSString *bp = [lb bundlePath];
+        NSRange r = [bp rangeOfString:@"PreferenceBundles"];
+        if (r.location == NSNotFound) continue;
+        NSString *dir = [bp substringToIndex:NSMaxRange(r)];
+        [cands addObject:[dir stringByAppendingPathComponent:@"SaoqiangSwitchArtPrefs.bundle"]];
+    }
+    [cands addObjectsFromArray:@[
+        @"/var/jb/Library/PreferenceBundles/SaoqiangSwitchArtPrefs.bundle",
+        @"/Library/PreferenceBundles/SaoqiangSwitchArtPrefs.bundle"
+    ]];
+    for (NSString *p in cands) {
+        NSBundle *b = [NSBundle bundleWithPath:p];
+        if (!b) continue;
+        NSError *err = nil;
+        BOOL ok = [b loadAndReturnError:&err];
+        diStep(@"全局开关 bundle: %@ load=%d err=%@", p, ok, err.localizedDescription);
+        if (!ok) {
+            NSString *ep = [b executablePath];
+            void *h = ep.length ? dlopen(ep.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL) : NULL;
+            const char *de = dlerror();
+            diStep(@"全局开关 dlopen %@ → %p err=%s", ep, h, de ? de : "");
+        }
+        if (NSClassFromString(@"SaoqiangSwitchArtRootListController")) { loaded = YES; return YES; }
+    }
+    return NSClassFromString(@"SaoqiangSwitchArtRootListController") != nil;
+}
+
+- (PSSpecifier *)saoqiangSwitchSpec:(NSString *)name {
+    /* 复用 pageSpec 按钮形态, 指向外部 bundle 的控制器类名;
+       diOpenPage 找不到类时会自动 load 内嵌 bundle。 */
+    PSSpecifier *s = [self pageSpec:name cls:NSClassFromString(@"SaoqiangSwitchArtRootListController") ?: [NSObject class]];
+    [s setProperty:@"SaoqiangSwitchArtRootListController" forKey:@"diPageCls"];
+    return s;
+}
+
 @end
 
 /* ===== 3.1.90: 根主页「原版列表 / 九宫格」切换 =====
@@ -4993,7 +5044,7 @@ static void diOpenHomeBarPickWindow(void) {
         @{@"title":@"控制中心",   @"icon":@"switch.2",                  @"kind":@"page",   @"value":@"DICCSettings"},
         @{@"title":@"组件隐藏",   @"icon":@"square.grid.2x2",           @"kind":@"page",   @"value":@"DIWidgetHidePage"},
         @{@"title":@"原生播放",   @"icon":@"play.circle.fill",          @"kind":@"page",   @"value":@"DIPlayerEntryPage"},
-        @{@"title":@"全局开关",   @"icon":@"switch.2",                  @"kind":@"page",   @"value":@"DIGlobalSwitchPage"},
+        @{@"title":@"全局开关",   @"icon":@"switch.2",                  @"kind":@"page",   @"value":@"SaoqiangSwitchArtRootListController"},
         @{@"title":@"录屏轨迹",   @"icon":@"scribble.variable",         @"kind":@"page",   @"value":@"DIRecordingTrailEmbeddedPage314"},
     ];
     NSMutableArray *out = [NSMutableArray array];
