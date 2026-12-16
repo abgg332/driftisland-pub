@@ -121,10 +121,7 @@
     self.tableView.rowHeight = 52;
     self.tableView.estimatedRowHeight = 52;
     self.tableView.sectionHeaderTopPadding = 8;
-    self.preview = [[MRWRPreviewView alloc] initWithFrame:
-        CGRectMake(0, 0, CGRectGetWidth(self.tableView.bounds), 188)];
-    self.preview.values = self.values;
-    self.tableView.tableHeaderView = self.preview;
+    /* 3.2.25: 移除顶部预览图与控制区(用户要求删除图片等装饰) */
     [self.tableView registerClass:MRWRColorPickerCell.class forCellReuseIdentifier:@"Color"];
 }
 - (void)viewWillAppear:(BOOL)animated {
@@ -135,16 +132,10 @@
 }
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
-    CGRect frame = self.preview.frame;
-    if (frame.size.width != CGRectGetWidth(self.tableView.bounds)) {
-        frame.size.width = CGRectGetWidth(self.tableView.bounds);
-        self.preview.frame = frame;
-        self.tableView.tableHeaderView = self.preview;
-    }
 }
 - (void)reloadValues {
     self.values = MRWRReadPreferences();
-    self.preview.values = self.values;
+    if (self.preview.superview) self.preview.values = self.values;
     NSString *runtimeFile = [MRWRResolvedPreferencesPath().stringByDeletingLastPathComponent
         stringByAppendingPathComponent:@"org.local.mruwavecolorrebuild.runtime.plist"];
     NSDictionary *runtime = [NSDictionary dictionaryWithContentsOfFile:runtimeFile];
@@ -163,25 +154,24 @@
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
     (void)tableView;
-    return 5;
+    return 4;
 }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     (void)tableView;
-    const NSInteger rows[] = {1, 4, 5, 3, 1};
-    return section >= 0 && section < 5 ? rows[section] : 0;
+    const NSInteger rows[] = {2, 3, 5, 3};
+    return section >= 0 && section < 4 ? rows[section] : 0;
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView;
-    NSArray *titles = @[@"基础设置", @"配色模式", @"颜色", @"渐变方向", @"播放器连接"];
+    NSArray *titles = @[@"基础设置", @"配色模式", @"颜色", @"渐变方向"];
     return titles[(NSUInteger)section];
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     (void)tableView;
     if (section == 0) return @"仅调整系统原生波形的配色，保留原生频率和能量变化。背景默认透明。";
-    if (section == 1) return @"推荐渐变采用蓝、紫、粉色过渡；封面渐变会从专辑封面自动取色。";
+    if (section == 1) return @"单色模式使用波形颜色，自定义渐变使用下面四种颜色；封面渐变会从专辑封面自动取色。";
     if (section == 2) return @"单色模式使用波形颜色，自定义渐变使用下面四种颜色。";
     if (section == 3) return @"设置保存后会自动更新播放器。";
-    if (section == 4) return @"预览仅展示配色；封面渐变以播放器实际封面为准。";
     return nil;
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -201,7 +191,7 @@
     cell.backgroundColor = MRWRThemeCellColor(self.traitCollection);
     cell.tintColor = MRWRThemeAccent();
     cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-    if (indexPath.section == 0) {
+    if (indexPath.section == 0 && indexPath.row == 0) {
         cell.textLabel.text = @"启用频谱配色";
         UISwitch *toggle = [UISwitch new];
         toggle.onTintColor = MRWRThemeAccent();
@@ -210,10 +200,15 @@
             forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = toggle;
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
-    } else if (indexPath.section == 1 && indexPath.row == 3) {
-        cell.textLabel.text = @"应用推荐渐变";
-        cell.textLabel.textColor = MRWRThemeAccent();
-        cell.detailTextLabel.text = @"蓝 · 紫 · 粉";
+    } else if (indexPath.section == 0 && indexPath.row == 1) {
+        cell.textLabel.text = @"流光显示";
+        UISwitch *toggle = [UISwitch new];
+        toggle.onTintColor = MRWRThemeAccent();
+        toggle.on = [self.values[@"flowEnabled"] boolValue];
+        [toggle addTarget:self action:@selector(flowChanged:)
+            forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView = toggle;
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
     } else if (indexPath.section == 1) {
         NSArray *titles = @[@"单色", @"自定义渐变", @"封面渐变"];
         NSArray *modes = @[@"solid", @"gradient", @"artwork"];
@@ -224,10 +219,6 @@
         cell.textLabel.text = @[@"水平：左 → 右", @"垂直：上 → 下", @"对角线：左上 → 右下"][(NSUInteger)indexPath.row];
         if ([self.values[@"gradientDirection"] integerValue] == indexPath.row)
             cell.accessoryType = UITableViewCellAccessoryCheckmark;
-    } else {
-        cell.textLabel.text = @"连接状态";
-        cell.detailTextLabel.text = self.runtimeStatus;
-        cell.selectionStyle = UITableViewCellSelectionStyleNone;
     }
     return cell;
 }
@@ -253,19 +244,12 @@
 - (void)enabledChanged:(UISwitch *)sender {
     [self storeKey:@"enabled" value:@(sender.on)];
 }
+- (void)flowChanged:(UISwitch *)sender {
+    [self storeKey:@"flowEnabled" value:@(sender.on)];
+}
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (indexPath.section == 1 && indexPath.row == 3) {
-        NSError *error = nil;
-        if (!MRWRStorePreferences(MRWRRecommendedGradient(), &error)) {
-            NSLog(@"[自定义功能] Cannot save gradient preset: %@", error);
-            UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"设置未保存"
-                message:@"无法保存推荐渐变，请重试。" preferredStyle:UIAlertControllerStyleAlert];
-            [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-            [self presentViewController:alert animated:YES completion:nil];
-        }
-        [self reloadValues];
-    } else if (indexPath.section == 1) {
+    if (indexPath.section == 1) {
         [self storeKey:@"colorMode" value:@[@"solid", @"gradient", @"artwork"][(NSUInteger)indexPath.row]];
     } else if (indexPath.section == 3) {
         [self storeKey:@"gradientDirection" value:@(indexPath.row)];

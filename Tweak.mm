@@ -7853,9 +7853,10 @@ static void diEnhApplyShadow(UIView *container, BOOL animated) {
     diEnhApplyShadowOverlay(container);
 }
 
+static BOOL diEnhContainerSystemVisible(UIView *container);
 static BOOL diEnhTickShadow(UIView *container) {
     if (!container || !diEnhShadowOn) return NO;
-    if (!diEnhIsMusicContainer(container)) {
+    if (!diEnhContainerSystemVisible(container) || !diEnhIsMusicContainer(container)) {
         if (objc_getAssociatedObject(container, &kDIEnhShadowLayerKey)
             || objc_getAssociatedObject(container, &kDIEnhShadowOrigKey)) diEnhRemoveShadow(container);
         return NO;
@@ -7884,6 +7885,34 @@ static BOOL diEnhAnyAnimating(UIView *c) {
     return NO;
 }
 
+/* 3.2.25: 收回拖影根因 —— 系统展开岛收回时会残留一个"空壳"SBSystemApertureContainerView
+   (旧的大尺寸几何还在窗口里, 系统内容已经隐藏/移走), 我们的边框/发光仍挂在上面,
+   于是看起来像一个大圆角框拖影。这里检测容器里是否还有可见的系统内容,
+   没有就立即撤掉边框和发光。 */
+static BOOL diEnhContainerSystemVisible(UIView *container) {
+    if (!container) return NO;
+    UIView *clip = diEnhFindClip(container);
+    if (!clip) return YES;   /* 拿不到 clip 时保守放行, 避免误伤正常岛 */
+    CALayer *pl = clip.layer.presentationLayer ?: clip.layer;
+    if (clip.hidden || clip.alpha < 0.05f || pl.opacity < 0.05f) return NO;
+    CGSize sz = pl.bounds.size;
+    if (sz.width < 6.0 || sz.height < 6.0) return NO;
+    if (pl.contents || clip.layer.contents) return YES;
+    BOOL any = NO;
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithArray:clip.subviews];
+    int guard = 0;
+    while (q.count && guard++ < 140) {
+        UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+        if ([NSStringFromClass(v.class) containsString:@"DIBorderView"]) continue;
+        if (v.hidden || v.alpha < 0.05f) continue;
+        CALayer *vl = v.layer.presentationLayer ?: v.layer;
+        if (vl.opacity < 0.05f) continue;
+        if (v.bounds.size.width >= 4.0 && v.bounds.size.height >= 4.0) { any = YES; break; }
+        [q addObjectsFromArray:v.subviews];
+    }
+    return any || clip.layer.sublayers.count > 0;
+}
+
 /* 每帧兜底: 静止时校正几何/阴影路径; 动画期间不碰边框(让隐式动画自然插值) */
 static void diEnhTickAll(void) {
     if (!diEnhContainers) return;
@@ -7891,6 +7920,13 @@ static void diEnhTickAll(void) {
     BOOL anyShadow = NO;
     for (UIView *c in arr) {
         if (!c.window || c.hidden || c.alpha < 0.01) continue;
+        if (!diEnhContainerSystemVisible(c)) {
+            DIBorderView *gbv = objc_getAssociatedObject(c, &kDIEnhBorderViewKey);
+            if (gbv) @try { diEnhRemoveBorder(c); } @catch (__unused NSException *e) {}
+            if (diEnhShadowOn && objc_getAssociatedObject(c, &kDIEnhShadowLayerKey))
+                @try { diEnhRemoveShadow(c); } @catch (__unused NSException *e) {}
+            continue;
+        }
         if (diEnhBorderOn) {
             BOOL allowed = diEnhBorderGlobal || diEnhIsMusicLike(c);
             if (!allowed) {

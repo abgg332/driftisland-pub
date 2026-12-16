@@ -215,6 +215,7 @@ static NSArray<UIColor *> *MRWRSampleArtwork(id artwork) {
 @property(nonatomic, weak) UIView *wave;
 @property(nonatomic, weak) CALayer *bars;
 @property(nonatomic, strong) CAGradientLayer *overlay;
+@property(nonatomic, strong) CAGradientLayer *flowLayer;   /* 3.2.25: 流光渐变色带 */
 @property(nonatomic, strong) CAShapeLayer *mask;
 @property(nonatomic, strong) CADisplayLink *displayLink;
 @property(nonatomic, strong) NSMapTable<CALayer *, MRWRLayerSnapshot *> *snapshots;
@@ -336,6 +337,7 @@ static void MRWRCollectBarLeaves(CALayer *parent, CALayer *overlay, CGSize size,
 - (void)clearOverlay {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
+    if (self.flowLayer.superlayer == self.overlay) [self.flowLayer removeFromSuperlayer];
     [self.overlay removeFromSuperlayer];
     for (MRWRLayerSnapshot *snapshot in self.snapshots.objectEnumerator) {
         snapshot.layer.opacity = snapshot.opacity;
@@ -460,11 +462,74 @@ static void MRWRCollectBarLeaves(CALayer *parent, CALayer *overlay, CGSize size,
     self.mask.path = path.CGPath;
     NSMutableArray *cgColors = [NSMutableArray arrayWithCapacity:colors.count];
     for (UIColor *color in colors) [cgColors addObject:(__bridge id)color.CGColor];
-    self.overlay.colors = cgColors;
     id directionValue = gPreferences[@"gradientDirection"];
     NSInteger direction = [directionValue respondsToSelector:@selector(integerValue)] ? [directionValue integerValue] : 0;
-    self.overlay.startPoint = direction == 1 ? CGPointMake(0.5, 0) : direction == 2 ? CGPointZero : CGPointMake(0, 0.5);
-    self.overlay.endPoint = direction == 1 ? CGPointMake(0.5, 1) : direction == 2 ? CGPointMake(1, 1) : CGPointMake(1, 0.5);
+    BOOL flow = [gPreferences[@"flowEnabled"] boolValue] && ![mode isEqualToString:@"solid"] && colors.count >= 2;
+    if (!flow) {
+        if (self.flowLayer.superlayer == self.overlay) [self.flowLayer removeFromSuperlayer];
+        self.overlay.colors = cgColors;
+        self.overlay.startPoint = direction == 1 ? CGPointMake(0.5, 0) : direction == 2 ? CGPointZero : CGPointMake(0, 0.5);
+        self.overlay.endPoint = direction == 1 ? CGPointMake(0.5, 1) : direction == 2 ? CGPointMake(1, 1) : CGPointMake(1, 0.5);
+    } else {
+        /* 3.2.25: 流光显示 —— 用 2 倍尺寸的重复色带在 mask 内匀速平移, 一个周期位移正好
+           一个 4 色循环, 首尾无缝衔接(只由渲染服务执行, 不占主线程)。 */
+        self.overlay.colors = @[(id)UIColor.clearColor.CGColor, (id)UIColor.clearColor.CGColor];
+        self.overlay.startPoint = CGPointMake(0.0, 0.5);
+        self.overlay.endPoint = CGPointMake(1.0, 0.5);
+        if (!self.flowLayer) {
+            CAGradientLayer *fl = [CAGradientLayer layer];
+            fl.name = @"MRWRFlowBand";
+            fl.masksToBounds = YES;
+            self.flowLayer = fl;
+        }
+        CAGradientLayer *fl = self.flowLayer;
+        if (fl.superlayer != self.overlay) [self.overlay addSublayer:fl];
+        CGSize ws = wave.bounds.size;
+        NSMutableArray *band = [NSMutableArray arrayWithCapacity:colors.count * 2 + 1];
+        for (int k = 0; k < 2; k++) for (UIColor *c in colors) [band addObject:(__bridge id)c.CGColor];
+        [band addObject:(__bridge id)((UIColor *)colors.firstObject).CGColor];
+        fl.colors = band;
+        NSMutableArray *locs = [NSMutableArray array];
+        NSUInteger n = band.count;
+        for (NSUInteger i = 0; i < n; i++) [locs addObject:@((double)i / (double)(n - 1))];
+        fl.locations = locs;
+        if (direction == 1) {
+            fl.frame = CGRectMake(0, 0, ws.width, ws.height * 2.0);
+            fl.startPoint = CGPointMake(0.5, 0.0); fl.endPoint = CGPointMake(0.5, 1.0);
+            if (![fl animationForKey:@"MRWRFlowSpin"]) {
+                CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"transform.translation.y"];
+                a.fromValue = @(0.0); a.toValue = @(-ws.height);
+                a.duration = 2.4; a.repeatCount = HUGE_VALF;
+                a.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
+                [fl addAnimation:a forKey:@"MRWRFlowSpin"];
+            }
+        } else if (direction == 2) {
+            fl.frame = CGRectMake(0, 0, ws.width * 2.0, ws.height * 2.0);
+            fl.startPoint = CGPointMake(0.0, 0.0); fl.endPoint = CGPointMake(1.0, 1.0);
+            if (![fl animationForKey:@"MRWRFlowSpinX"]) {
+                CABasicAnimation *ax = [CABasicAnimation animationWithKeyPath:@"transform.translation.x"];
+                ax.fromValue = @(0.0); ax.toValue = @(-ws.width);
+                ax.duration = 2.4; ax.repeatCount = HUGE_VALF;
+                ax.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
+                [fl addAnimation:ax forKey:@"MRWRFlowSpinX"];
+                CABasicAnimation *ay = [CABasicAnimation animationWithKeyPath:@"transform.translation.y"];
+                ay.fromValue = @(0.0); ay.toValue = @(-ws.height);
+                ay.duration = 2.4; ay.repeatCount = HUGE_VALF;
+                ay.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
+                [fl addAnimation:ay forKey:@"MRWRFlowSpinY"];
+            }
+        } else {
+            fl.frame = CGRectMake(0, 0, ws.width * 2.0, ws.height);
+            fl.startPoint = CGPointMake(0.0, 0.5); fl.endPoint = CGPointMake(1.0, 0.5);
+            if (![fl animationForKey:@"MRWRFlowSpin"]) {
+                CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"transform.translation.x"];
+                a.fromValue = @(0.0); a.toValue = @(-ws.width);
+                a.duration = 2.4; a.repeatCount = HUGE_VALF;
+                a.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
+                [fl addAnimation:a forKey:@"MRWRFlowSpin"];
+            }
+        }
+    }
     // Keep the overlay outside any native content/artwork masking hierarchy.
     if (self.overlay.superlayer != waveLayer) [waveLayer addSublayer:self.overlay];
     NSHashTable<CALayer *> *suppress = [NSHashTable weakObjectsHashTable];
