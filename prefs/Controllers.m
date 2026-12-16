@@ -5590,11 +5590,12 @@ static UIWindow *gEnhShadowWin = nil;
             DI_SUB([self buttonSpec:(cur==5 ? @"✓ 光尘流动" : @"光尘流动") action:@selector(onStarStyleFive:)]);
         }
 
-        /* ---- 灵动岛增强(3.2.11): 渐变边框 + 背部发光(仅音乐岛); 边框流光已删除 ---- */
+        /* ---- 灵动岛增强(3.2.11): 渐变边框 + 边框流光 + 背部发光(仅音乐岛) ---- */
         DI_SUB([self groupSpec:@"灵动岛增强" footer:@"边框/背部发光仅作用于灵动岛本体"]);
         DI_SUB([self switchSpec:@"边框" key:@"diEnhOn" def:@NO]);
         DI_SUB([self buttonSpec:@"边框渐变色" action:@selector(diOpenIslandFxColors:)]);
         DI_SUB([self stepSlider:@"边框粗细" key:@"diEnhBorderW" def:2 mn:0 mx:8]);
+        DI_SUB([self switchSpec:@"边框流光" key:@"diEnhBorderFlow" def:@YES]);
         DI_SUB([self groupSpec:@"背部发光" footer:@"仅在音乐岛出现时于岛背后投出光晕；角度 0°=右 90°=下 180°=左 270°=上"]);
         DI_SUB([self switchSpec:@"背部发光" key:@"diEnhShadowOn" def:@NO]);
         DI_SUB([self stepSlider:@"发光角度" key:@"diEnhShadowAngle" def:90 mn:0 mx:360]);
@@ -6458,6 +6459,7 @@ static NSString *gDIIslandColorKey = nil;
     p.selectedColor = diColorFromHexStr([sp propertyForKey:@"hex"] ?: @"#FFFFFF", UIColor.whiteColor);
     p.supportsAlpha = YES;
     p.delegate = self;
+    p.modalPresentationStyle = UIModalPresentationFullScreen;
     [self presentViewController:p animated:YES completion:nil];
 }
 - (void)colorPickerViewControllerDidSelectColor:(UIColorPickerViewController *)vc {
@@ -7744,6 +7746,7 @@ static BOOL diBarStyleOK(int s) {
         b.page = self;
         gDIFxColorBridge = b;
         p.delegate = b;
+        p.modalPresentationStyle = UIModalPresentationFullScreen;
         [self presentViewController:p animated:YES completion:nil];
     } else {
         [self diOpenFxPickerKeyA:key keyB:nil title:@"颜色"];
@@ -7968,5 +7971,40 @@ static BOOL diBarStyleOK(int s) {
     [specs addObject:[self fxColorSpec:@"结束颜色" key:diFxSizedKey(@"SpectrumColorB") def:@"#6BB8FF" modeKey:diFxSizedKey(@"SpectrumColorMode")]];
     [specs addObject:[self fxFlowSpec:@"流光(颜色缓慢流动)" key:diFxSizedKey(@"SpectrumFlowOn")]];
     return specs;
+}
+@end
+
+
+/* ===== 3.2.18: 取色盘不再弹出黑色遮罩 =====
+   系统 UIColorPickerViewController 默认按 pageSheet/formSheet 弹出时，会把背后的
+   Settings 页面缩成圆角卡片并铺满一层黑色背景（灵动通知内嵌设置页的 o2ColorCell
+   还显式写了 UIModalPresentationFormSheet）—— 这就是用户看到的「通知时的黑块」，
+   它覆盖状态栏/其他岛区域。这里在 Settings 进程内拦一层 presentViewController:，
+   凡是我们的设置页（o2ColorCell / DriftIsland 控制器）弹出的系统取色盘，一律改成
+   全屏呈现：不缩小背后的页面、不产生黑色遮罩。 */
+@interface UIViewController (DIColorPickerFullScreen)
+@end
+@implementation UIViewController (DIColorPickerFullScreen)
++ (void)load {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        Method a = class_getInstanceMethod(self, @selector(presentViewController:animated:completion:));
+        Method b = class_getInstanceMethod(self, @selector(di_presentViewControllerFullScreen:animated:completion:));
+        if (a && b) method_exchangeImplementations(a, b);
+    });
+}
+- (void)di_presentViewControllerFullScreen:(UIViewController *)vc animated:(BOOL)animated completion:(void (^)(void))completion {
+    if ([vc isKindOfClass:UIColorPickerViewController.class]) {
+        id del = ((UIColorPickerViewController *)vc).delegate;
+        NSString *dn = del ? NSStringFromClass([del class]) : @"";
+        BOOL ours = [dn hasPrefix:@"o2"] || [dn hasPrefix:@"DI"];
+        if (!ours) {
+            NSString *sn = NSStringFromClass(self.class);
+            if ([sn containsString:@"o2"] || [sn hasPrefix:@"DI"] || [sn containsString:@"DriftIsland"]) ours = YES;
+        }
+        if (ours && vc.modalPresentationStyle != UIModalPresentationFullScreen)
+            vc.modalPresentationStyle = UIModalPresentationFullScreen;
+    }
+    [self di_presentViewControllerFullScreen:vc animated:animated completion:completion];
 }
 @end
