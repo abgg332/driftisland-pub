@@ -7201,6 +7201,8 @@ static char kDIEnhBorderPresSigKey;
 @property (nonatomic, strong) UIView *ringView;
 @property (nonatomic, assign) CGFloat diCr;
 @property (nonatomic, assign) CGFloat diW;
+- (void)diStartFlow;
+- (void)diEnsureFlowAnimation;
 @end
 @implementation DIBorderView
 + (Class)layerClass { return [CAGradientLayer class]; }
@@ -7234,6 +7236,31 @@ static char kDIEnhBorderPresSigKey;
     if (!CGRectEqualToRect(_ringView.frame, b)) _ringView.frame = b;
     _ringView.layer.cornerRadius = _diCr;
     _ringView.layer.borderWidth = _diW;
+    [self diEnsureFlowAnimation];
+}
+- (void)diStartFlow {
+    CAGradientLayer *g = (CAGradientLayer *)self.layer;
+    g.type = @"conic";
+    g.startPoint = CGPointMake(0.5, 0.5);
+    g.endPoint = CGPointMake(1.0, 0.5);
+    [g removeAnimationForKey:@"diBorderFlow"];
+    NSMutableArray *vals = [NSMutableArray array];
+    int steps = 36;
+    for (int i = 0; i <= steps; i++) {
+        CGFloat a = -M_PI * 2.0 * (CGFloat)i / (CGFloat)steps;
+        [vals addObject:[NSValue valueWithCGPoint:CGPointMake(0.5 + 0.5 * cos(a), 0.5 + 0.5 * sin(a))]];
+    }
+    CAKeyframeAnimation *an = [CAKeyframeAnimation animationWithKeyPath:@"endPoint"];
+    an.values = vals;
+    an.duration = 2.4;
+    an.repeatCount = HUGE_VALF;
+    an.calculationMode = kCAAnimationLinear;
+    an.removedOnCompletion = NO;
+    [g addAnimation:an forKey:@"diBorderFlow"];
+}
+- (void)diEnsureFlowAnimation {
+    CAGradientLayer *g = (CAGradientLayer *)self.layer;
+    if (![g animationForKey:@"diBorderFlow"]) [self diStartFlow];
 }
 @end
 
@@ -7351,9 +7378,18 @@ static void diEnhApplyBorder(UIView *container, BOOL animated) {
     bv.diCr = cr;
     bv.diW = w;
     CAGradientLayer *g = (CAGradientLayer *)bv.layer;
-    g.colors = @[(id)ca.CGColor, (id)cb.CGColor];
-    g.startPoint = CGPointMake(0.0, 0.5);
+    /* 3.2.17: 流光 —— conic 渐变把 A/B 两色绕圆环铺开, 再叠一个提亮色做扫光,
+       endPoint 绕圆心 keyframe 旋转, 使边框颜色循环流动。 */
+    CGFloat hr = 0, hg = 0, hb = 0, ha = 1;
+    if (![ca getRed:&hr green:&hg blue:&hb alpha:&ha]) { hr = 0.7; hg = 0.45; hb = 1.0; }
+    UIColor *hl = [UIColor colorWithRed:MIN(1.0, hr + 0.45) green:MIN(1.0, hg + 0.45)
+                                   blue:MIN(1.0, hb + 0.45) alpha:1.0];
+    g.type = @"conic";
+    g.colors = @[(id)ca.CGColor, (id)cb.CGColor, (id)hl.CGColor, (id)cb.CGColor, (id)ca.CGColor];
+    g.locations = @[@0.0, @0.28, @0.42, @0.56, @0.84];
+    g.startPoint = CGPointMake(0.5, 0.5);
     g.endPoint = CGPointMake(1.0, 0.5);
+    [bv diStartFlow];
     [bv setNeedsLayout];
     [bv layoutIfNeeded];
     if (!animated) [CATransaction commit];
@@ -7459,20 +7495,19 @@ static BOOL diEnhIsMusicContainer(UIView *container) {
     return res;
 }
 
-static void diEnhRestoreShadowLayer(UIView *container) {
-    /* 3.2.16: 装饰层完全独立, 不再改宿主自身的 shadow 属性, 这里只需清空记录 */
-    objc_setAssociatedObject(container, &kDIEnhShadowOrigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-
 static void diEnhRemoveShadow(UIView *container) {
     if (!container) return;
     @try {
-        CAShapeLayer *backer = objc_getAssociatedObject(container, &kDIEnhShadowLayerKey);
-        if (backer) {
-            [backer removeFromSuperlayer];
+        UIView *gv = objc_getAssociatedObject(container, &kDIEnhShadowLayerKey);
+        if (gv) {
+            [gv removeFromSuperview];
             objc_setAssociatedObject(container, &kDIEnhShadowLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        diEnhRestoreShadowLayer(container);
+        CAShapeLayer *backer = objc_getAssociatedObject(container, &kDIEnhShadowOrigKey);
+        if (backer) {
+            [backer removeFromSuperlayer];
+            objc_setAssociatedObject(container, &kDIEnhShadowOrigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
         objc_setAssociatedObject(container, &kDIEnhShadowSigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(container, &kDIEnhShadowPathSigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     } @catch (__unused NSException *e) {}
@@ -7534,30 +7569,30 @@ static BOOL diEnhLiveGeom(UIView *container, CGSize *outSz, CGFloat *outCr) {
     return YES;
 }
 
-/* 3.2.16: 发光层挂在"容器外层的兄弟位置"(默认 container.layer.superlayer,
-   插在 container.layer 正下方)。根因: 容器自身 masksToBounds=YES, 把挂在
-   容器 layer 上的 shadow 整圈裁掉了 —— 所以之前怎么调参数都一点看不见。
-   兄弟层不受容器裁剪; 若父层也裁剪就继续向上找不裁剪的祖先层。 */
-static CALayer *diEnhPickGlowTarget(UIView *container, CALayer **outChild) {
-    CALayer *host = container.layer;
-    CALayer *child = host;
-    CALayer *anc = host.superlayer;
-    CGSize hs = host.bounds.size;
-    int guard = 0;
-    while (anc && guard++ < 12) {
-        CGSize ab = anc.bounds.size;
-        BOOL enough = (ab.width >= hs.width + 60.0 && ab.height >= hs.height + 60.0);
-        if (!anc.masksToBounds || enough) {
-            if (outChild) *outChild = child;
-            return anc;
-        }
-        child = anc; anc = anc.superlayer;
+/* 3.2.17: 发光改回"容器内部子视图"(和边框完全一样的挂载点, 边框已证实可见)。
+   之前挂在容器外层/自己 layer 上都被系统精简渲染丢掉; 容器自身 masksToBounds=0,
+   子视图的 shadow 可以正常溢出到岛外。极少数容器真裁剪时再退回外层兄弟层。 */
+@interface DIGlowView : UIView
+@end
+@implementation DIGlowView
++ (Class)layerClass { return [CAShapeLayer class]; }
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.userInteractionEnabled = NO;
+        self.opaque = NO;
+        self.backgroundColor = UIColor.clearColor;
+        CAShapeLayer *l = (CAShapeLayer *)self.layer;
+        l.fillColor = UIColor.clearColor.CGColor;
+        l.backgroundColor = UIColor.clearColor.CGColor;
+        l.masksToBounds = NO;
+        l.contentsScale = UIScreen.mainScreen.scale;
     }
-    if (outChild) *outChild = nil;
-    return nil;
+    return self;
 }
+@end
 
-static void diEnhShadowStyle(UIView *container, CAShapeLayer *backer, CGSize *outOffSz) {
+static void diEnhShadowStyle(UIView *container, CAShapeLayer *lay) {
     UIColor *sc = diEnhShadowColor ?: [UIColor colorWithRed:0.55 green:0.30 blue:1.00 alpha:1.0];
     CGFloat power = (CGFloat)diEnhShadowPower / 100.0;
     if (power < 0) power = 0; if (power > 1) power = 1;
@@ -7565,56 +7600,64 @@ static void diEnhShadowStyle(UIView *container, CAShapeLayer *backer, CGSize *ou
     double ang = diEnhShadowAngle * M_PI / 180.0;
     CGSize off = CGSizeMake(cos(ang) * dist, sin(ang) * dist);
     CGFloat radius = MAX(8.0, dist * 1.1 + 8.0);
-    if (outOffSz) *outOffSz = off;
-    backer.shadowColor = sc.CGColor;
-    backer.shadowOffset = off;
-    backer.shadowRadius = radius;
-    backer.shadowOpacity = (float)power;
+    lay.shadowColor = sc.CGColor;
+    lay.shadowOffset = off;
+    lay.shadowRadius = radius;
+    lay.shadowOpacity = (float)power;
     NSString *sig = [NSString stringWithFormat:@"g-%@-%.2f-%.1f,%.1f-%.1f-%d",
                      diHexFromUIColor(sc) ?: @"S", power, off.width, off.height, radius,
                      diEnhShadowBreath ? 1 : 0];
     NSString *last = objc_getAssociatedObject(container, &kDIEnhShadowSigKey);
-    if (![last isEqualToString:sig]) {
-        objc_setAssociatedObject(container, &kDIEnhShadowSigKey, sig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [backer removeAnimationForKey:@"diEnhShadowBreath"];
-        if (diEnhShadowBreath) {
-            CABasicAnimation *ba = [CABasicAnimation animationWithKeyPath:@"shadowOpacity"];
-            ba.fromValue = @(power * 0.35);
-            ba.toValue = @(power);
-            ba.duration = 1.2;
-            ba.autoreverses = YES;
-            ba.repeatCount = HUGE_VALF;
-            ba.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-            [backer addAnimation:ba forKey:@"diEnhShadowBreath"];
-        }
+    if ([last isEqualToString:sig]) return;
+    objc_setAssociatedObject(container, &kDIEnhShadowSigKey, sig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [lay removeAnimationForKey:@"diEnhShadowBreath"];
+    if (diEnhShadowBreath) {
+        CABasicAnimation *ba = [CABasicAnimation animationWithKeyPath:@"shadowOpacity"];
+        ba.fromValue = @(power * 0.35);
+        ba.toValue = @(power);
+        ba.duration = 1.2;
+        ba.autoreverses = YES;
+        ba.repeatCount = HUGE_VALF;
+        ba.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        [lay addAnimation:ba forKey:@"diEnhShadowBreath"];
     }
 }
 
 static void diEnhUpdateShadowGeom(UIView *container, BOOL force) {
     if (!container) return;
-    CAShapeLayer *backer = objc_getAssociatedObject(container, &kDIEnhShadowLayerKey);
-    if (!backer) return;
-    CALayer *anc = backer.superlayer;
-    if (!anc) return;
-    CALayer *host = container.layer;
-    CGRect r = diEnhPresentationRect(host, anc);
-    if (r.size.width < 8 || r.size.height < 8 || isnan(r.origin.x) || isnan(r.origin.y)) return;
-    CGSize sz = CGSizeZero; CGFloat cr = 0;
-    if (!diEnhLiveGeom(container, &sz, &cr)) {
-        cr = MIN(r.size.height * 0.5, 26.0);
+    UIView *gv = objc_getAssociatedObject(container, &kDIEnhShadowLayerKey);
+    CAShapeLayer *lay = nil;
+    CGRect r = CGRectZero;
+    if (gv) {
+        UIView *clip = diEnhFindClip(container);
+        if (!clip) clip = container;
+        r = diEnhPresentationRect(clip.layer, container.layer);
+        if (r.size.width < 8 || r.size.height < 8) r = container.bounds;
+        lay = (CAShapeLayer *)gv.layer;
+    } else {
+        lay = objc_getAssociatedObject(container, &kDIEnhShadowOrigKey);
+        if (!lay || !lay.superlayer) return;
+        r = diEnhPresentationRect(container.layer, lay.superlayer);
     }
+    if (r.size.width < 8 || r.size.height < 8 || isnan(r.origin.x) || isnan(r.origin.y)) return;
+    CGFloat cr = 0; CGSize sz = CGSizeZero;
+    if (diEnhLiveGeom(container, &sz, &cr)) {
+        if (fabs(cr - r.size.height * 0.5) < 0.5) cr = r.size.height * 0.5;
+    } else cr = MIN(r.size.height * 0.5, 26.0);
     if (cr > r.size.height * 0.5) cr = r.size.height * 0.5;
+    if (cr < 0.5) cr = MIN(r.size.height * 0.5, 26.0);
     NSString *sig = [NSString stringWithFormat:@"%.1f,%.1f,%.1fx%.1f-%.1f",
                      r.origin.x, r.origin.y, r.size.width, r.size.height, cr];
     NSString *last = objc_getAssociatedObject(container, &kDIEnhShadowPathSigKey);
     if (!force && [last isEqualToString:sig]) return;
     objc_setAssociatedObject(container, &kDIEnhShadowPathSigKey, sig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [CATransaction begin]; [CATransaction setDisableActions:YES];
-    backer.frame = r;
+    if (gv) gv.frame = r;
+    else lay.frame = r;
     UIBezierPath *bp = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0.0, 0.0, r.size.width, r.size.height)
                                                     cornerRadius:cr];
-    backer.path = bp.CGPath;
-    backer.shadowPath = bp.CGPath;
+    lay.path = bp.CGPath;
+    lay.shadowPath = bp.CGPath;
     [CATransaction commit];
 }
 
@@ -7627,52 +7670,59 @@ static void diEnhApplyShadow(UIView *container, BOOL animated) {
     CGFloat power = (CGFloat)diEnhShadowPower / 100.0;
     if (power > 1) power = 1;
     if (power < 0.01) { diEnhRemoveShadow(container); return; }
-    CALayer *host = container.layer;
-    if (!host) return;
-    CAShapeLayer *backer = objc_getAssociatedObject(container, &kDIEnhShadowLayerKey);
-    if (!backer) {
-        CALayer *child = nil;
-        CALayer *anc = diEnhPickGlowTarget(container, &child);
-        if (!anc) { RLog(@"[灵动岛增强] 背部发光: 找不到不裁剪的外层, 跳过"); return; }
-        backer = [CAShapeLayer layer];
-        backer.name = @"diEnhGlow";
-        backer.fillColor = UIColor.clearColor.CGColor;
-        backer.backgroundColor = UIColor.clearColor.CGColor;
-        backer.masksToBounds = NO;
-        backer.contentsScale = UIScreen.mainScreen.scale;
-        backer.zPosition = 0.0;
-        if (child && child.superlayer == anc) [anc insertSublayer:backer below:child];
-        else [anc addSublayer:backer];
-        objc_setAssociatedObject(container, &kDIEnhShadowLayerKey, backer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (container.layer.masksToBounds || container.clipsToBounds) {
+        /* 容器真裁剪: 走外层兄弟层兜底 */
+        UIView *gv = objc_getAssociatedObject(container, &kDIEnhShadowLayerKey);
+        if (gv) { [gv removeFromSuperview]; objc_setAssociatedObject(container, &kDIEnhShadowLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        CAShapeLayer *backer = objc_getAssociatedObject(container, &kDIEnhShadowOrigKey);
+        if (!backer) {
+            CALayer *host = container.layer;
+            CALayer *anc = host.superlayer;
+            if (!anc) return;
+            backer = [CAShapeLayer layer];
+            backer.fillColor = UIColor.clearColor.CGColor;
+            backer.masksToBounds = NO;
+            backer.contentsScale = UIScreen.mainScreen.scale;
+            [anc insertSublayer:backer below:host];
+            objc_setAssociatedObject(container, &kDIEnhShadowOrigKey, backer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(container, &kDIEnhShadowSigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(container, &kDIEnhShadowPathSigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        diEnhShadowStyle(container, backer);
+        diEnhUpdateShadowGeom(container, YES);
+        return;
+    }
+    DIGlowView *gv = objc_getAssociatedObject(container, &kDIEnhShadowLayerKey);
+    if (!gv) {
+        gv = [[DIGlowView alloc] initWithFrame:CGRectZero];
+        [container insertSubview:gv atIndex:0];
+        objc_setAssociatedObject(container, &kDIEnhShadowLayerKey, gv, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(container, &kDIEnhShadowSigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(container, &kDIEnhShadowPathSigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         static int sLogged = 0;
         if (sLogged < 4) {
             sLogged++;
-            RLog(@"[灵动岛增强] 背部发光(挂外层): anc=%@ hostMask=%d host=%.0fx%.0f anc=%.0fx%.0f",
-                 NSStringFromClass(anc.class), host.masksToBounds ? 1 : 0,
-                 host.bounds.size.width, host.bounds.size.height,
-                 anc.bounds.size.width, anc.bounds.size.height);
+            RLog(@"[灵动岛增强] 背部发光(容器子视图): host=%.0fx%.0f subs=%lu",
+                 container.bounds.size.width, container.bounds.size.height,
+                 (unsigned long)container.subviews.count);
         }
+    } else if (gv.superview != container) {
+        [container insertSubview:gv atIndex:0];
+        objc_setAssociatedObject(container, &kDIEnhShadowPathSigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    diEnhShadowStyle(container, backer, NULL);
+    diEnhShadowStyle(container, (CAShapeLayer *)gv.layer);
     diEnhUpdateShadowGeom(container, YES);
-    static int sLogged2 = 0;
-    if (sLogged2 < 4) {
-        sLogged2++;
-        RLog(@"[灵动岛增强] 背部发光生效 rect=%.0f,%.0f %.0fx%.0f op=%.2f",
-             backer.frame.origin.x, backer.frame.origin.y, backer.frame.size.width,
-             backer.frame.size.height, backer.shadowOpacity);
-    }
 }
 
 static void diEnhTickShadow(UIView *container) {
     if (!container || !diEnhShadowOn) return;
     if (!diEnhIsMusicContainer(container)) {
-        if (objc_getAssociatedObject(container, &kDIEnhShadowLayerKey)) diEnhRemoveShadow(container);
+        if (objc_getAssociatedObject(container, &kDIEnhShadowLayerKey)
+            || objc_getAssociatedObject(container, &kDIEnhShadowOrigKey)) diEnhRemoveShadow(container);
         return;
     }
-    if (!objc_getAssociatedObject(container, &kDIEnhShadowLayerKey)) {
+    if (!objc_getAssociatedObject(container, &kDIEnhShadowLayerKey)
+        && !objc_getAssociatedObject(container, &kDIEnhShadowOrigKey)) {
         @try { diEnhApplyShadow(container, YES); } @catch (__unused NSException *e) {}
         return;
     }
@@ -7791,6 +7841,68 @@ static void diEnhReapplyAll(void) {
             diEnhBorderApply(c);
         } @catch (__unused NSException *e) {}
     }
+}
+
+/* ===== 3.2.17: 天照(通知火焰)下移一层 =====
+   通知特效库把 O2POFireEffectView 贴在通知内容上方, 火焰粒子会盖住通知文字。
+   这里 hook 它的 layoutSubviews: 如果同层里有包含文字(UILabel)的兄弟视图且排在我们
+   下面, 就把火焰视图插到那个兄弟下面 —— 火焰仍在背景之上, 但不再压住文字。 */
+static void (*gDIFireOrigLayout)(id, SEL) = NULL;
+static BOOL gDIFireReordering = NO;
+static BOOL diFireContainsText(UIView *v, int depth) {
+    if (!v || depth > 8) return NO;
+    if ([v isKindOfClass:UILabel.class]) {
+        UILabel *lb = (UILabel *)v;
+        if (lb.text.length || lb.attributedText.length) return YES;
+    }
+    NSString *cn = NSStringFromClass(v.class);
+    if ([cn containsString:@"Label"] || [cn containsString:@"TextView"]) return YES;
+    for (UIView *c in v.subviews) if (diFireContainsText(c, depth + 1)) return YES;
+    return NO;
+}
+static void diFireReorder(UIView *fire) {
+    if (!fire || gDIFireReordering) return;
+    UIView *sv = fire.superview;
+    if (!sv) return;
+    NSArray<UIView *> *subs = sv.subviews;
+    NSInteger fi = (NSInteger)[subs indexOfObject:fire];
+    if (fi == (NSInteger)NSNotFound) return;
+    NSInteger lowestText = (NSInteger)NSNotFound;
+    for (NSInteger i = 0; i < (NSInteger)subs.count; i++) {
+        UIView *sib = subs[i];
+        if (sib == fire) continue;
+        if (diFireContainsText(sib, 0)) { lowestText = i; break; }
+    }
+    if (lowestText == (NSInteger)NSNotFound || lowestText >= fi) return;
+    gDIFireReordering = YES;
+    @try { [sv insertSubview:fire atIndex:lowestText]; }
+    @catch (__unused NSException *e) {}
+    gDIFireReordering = NO;
+    static int sLogged = 0;
+    if (sLogged < 6) {
+        sLogged++;
+        NSMutableString *dump = [NSMutableString string];
+        for (UIView *s in sv.subviews) {
+            [dump appendFormat:@"%@(%d) ", NSStringFromClass(s.class), diFireContainsText(s, 0) ? 1 : 0];
+        }
+        RLog(@"[天照] 已下移到文字层之下: sv=%@ fireIdx=%ld -> %ld 子视图=[%@]",
+             NSStringFromClass(sv.class), (long)fi, (long)lowestText, dump);
+    }
+}
+static void diFireHookedLayout(id self, SEL _cmd) {
+    if (gDIFireOrigLayout) gDIFireOrigLayout(self, _cmd);
+    @try { diFireReorder((UIView *)self); } @catch (__unused NSException *e) {}
+}
+static void diFireInstallHooks(void) {
+    static BOOL done;
+    if (done) return;
+    Class c = NSClassFromString(@"O2POFireEffectView");
+    if (!c) return;
+    SEL sel = @selector(layoutSubviews);
+    if (!class_getInstanceMethod(c, sel)) return;
+    MSHookMessageEx(c, sel, (IMP)diFireHookedLayout, (IMP *)&gDIFireOrigLayout);
+    done = YES;
+    RLog(@"[天照] hook 已装 (%@ orig=%@)", NSStringFromClass(c), gDIFireOrigLayout ? @"有" : @"无");
 }
 
 /* ===== hook SBSystemApertureContainerView: layoutSubviews + _updateKeyLineStyle + layoutSublayers ===== */
@@ -21535,6 +21647,10 @@ __attribute__((constructor)) static void init(void) {
                 /* 3.5.0: 灵动岛增强 外框/内框 hook(MrShi 同款挂载点) */
                 @try { diEnhInstallHooks(); } @catch (...) {}
                 @try { diTimerInstallHooks(); } @catch (...) {}
+                @try { diFireInstallHooks(); } @catch (...) {}
+                for (int fs : {1, 2, 5, 10})
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)fs * NSEC_PER_SEC),
+                                   dispatch_get_main_queue(), ^{ @try { diFireInstallHooks(); } @catch (...) {} });
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
                                dispatch_get_main_queue(), ^{ @try { diHostPubInstall(); } @catch (...) {}
                                    @try { diEnhInstallHooks(); } @catch (...) {}
