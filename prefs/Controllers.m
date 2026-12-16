@@ -5595,7 +5595,7 @@ static UIWindow *gEnhShadowWin = nil;
         if ([vc respondsToSelector:@selector(setPrefKey:)])  [vc setValue:@"DIEnhColorA" forKey:@"prefKey"];
         if ([vc respondsToSelector:@selector(setPrefKeyB:)]) [vc setValue:@"DIEnhColorB" forKey:@"prefKeyB"];
         UIWindow *w = nil;
-        diPushPanel(vc, @"边框渐变色", &w);
+        diPushPanel(vc, @"边框颜色", &w);
         gEnhFxWin = w;
         diStep(@"边框配色: 面板已打开");
     } @catch (NSException *e) {
@@ -5637,12 +5637,13 @@ static UIWindow *gEnhShadowWin = nil;
         }
 
         /* ---- 灵动岛增强(3.2.11): 渐变边框 + 边框流光 + 背部发光(仅音乐岛) ---- */
-        DI_SUB([self groupSpec:@"灵动岛增强" footer:@"边框/背部发光仅作用于灵动岛本体"]);
+        DI_SUB([self groupSpec:@"灵动颜色" footer:@"边框/背部发光仅作用于灵动岛本体"]);
         DI_SUB([self switchSpec:@"边框" key:@"diEnhOn" def:@NO]);
-        DI_SUB([self buttonSpec:@"边框渐变色" action:@selector(diOpenIslandFxColors:)]);
+        DI_SUB([self buttonSpec:@"边框颜色" action:@selector(diOpenIslandFxColors:)]);
         DI_SUB([self stepSlider:@"边框粗细" key:@"diEnhBorderW" def:2 mn:0 mx:8]);
         DI_SUB([self switchSpec:@"边框流光" key:@"diEnhBorderFlow" def:@YES]);
-        DI_SUB([self groupSpec:@"背部发光" footer:@"仅在音乐岛出现时于岛背后投出光晕；角度 0°=右 90°=下 180°=左 270°=上；发光流光复用边框渐变色"]);
+        DI_SUB([self switchSpec:@"全局显示" key:@"diEnhBorderGlobal" def:@YES]);
+        DI_SUB([self groupSpec:@"背部发光" footer:@"仅在音乐岛出现时于岛背后投出光晕；角度 0°=右 90°=下 180°=左 270°=上；发光流光关闭时使用边框主色"]);
         DI_SUB([self switchSpec:@"背部发光" key:@"diEnhShadowOn" def:@NO]);
         DI_SUB([self stepSlider:@"发光角度" key:@"diEnhShadowAngle" def:90 mn:0 mx:360]);
         DI_SUB([self stepSlider:@"发光距离" key:@"diEnhShadowDist" def:12 mn:0 mx:40]);

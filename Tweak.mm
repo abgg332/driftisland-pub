@@ -550,6 +550,7 @@ static char kBdSig;   /* 2.8.36: 边框色表签名, 呼吸动画只在色表变
 static BOOL diEnhBorderOn;
 static BOOL diEnhBorderFlowOn = YES;   /* 3.2.18: 边框流光开关(默认开) */
 static BOOL diEnhShadowFlow = NO;      /* 3.2.20: 发光流光开关(复用边框渐变色) */
+static BOOL diEnhBorderGlobal = YES;   /* 3.2.24: 边框全局显示开关(关=仅播放歌曲时显示) */
 static double diEnhBorderW = 2.0;
 static UIColor *diEnhColorA, *diEnhColorB;
 /* 背部发光阴影: 开关 + 角度(0=右 90=下 180=左 270=上) + 距离 + 强度(0~100) + 颜色 + 呼吸开关 */
@@ -1382,6 +1383,7 @@ static void refreshPrefs(void) {
     diEnhBorderOn = enabled && pBool(@"diEnhOn", NO);
     diEnhBorderFlowOn = pBool(@"diEnhBorderFlow", YES);
     diEnhShadowFlow = pBool(@"diEnhShadowFlow", NO);
+    diEnhBorderGlobal = pBool(@"diEnhBorderGlobal", YES);
     diEnhBorderW = pDouble(@"diEnhBorderW", 2.0);
     if (diEnhBorderW < 0) diEnhBorderW = 0; if (diEnhBorderW > 8) diEnhBorderW = 8;
     diEnhColorA = diColorFromHex(pString(@"DIEnhColorA")) ?: [UIColor colorWithRed:0.65 green:0.30 blue:1.00 alpha:1.0];
@@ -7514,6 +7516,38 @@ static BOOL diEnhIsMusicContainer(UIView *container) {
     return res;
 }
 
+/* 3.2.24: 边框"仅播放歌曲时显示"判定 —— 在 diEnhIsMusicContainer 基础上放宽尺寸,
+   只要正在播放音乐且岛内还存在音乐内容特征(封面/波形/动态封面)就认为属于音乐岛,
+   避免展开/卡片态边框突然消失。 */
+static BOOL diEnhIsMusicLike(UIView *container) {
+    if (!container) return NO;
+    if (diEnhIsMusicContainer(container)) return YES;
+    BOOL playing = mrQueryOK ? musicPlaying : AVAudioSession.sharedInstance.isOtherAudioPlaying;
+    if (!playing) return NO;
+    CGSize hs = container.bounds.size;
+    if (hs.width < 20.0 || hs.height < 20.0) return NO;
+    BOOL hasAlbum = NO, hasAudio = NO, hasAlbumAnim = NO;
+    NSMutableArray<UIView *> *vs = [NSMutableArray arrayWithObject:container];
+    int gv = 0;
+    while (vs.count && gv++ < 260) {
+        UIView *v = vs.firstObject; [vs removeObjectAtIndex:0];
+        CGFloat vw = v.bounds.size.width, vh = v.bounds.size.height;
+        NSString *cn = NSStringFromClass(v.class);
+        if (vw >= 18 && vw <= 46 && vh >= 14 && vh <= 46
+            && [cn containsString:@"ProvidedViewContainer"]) {
+            CGRect r = [v convertRect:v.bounds toView:container];
+            CGFloat nx = (r.origin.x + r.size.width * 0.5) / MAX(1.0, hs.width);
+            CGFloat ar = vw / MAX(1.0, vh);
+            if (nx < 0.45) hasAlbum = YES;
+            else if (nx > 0.55 && ar > 0.75 && ar < 1.35) hasAudio = YES;
+        }
+        if ([cn containsString:@"DynamicAnimationView"]
+            && vw >= 30 && vw <= 46 && vh >= 30 && vh <= 46) hasAlbumAnim = YES;
+        for (UIView *c in v.subviews) [vs addObject:c];
+    }
+    return hasAlbum || hasAudio || hasAlbumAnim;
+}
+
 /* 3.2.18: 背部发光改到"屏幕上的灵动岛窗口"里绘制。
    前几版(容器 layer / 容器外层兄弟层 / 容器子视图)都不可见的根因:
    真机灵动岛内容是 SBSystemApertureContainerView 所在的安全窗口子树,
@@ -7731,8 +7765,15 @@ static void diEnhApplyShadowOverlay(UIView *container) {
     if (power > 1) power = 1;
     if (power < 0.005) return;
 
-    UIColor *sc = diEnhShadowColor ?: [UIColor colorWithRed:0.55 green:0.30 blue:1.00 alpha:1.0];
-    if (diEnhShadowFlow) sc = diEnhShadowFlowColor(sc);
+    /* 3.2.24: 发光流光关闭时只显示一种固定颜色(跟随边框 A 色, 强制不透明),
+       不再因旧的 diEnhShadowHex 为空/带 0 alpha 而整片看不见。 */
+    UIColor *flowBase = diEnhColorA ?: diEnhShadowColor
+        ?: [UIColor colorWithRed:0.65 green:0.30 blue:1.00 alpha:1.0];
+    CGFloat fr = 0.65, fg = 0.30, fb = 1.0, fa = 1.0;
+    if (![flowBase getRed:&fr green:&fg blue:&fb alpha:&fa]) { fr = 0.65; fg = 0.30; fb = 1.0; }
+    flowBase = [UIColor colorWithRed:fr green:fg blue:fb alpha:1.0];
+    UIColor *sc = flowBase;
+    if (diEnhShadowFlow) sc = diEnhShadowFlowColor(flowBase);
     CGFloat dist = (CGFloat)diEnhShadowDist;
     double ang = diEnhShadowAngle * M_PI / 180.0;
     CGSize off = CGSizeMake(cos(ang) * dist, sin(ang) * dist);
@@ -7851,11 +7892,17 @@ static void diEnhTickAll(void) {
     for (UIView *c in arr) {
         if (!c.window || c.hidden || c.alpha < 0.01) continue;
         if (diEnhBorderOn) {
-            /* 3.2.22: 每帧都按 presentation 摆一次边框, 系统动画未在 container.layer
-               上挂 animationKeys 时也不会跳到终点, 消除展开/收回时残留的"框"。 */
-            @try { diEnhDriveBorderPresentation(c); } @catch (__unused NSException *e) {}
-            if (!diEnhAnyAnimating(c)) {
-                @try { diEnhApplyBorder(c, NO); } @catch (__unused NSException *e) {}
+            BOOL allowed = diEnhBorderGlobal || diEnhIsMusicLike(c);
+            if (!allowed) {
+                if (objc_getAssociatedObject(c, &kDIEnhBorderViewKey))
+                    @try { diEnhRemoveBorder(c); } @catch (__unused NSException *e) {}
+            } else {
+                /* 3.2.22: 每帧都按 presentation 摆一次边框, 系统动画未在 container.layer
+                   上挂 animationKeys 时也不会跳到终点, 消除展开/收回时残留的"框"。 */
+                @try { diEnhDriveBorderPresentation(c); } @catch (__unused NSException *e) {}
+                if (!diEnhAnyAnimating(c)) {
+                    @try { diEnhApplyBorder(c, NO); } @catch (__unused NSException *e) {}
+                }
             }
         }
         if (diEnhShadowOn) {
@@ -7893,7 +7940,8 @@ static void diEnhBorderApply(UIView *container) {
     if (!diEnhContainers) diEnhContainers = [NSHashTable weakObjectsHashTable];
     if (![diEnhContainers containsObject:container]) [diEnhContainers addObject:container];
     @try { diEnhClearBlueFrame(container); } @catch (__unused NSException *e) {}
-    if (diEnhBorderOn) { @try { diEnhApplyBorder(container, YES); } @catch (__unused NSException *e) {} }
+    BOOL borderAllowed = diEnhBorderOn && (diEnhBorderGlobal || diEnhIsMusicLike(container));
+    if (borderAllowed) { @try { diEnhApplyBorder(container, YES); } @catch (__unused NSException *e) {} }
     else { @try { diEnhRemoveBorder(container); } @catch (__unused NSException *e) {} }
     if (diEnhShadowOn) { @try { diEnhApplyShadow(container, YES); } @catch (__unused NSException *e) {} }
     else { @try { diEnhRemoveShadow(container); } @catch (__unused NSException *e) {}
