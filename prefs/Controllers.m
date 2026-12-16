@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import "WaveColor/MRWRWaveformSettingsController.h"
+#import "DISaoqiangPatch.h"
 #import <Preferences/PSListController.h>
 #import <Preferences/PSSpecifier.h>
 #import <CoreFoundation/CoreFoundation.h>
@@ -4864,8 +4865,10 @@ static void diOpenHomeBarPickWindow(void) {
             if ([self diLoadNotifyFXBundle]) cls = NSClassFromString(cn);
         }
         /* 3.2.29: 全局开关走内嵌骚强原版设置页 bundle —— 类在外部 bundle 里, 先 load 再找 */
-        if (!cls && [cn isEqualToString:@"SaoqiangSwitchArtRootListController"]) {
-            if ([self diLoadSaoqiangPrefsBundle]) cls = NSClassFromString(cn);
+        if ([cn isEqualToString:@"SaoqiangSwitchArtRootListController"]) {
+            if (!cls) { if ([self diLoadSaoqiangPrefsBundle]) cls = NSClassFromString(cn); }
+            /* 3.2.30: 无论类从何而来, 进入前确保定制补丁已安装 */
+            if (cls) [DISaoqiangPatch installIfNeeded];
         }
         diStep(@"点进页: %@ → 类=%@ → class=%@ nav=%@",
                spec.name, cn, cls ? @"找到" : @"缺失", self.navigationController ? @"有" : @"无");
@@ -4986,7 +4989,12 @@ static void diOpenHomeBarPickWindow(void) {
             const char *de = dlerror();
             diStep(@"全局开关 dlopen %@ → %p err=%s", ep, h, de ? de : "");
         }
-        if (NSClassFromString(@"SaoqiangSwitchArtRootListController")) { loaded = YES; return YES; }
+        if (NSClassFromString(@"SaoqiangSwitchArtRootListController")) {
+            loaded = YES;
+            /* 3.2.30: 在原控制器类可用后安装定制补丁(浅色背景/删语言按钮/过滤主题) */
+            [DISaoqiangPatch installIfNeeded];
+            return YES;
+        }
     }
     return NSClassFromString(@"SaoqiangSwitchArtRootListController") != nil;
 }
