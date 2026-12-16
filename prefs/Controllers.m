@@ -4904,10 +4904,15 @@ static void diOpenHomeBarPickWindow(void) {
            不再 swizzle 原控制器的 viewDidLoad/viewWillAppear (3.2.30 闪退修复)。 */
         if ([cn isEqualToString:@"SaoqiangSwitchArtRootListController"]) {
             [DISaoqiangPatch applyAppearance:vc];
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)),
-                           dispatch_get_main_queue(), ^{
-                [DISaoqiangPatch applyAppearance:vc];
-            });
+            /* 3.2.32: 菜单可能在页面完全布局后才生成, 多点延迟兜底过滤被删主题 */
+            NSArray<NSNumber *> *diDelays = @[@0.08, @0.25, @0.6];
+            for (NSNumber *dn in diDelays) {
+                double d = dn.doubleValue;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(d * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                    [DISaoqiangPatch applyAppearance:vc];
+                });
+            }
         }
     } @catch (NSException *e) {
         diStep(@"点进页异常: %@ — %@\n%@", e.name, e.reason, e.callStackSymbols);

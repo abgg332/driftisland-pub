@@ -3,17 +3,12 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 
-/* 3.2.31 — 修复 3.2.30 点「全局开关」闪退；保留 3.2.30 的外观定制需求。
-   3.2.30 闪退根因:
-     把 saoqiang_switchart_themeNames 的返回值从 19 个过滤成 9 个后, 原控制器
-     updateThemeLabels / updateSlotLabels 仍用「保存的原始主题索引(0..18)」去
-     索引主题名数组 (names[builtinTheme]) → NSRangeException → 设置进程被杀。
-   修复思路:
-     不再改 themeNames 的数量(避免破坏索引契约), 也不 hook 任何视图生命周期方法;
-     主题菜单(UIMenu)生成后, 再按标题把 10 个被删除主题的 UIAction 从菜单里剔除。
-     这样索引、预览效果、缩略图全部保持原样, 只是列表里看不到被删主题。
-   外观(删语言按钮/浅色背景)改为由 diOpenPage 在 push 之后直接调用 applyAppearance:,
-     不再 swizzle viewDidLoad / viewWillAppear:。 */
+/* 3.2.32 — 按用户截图删除 8 个内置主题款式。
+   3.2.31 的菜单过滤没有生效, 原因: 当时用 saoqiang_switchart_theme 取按钮再取 menu,
+   该属性实际不是主题按钮; 且原控制器 updateThemeLabels 可能在主线程异步刷新菜单。
+   修复: 改为遍历页面视图树找到挂了 theme UIMenu 的控件, 按标题剔除 8 个主题的 UIAction,
+   并在 updateThemeLabels 之后延迟再审一次, 保证菜单每次重建都被过滤。
+   仍然不改 themeNames 的数量/顺序, 保留原索引契约, 不破坏预览与已保存配置。 */
 
 static BOOL diSQInstalled = NO;
 
@@ -22,51 +17,101 @@ static id diSQMsg0(id obj, SEL sel) {
     return ((id (*)(id, SEL))objc_msgSend)(obj, sel);
 }
 
-/* 用户划线要求删除的 10 个主题；保留其余 9 个。 */
+static void diSQDispatchMain(double delay, dispatch_block_t block) {
+    if (!block) return;
+    if (delay <= 0) {
+        if ([NSThread isMainThread]) block();
+        else dispatch_async(dispatch_get_main_queue(), block);
+    } else {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), block);
+    }
+}
+
+/* 3.2.32: 用户截图划线要求删除的 8 个主题; 其余 11 个保留。 */
 static NSArray<NSString *> *diSQRemovedThemes(void) {
     return @[
-        @"日落", @"萤火花园", @"荧光珊瑚", @"星云",
-        @"写轮眼 · 紫", @"写轮眼 · 红", @"写轮眼 · 粉",
-        @"鬼面封印", @"冥龙锁链", @"须佐与夜凯"
+        @"日落", @"萤火花园", @"樱花",
+        @"写轮眼·紫", @"写轮眼·红", @"写轮眼·粉",
+        @"鬼面封印", @"魔刀出鞘"
     ];
 }
 
+/* 去掉空白, 兼容标题里的空格差异 */
+static NSString *diSQNormalize(NSString *s) {
+    if (![s isKindOfClass:[NSString class]]) return @"";
+    NSCharacterSet *ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    return [[s componentsSeparatedByCharactersInSet:ws] componentsJoinedByString:@""];
+}
+
 static BOOL diSQIsRemovedTheme(id nameObj) {
-    if (![nameObj isKindOfClass:[NSString class]]) return NO;
-    NSString *name = (NSString *)nameObj;
+    NSString *name = diSQNormalize((NSString *)nameObj);
+    if (name.length == 0) return NO;
     for (NSString *r in diSQRemovedThemes()) {
         if ([name rangeOfString:r].location != NSNotFound) return YES;
     }
     return NO;
 }
 
-/* 过滤 UIMenu 里的主题项 (UIAction), 保留原 action 与索引, 不重建索引表。 */
-static void diSQFilterMenu(id menuObj) {
-    if (![menuObj isKindOfClass:[UIMenu class]]) return;
+/* 返回过滤后的 UIMenu; 若无变化返回 nil */
+static UIMenu *diSQFilteredMenu(id menuObj) {
+    if (![menuObj isKindOfClass:[UIMenu class]]) return nil;
     UIMenu *menu = (UIMenu *)menuObj;
     NSArray<UIMenuElement *> *children = menu.children;
-    if (children.count == 0) return;
+    if (children.count == 0) return nil;
     NSMutableArray<UIMenuElement *> *kept = [NSMutableArray arrayWithCapacity:children.count];
+    BOOL changed = NO;
     for (UIMenuElement *el in children) {
         NSString *title = nil;
-        title = diSQMsg0(el, @selector(title));
-        if (title && diSQIsRemovedTheme(title)) continue;
+        @try { title = diSQMsg0(el, @selector(title)); } @catch (NSException *e) { title = nil; }
+        if (diSQIsRemovedTheme(title)) { changed = YES; continue; }
         [kept addObject:el];
     }
-    if (kept.count == children.count) return;
+    if (!changed) return nil;
     UIMenu *newMenu = nil;
-    if ([UIMenu respondsToSelector:@selector(menuWithTitle:image:identifier:options:children:)]) {
-        newMenu = [UIMenu menuWithTitle:menu.title image:menu.image
-                             identifier:menu.identifier options:menu.options
-                               children:kept];
-    } else if ([UIMenu respondsToSelector:@selector(menuWithTitle:children:)]) {
-        newMenu = [UIMenu menuWithTitle:menu.title children:kept];
+    @try {
+        if ([UIMenu respondsToSelector:@selector(menuWithTitle:image:identifier:options:children:)]) {
+            newMenu = [UIMenu menuWithTitle:menu.title image:menu.image
+                                 identifier:menu.identifier options:menu.options
+                                   children:kept];
+        } else if ([UIMenu respondsToSelector:@selector(menuWithTitle:children:)]) {
+            newMenu = [UIMenu menuWithTitle:menu.title children:kept];
+        }
+    } @catch (NSException *e) { newMenu = nil; }
+    return newMenu;
+}
+
+/* 递归遍历视图树, 找到带主题菜单的控件并替换为过滤后的菜单 */
+static void diSQFilterMenusInView(id viewObj) {
+    if (![viewObj isKindOfClass:[UIView class]]) return;
+    UIView *view = (UIView *)viewObj;
+    @try {
+        if ([view respondsToSelector:@selector(menu)] && [view respondsToSelector:@selector(setMenu:)]) {
+            id m = diSQMsg0(view, @selector(menu));
+            if ([m isKindOfClass:[UIMenu class]]) {
+                UIMenu *fm = diSQFilteredMenu(m);
+                if (fm) {
+                    SEL setSel = @selector(setMenu:);
+                    ((void (*)(id, SEL, id))objc_msgSend)(view, setSel, fm);
+                }
+            }
+        }
+    } @catch (NSException *e) { }
+    NSArray<UIView *> *subs = view.subviews;
+    for (UIView *sub in subs) {
+        diSQFilterMenusInView(sub);
     }
-    if (!newMenu) return;
-    SEL setMenuSel = @selector(setMenu:);
-    if ([menuObj isKindOfClass:[UIButton class]] && [menuObj respondsToSelector:setMenuSel]) {
-        [(UIButton *)menuObj setMenu:newMenu];
-    }
+}
+
+/* 对控制器当前视图外的 window/nav 也做一次(防止控件不在 self.view 内) */
+static void diSQFilterForController(id vcObj) {
+    if (![vcObj isKindOfClass:[UIViewController class]]) return;
+    UIViewController *vc = (UIViewController *)vcObj;
+    @try { diSQFilterMenusInView(vc.view); } @catch (NSException *e) { }
+    @try {
+        UIView *navView = vc.navigationController.view;
+        if (navView) diSQFilterMenusInView(navView);
+    } @catch (NSException *e) { }
 }
 
 @implementation DISaoqiangPatch
@@ -92,16 +137,8 @@ static void diSQFilterMenu(id menuObj) {
                 tv.separatorColor = [UIColor separatorColor];
             }
         }
-        SEL themeBtnSel = NSSelectorFromString(@"saoqiang_switchart_theme");
-        if ([vc respondsToSelector:themeBtnSel]) {
-            id btn = diSQMsg0(vc, themeBtnSel);
-            SEL menuSel = NSSelectorFromString(@"menu");
-            if (btn && [btn respondsToSelector:menuSel]) {
-                id m = diSQMsg0(btn, menuSel);
-                diSQFilterMenu(m);
-            }
-        }
     } @catch (NSException *e) { /* 外观微调失败不影响原页面 */ }
+    diSQFilterForController(vc);
 }
 
 + (void)installIfNeeded {
@@ -109,7 +146,7 @@ static void diSQFilterMenu(id menuObj) {
     Class cls = NSClassFromString(@"SaoqiangSwitchArtRootListController");
     if (!cls) return;
 
-    /* 1) 主题菜单生成后剔除被删的 10 个主题 (不改 themeNames 数量, 不破坏索引) */
+    /* 1) 主题标签/菜单刷新后, 延迟过滤菜单 (原方法可能在主线程异步刷新) */
     SEL utlSel = NSSelectorFromString(@"saoqiang_switchart_updateThemeLabels");
     Method utl = class_getInstanceMethod(cls, utlSel);
     if (utl) {
@@ -118,21 +155,40 @@ static void diSQFilterMenu(id menuObj) {
             @try {
                 ((void (*)(id, SEL))origIMP)(self, utlSel);
             } @catch (NSException *e) { }
-            @try {
-                SEL thSel = NSSelectorFromString(@"saoqiang_switchart_theme");
-                if ([self respondsToSelector:thSel]) {
-                    id btn = diSQMsg0(self, thSel);
-                    SEL menuSel = NSSelectorFromString(@"menu");
-                    if (btn && [btn respondsToSelector:menuSel]) {
-                        diSQFilterMenu(diSQMsg0(btn, menuSel));
-                    }
-                }
-            } @catch (NSException *e) { }
+            /* 立即一次 + 延迟一次, 覆盖异步重建菜单的情况 */
+            diSQFilterForController(self);
+            __weak id weakSelf = self;
+            diSQDispatchMain(0.05, ^{
+                id s = weakSelf;
+                if (s) diSQFilterForController(s);
+            });
+            diSQDispatchMain(0.25, ^{
+                id s = weakSelf;
+                if (s) diSQFilterForController(s);
+            });
         });
         method_setImplementation(utl, newIMP);
     }
 
-    /* 2) 原控制器若重建右上角语言按钮, 立即清掉 */
+    /* 2) 主题切换后也会重建菜单, 再兜底过滤一次 */
+    SEL tcSel = NSSelectorFromString(@"saoqiang_switchart_themeChanged:");
+    Method tcM = class_getInstanceMethod(cls, tcSel);
+    if (tcM) {
+        IMP origIMP = method_getImplementation(tcM);
+        IMP newIMP = imp_implementationWithBlock(^void(id self, long idx) {
+            @try {
+                ((void (*)(id, SEL, long))origIMP)(self, tcSel, idx);
+            } @catch (NSException *e) { }
+            __weak id weakSelf = self;
+            diSQDispatchMain(0.05, ^{
+                id s = weakSelf;
+                if (s) diSQFilterForController(s);
+            });
+        });
+        method_setImplementation(tcM, newIMP);
+    }
+
+    /* 3) 原控制器若重建右上角语言按钮, 立即清掉 */
     SEL langSel = NSSelectorFromString(@"saoqiang_switchart_updateLanguageMenu");
     Method langM = class_getInstanceMethod(cls, langSel);
     if (langM) {
