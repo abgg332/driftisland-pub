@@ -5116,20 +5116,15 @@ static void diBannerUpdateFlowRing(UIButton *btn, UIColor *accent, BOOL on) {
     for (CALayer *l in [btn.layer.sublayers copy]) {
         if ([l.name isEqualToString:@"diBannerFlowRing"]) [l removeFromSuperlayer];
     }
+    /* 3.2.23: 关闭状态下不显示流光(之前会画灰色环) */
+    if (!on) return;
     CGFloat bw = btn.bounds.size.width;
     if (bw < 12) return;
     CGFloat h = 0, sat = 1, bri = 1, al = 1;
     if (![accent getHue:&h saturation:&sat brightness:&bri alpha:&al]) { h = 0.4; sat = 0.8; bri = 0.8; }
-    UIColor *ca, *cb, *hl;
-    if (on) {
-        ca = accent;
-        cb = [UIColor colorWithHue:fmod(h + 0.14, 1.0) saturation:sat brightness:bri alpha:1.0];
-        hl = [UIColor colorWithHue:h saturation:MAX(0.0, sat * 0.30) brightness:1.0 alpha:1.0];
-    } else {
-        ca = [UIColor colorWithWhite:0.78 alpha:0.85];
-        cb = [UIColor colorWithWhite:0.62 alpha:0.85];
-        hl = [UIColor colorWithWhite:0.96 alpha:0.90];
-    }
+    UIColor *ca = accent;
+    UIColor *cb = [UIColor colorWithHue:fmod(h + 0.14, 1.0) saturation:sat brightness:bri alpha:1.0];
+    UIColor *hl = [UIColor colorWithHue:h saturation:MAX(0.0, sat * 0.30) brightness:1.0 alpha:1.0];
     CAGradientLayer *g = [CAGradientLayer layer];
     g.name = @"diBannerFlowRing";
     g.frame = btn.bounds;
@@ -5652,7 +5647,6 @@ static UIWindow *gEnhShadowWin = nil;
         DI_SUB([self stepSlider:@"发光角度" key:@"diEnhShadowAngle" def:90 mn:0 mx:360]);
         DI_SUB([self stepSlider:@"发光距离" key:@"diEnhShadowDist" def:12 mn:0 mx:40]);
         DI_SUB([self stepSlider:@"发光强度" key:@"diEnhShadowPower" def:70 mn:0 mx:100]);
-        DI_SUB([self buttonSpec:@"发光颜色" action:@selector(diOpenEnhShadowColor:)]);
         DI_SUB([self switchSpec:@"发光流光" key:@"diEnhShadowFlow" def:@NO]);
         DI_SUB([self switchSpec:@"呼吸动态" key:@"diEnhShadowBreath" def:@NO]);
 
