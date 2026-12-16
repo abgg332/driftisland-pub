@@ -4900,6 +4900,15 @@ static void diOpenHomeBarPickWindow(void) {
         } else {
             diStep(@"点进页: 已推入 %@", spec.name);
         }
+        /* 3.2.31: 全局开关页外观(浅色背景/删语言按钮/过滤主题菜单)在 push 后直接调用,
+           不再 swizzle 原控制器的 viewDidLoad/viewWillAppear (3.2.30 闪退修复)。 */
+        if ([cn isEqualToString:@"SaoqiangSwitchArtRootListController"]) {
+            [DISaoqiangPatch applyAppearance:vc];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                [DISaoqiangPatch applyAppearance:vc];
+            });
+        }
     } @catch (NSException *e) {
         diStep(@"点进页异常: %@ — %@\n%@", e.name, e.reason, e.callStackSymbols);
         [self toast:[NSString stringWithFormat:@"打开失败: %@", e.reason ?: e.name]];
