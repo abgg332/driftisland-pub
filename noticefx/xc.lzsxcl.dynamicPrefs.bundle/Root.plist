@@ -199,11 +199,13 @@
 			<array>
 				<string>图标色</string>
 				<string>自选色</string>
+				<string>渐变色</string>
 			</array>
 			<key>validValues</key>
 			<array>
 				<string>0</string>
 				<string>1</string>
+				<string>2</string>
 			</array>
 		</dict>
 		<dict>
@@ -457,13 +459,11 @@
 			<array>
 				<string>图标色</string>
 				<string>自选色</string>
-				<string>渐变色</string>
 			</array>
 			<key>validValues</key>
 			<array>
 				<string>0</string>
 				<string>1</string>
-				<string>2</string>
 			</array>
 		</dict>
 		<dict>
