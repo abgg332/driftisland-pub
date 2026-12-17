@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import "WaveColor/MRWRWaveformSettingsController.h"
+#import "DISaoqiangPatch.h"
 #import <Preferences/PSListController.h>
 #import <Preferences/PSSpecifier.h>
 #import <CoreFoundation/CoreFoundation.h>
@@ -1010,6 +1011,9 @@ static Class diStepSliderClass(void) {
 /* 3.4: 灵动上岛(通知特效) —— 内嵌原版 bundle, load 后 push 原控制器 */
 - (BOOL)diLoadNotifyFXBundle;
 - (PSSpecifier *)notifyFXSpec:(NSString *)name;
+/* 3.2.29: 全局开关 —— 内嵌骚强开关原版设置页 bundle, load 后 push 原控制器(完整界面) */
+- (BOOL)diLoadSaoqiangPrefsBundle;
+- (PSSpecifier *)saoqiangSwitchSpec:(NSString *)name;
 /* 3.1.89: 主页九宫格布局切换 */
 - (void)diToggleGridMode:(id)sender;
 - (void)diApplyGridMode;
@@ -1762,6 +1766,8 @@ static void diWriteColors(NSArray<NSString *> *colors) {
         DI_ADD([self linkSpec:@"组件隐藏" detail:[DIWidgetHidePage class]]);
         /* 2.9.75: 播放器入口 —— 组件隐藏下面同级(不在里面); 内置原生播放器(控制中心播放器增强) */
         DI_ADD([self linkSpec:@"原生播放" detail:[DIPlayerEntryPage class]]);
+        /* 3.2.29: 全局开关 —— 原生播放后面, 内嵌骚强原版设置页 bundle, 点进去即原版完整界面 */
+        DI_ADD([self saoqiangSwitchSpec:@"全局开关"]);
         DI_ADD([self linkSpec:@"录屏轨迹" detail:[DIRecordingTrailEmbeddedPage314 class]]);
 
         DI_ADD([self groupSpec:@"工具" footer:@"视频素材目录: /var/mobile/灵动岛\n频谱帧率素材目录: /var/mobile/灵动岛/帧率素材"]);
@@ -1822,16 +1828,16 @@ static NSDictionary *diHomeRowIconInfo(NSString *name) {
     dispatch_once(&once, ^{
         titles = @[@"总开关", @"灵动背景", @"灵动通知", @"文字颜色", @"锁屏通知", @"专辑遮罩",
                    @"频谱颜色", @"录屏功能", @"歌词位置", @"控制中心", @"组件隐藏", @"原生播放",
-                   @"录屏轨迹", @"跳转素材目录", @"跳转帧率目录", @"日志开关"];
+                   @"全局开关", @"录屏轨迹", @"跳转素材目录", @"跳转帧率目录", @"日志开关"];
         icons  = @[@"power", @"sparkles", @"bell.badge.fill", @"textformat", @"bell.fill", @"music.note",
                    @"waveform", @"record.circle", @"quote.bubble", @"switch.2", @"square.grid.2x2",
-                   @"play.circle.fill", @"scribble.variable", @"folder.fill",
+                   @"play.circle.fill", @"switch.2", @"scribble.variable", @"folder.fill",
                    @"folder.badge.gearshape", @"doc.text.fill"];
         colors = @[[UIColor systemBlueColor], [UIColor systemBlueColor], [UIColor systemPinkColor], [UIColor systemIndigoColor],
                    [UIColor systemPinkColor], [UIColor systemPurpleColor], [UIColor systemOrangeColor],
                    [UIColor systemGreenColor], [UIColor systemTealColor], [UIColor systemBlueColor],
-                   [UIColor systemPinkColor], [UIColor systemPurpleColor], [UIColor systemOrangeColor],
-                   [UIColor systemGreenColor], [UIColor systemOrangeColor], [UIColor systemTealColor],
+                   [UIColor systemPinkColor], [UIColor systemPurpleColor], [UIColor systemYellowColor],
+                   [UIColor systemOrangeColor], [UIColor systemGreenColor], [UIColor systemOrangeColor], [UIColor systemTealColor],
                    [UIColor systemPurpleColor]];
     });
     if (![name isKindOfClass:NSString.class]) return nil;
@@ -4856,6 +4862,12 @@ static void diOpenHomeBarPickWindow(void) {
         if (!cls && [cn isEqualToString:@"o2DynamicRootListController"]) {
             if ([self diLoadNotifyFXBundle]) cls = NSClassFromString(cn);
         }
+        /* 3.2.29: 全局开关走内嵌骚强原版设置页 bundle —— 类在外部 bundle 里, 先 load 再找 */
+        if ([cn isEqualToString:@"SaoqiangSwitchArtRootListController"]) {
+            if (!cls) { if ([self diLoadSaoqiangPrefsBundle]) cls = NSClassFromString(cn); }
+            /* 3.2.30: 无论类从何而来, 进入前确保定制补丁已安装 */
+            if (cls) [DISaoqiangPatch installIfNeeded];
+        }
         diStep(@"点进页: %@ → 类=%@ → class=%@ nav=%@",
                spec.name, cn, cls ? @"找到" : @"缺失", self.navigationController ? @"有" : @"无");
         if (!cls) { [self toast:[NSString stringWithFormat:@"页面未找到: %@", cn ?: @"(空)"]]; return; }
@@ -4885,6 +4897,20 @@ static void diOpenHomeBarPickWindow(void) {
             diStep(@"点进页: 模态弹出 %@", spec.name);
         } else {
             diStep(@"点进页: 已推入 %@", spec.name);
+        }
+        /* 3.2.31: 全局开关页外观(浅色背景/删语言按钮/过滤主题菜单)在 push 后直接调用,
+           不再 swizzle 原控制器的 viewDidLoad/viewWillAppear (3.2.30 闪退修复)。 */
+        if ([cn isEqualToString:@"SaoqiangSwitchArtRootListController"]) {
+            [DISaoqiangPatch applyAppearance:vc];
+            /* 3.2.32: 菜单可能在页面完全布局后才生成, 多点延迟兜底过滤被删主题 */
+            NSArray<NSNumber *> *diDelays = @[@0.08, @0.25, @0.6];
+            for (NSNumber *dn in diDelays) {
+                double d = dn.doubleValue;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(d * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                    [DISaoqiangPatch applyAppearance:vc];
+                });
+            }
         }
     } @catch (NSException *e) {
         diStep(@"点进页异常: %@ — %@\n%@", e.name, e.reason, e.callStackSymbols);
@@ -4944,6 +4970,55 @@ static void diOpenHomeBarPickWindow(void) {
     return s;
 }
 
+/* ===== 3.2.29: 全局开关 —— 内嵌骚强开关原版设置页 bundle =====
+   原版设置页控制器 SaoqiangSwitchArtRootListController 在 SaoqiangSwitchArtPrefs.bundle 里。
+   bundle 可执行文件由 after-stage 原样装入 PreferenceBundles(仅 roothide)。
+   这里只负责: 找到并 load 那个 bundle, 让控制器类可被实例化, 交给 diOpenPage push。 */
+- (BOOL)diLoadSaoqiangPrefsBundle {
+    static BOOL loaded = NO;
+    if (loaded && NSClassFromString(@"SaoqiangSwitchArtRootListController")) return YES;
+    NSMutableArray *cands = [NSMutableArray array];
+    for (NSBundle *lb in [NSBundle allBundles]) {
+        NSString *bp = [lb bundlePath];
+        NSRange r = [bp rangeOfString:@"PreferenceBundles"];
+        if (r.location == NSNotFound) continue;
+        NSString *dir = [bp substringToIndex:NSMaxRange(r)];
+        [cands addObject:[dir stringByAppendingPathComponent:@"SaoqiangSwitchArtPrefs.bundle"]];
+    }
+    [cands addObjectsFromArray:@[
+        @"/var/jb/Library/PreferenceBundles/SaoqiangSwitchArtPrefs.bundle",
+        @"/Library/PreferenceBundles/SaoqiangSwitchArtPrefs.bundle"
+    ]];
+    for (NSString *p in cands) {
+        NSBundle *b = [NSBundle bundleWithPath:p];
+        if (!b) continue;
+        NSError *err = nil;
+        BOOL ok = [b loadAndReturnError:&err];
+        diStep(@"全局开关 bundle: %@ load=%d err=%@", p, ok, err.localizedDescription);
+        if (!ok) {
+            NSString *ep = [b executablePath];
+            void *h = ep.length ? dlopen(ep.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL) : NULL;
+            const char *de = dlerror();
+            diStep(@"全局开关 dlopen %@ → %p err=%s", ep, h, de ? de : "");
+        }
+        if (NSClassFromString(@"SaoqiangSwitchArtRootListController")) {
+            loaded = YES;
+            /* 3.2.30: 在原控制器类可用后安装定制补丁(浅色背景/删语言按钮/过滤主题) */
+            [DISaoqiangPatch installIfNeeded];
+            return YES;
+        }
+    }
+    return NSClassFromString(@"SaoqiangSwitchArtRootListController") != nil;
+}
+
+- (PSSpecifier *)saoqiangSwitchSpec:(NSString *)name {
+    /* 复用 pageSpec 按钮形态, 指向外部 bundle 的控制器类名;
+       diOpenPage 找不到类时会自动 load 内嵌 bundle。 */
+    PSSpecifier *s = [self pageSpec:name cls:NSClassFromString(@"SaoqiangSwitchArtRootListController") ?: [NSObject class]];
+    [s setProperty:@"SaoqiangSwitchArtRootListController" forKey:@"diPageCls"];
+    return s;
+}
+
 @end
 
 /* ===== 3.1.90: 根主页「原版列表 / 九宫格」切换 =====
@@ -4989,6 +5064,7 @@ static void diOpenHomeBarPickWindow(void) {
         @{@"title":@"控制中心",   @"icon":@"switch.2",                  @"kind":@"page",   @"value":@"DICCSettings"},
         @{@"title":@"组件隐藏",   @"icon":@"square.grid.2x2",           @"kind":@"page",   @"value":@"DIWidgetHidePage"},
         @{@"title":@"原生播放",   @"icon":@"play.circle.fill",          @"kind":@"page",   @"value":@"DIPlayerEntryPage"},
+        @{@"title":@"全局开关",   @"icon":@"switch.2",                  @"kind":@"page",   @"value":@"SaoqiangSwitchArtRootListController"},
         @{@"title":@"录屏轨迹",   @"icon":@"scribble.variable",         @"kind":@"page",   @"value":@"DIRecordingTrailEmbeddedPage314"},
     ];
     NSMutableArray *out = [NSMutableArray array];
