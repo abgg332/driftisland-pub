@@ -7,9 +7,9 @@
 #import <dlfcn.h>
 #import <stdarg.h>
 
-/* 3.2.35 — 预览区也接入视频开关效果:
-   原版设置页的 LIVE PREVIEW 是 SaoqiangSwitchArtPrefsPreview (自绘, 不是 UISwitch),
-   由 DISwitchFX.dylib 导出的 diFXAttachToPreview(host, style) 在预览区叠加我们的开关视图。 */
+/* 3.2.36 — 两套视频效果(粒子昼夜 / 光影昼夜)改由「骚强动态开关」引擎的
+   Scene 渲染层实现(DISwitchFX.dylib hook SaoqiangSwitchArt*Scene 的 updateInLayer:...),
+   设置页预览 / 页面内开关 / 系统其它 UISwitch 使用同一份绘制, 不再外挂预览浮层。 */
 
 static __weak id gSQController = nil;
 
@@ -30,19 +30,18 @@ static void diSQLog(NSString *fmt, ...) {
     } @catch (NSException *e) { }
 }
 
-/* 3.2.34 —
-   1) 标题彻底改为「全局开关」(bundle 名称/root plist/运行时 title 强设);
-   2) 真正整页浅色: 移除深色渐变背景层, 把所有深色卡片/容器背景改为白色, 保留深色文字;
-   3) 主题菜单在过滤删除的 13 个主题后, 追加上视频里的两套开关效果:
-      「粒子昼夜开关」/「光影昼夜开关」(由 DISwitchFX.dylib 全局渲染);
-      选择它们时写入 com.abgg332.driftisland 的 GlobalSwitchStyle = 1 / 2,
-      选择原内置主题时复位为 0 (回到骚强动态开关)。
-   仍然不改 themeNames 数组、不 swizzle 生命周期方法, 避免闪退。 */
+/* 3.2.36 —
+   主题菜单保留 6 个原版主题 + 追加「粒子昼夜开关」「光影昼夜开关」,
+   两项分别复用已删除主题空出的原索引 1 / 3, 通过原版 themeNames / themeChanged:
+   机制写入 builtinTheme, 由 DISwitchFX.dylib 在 Scene 渲染层接管这两个索引的绘制。 */
 
 static BOOL diSQInstalled = NO;
-static NSString *const kDIStyleDomain = @"com.abgg332.driftisland";
-static NSString *const kDIStyleKey = @"GlobalSwitchStyle";
-static NSString *const kDIStyleNotify = @"com.abgg332.driftisland.switchfx";
+
+/* 3.2.36: 两套视频效果直接接入内嵌骚强引擎的 Scene 渲染,
+   用被删除主题空出的原索引: 1(原「须佐与夜凯」)=粒子昼夜开关, 3(原「极光」)=光影昼夜开关。 */
+static const long kDISQThemeParticle = 1;
+static const long kDISQThemeGlass = 3;
+static NSString *const kDISQDefaultsDomain = @"com.saoqiang.switchart";
 
 static id diSQMsg0(id obj, SEL sel) {
     if (!obj || !sel || ![obj respondsToSelector:sel]) return nil;
@@ -60,34 +59,24 @@ static void diSQDispatchMain(double delay, dispatch_block_t block) {
     }
 }
 
-static NSInteger diSQCurrentStyle(void) {
-    CFPreferencesAppSynchronize((__bridge CFStringRef)kDIStyleDomain);
-    id v = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)kDIStyleKey,
-                                                       (__bridge CFStringRef)kDIStyleDomain));
-    return [v respondsToSelector:@selector(integerValue)] ? [v integerValue] : 0;
+static NSInteger diSQCurrentBuiltinTheme(void) {
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kDISQDefaultsDomain);
+    id v = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("builtinTheme"),
+                                                       (__bridge CFStringRef)kDISQDefaultsDomain));
+    if ([v respondsToSelector:@selector(integerValue)]) return [v integerValue];
+    return -1; /* 未显式保存过: 由原版菜单项自带的勾选状态兜底 */
 }
 
-static void diSQSetStyle(NSInteger style) {
-    CFPreferencesSetAppValue((__bridge CFStringRef)kDIStyleKey,
-                             (__bridge CFPropertyListRef)@(style),
-                             (__bridge CFStringRef)kDIStyleDomain);
-    CFPreferencesAppSynchronize((__bridge CFStringRef)kDIStyleDomain);
-    notify_post(kDIStyleNotify.UTF8String);
-    diSQLog(@"set style=%ld", (long)style);
-}
-
-static void diSQRefreshUIForCurrentStyle(void) {
-    UIViewController *c = gSQController;
-    if (!c) return;
-    [DISaoqiangPatch applyAppearance:c];
-    diSQDispatchMain(0.15, ^{
-        UIViewController *cc = gSQController;
-        if (cc) [DISaoqiangPatch applyAppearance:cc];
-    });
-    diSQDispatchMain(0.45, ^{
-        UIViewController *cc = gSQController;
-        if (cc) [DISaoqiangPatch applyAppearance:cc];
-    });
+static void diSQInstallSceneHooks(void) {
+    typedef void (*diFXInstallFn)(void);
+    static diFXInstallFn fn = NULL;
+    static BOOL tried = NO;
+    if (!tried) {
+        tried = YES;
+        fn = (diFXInstallFn)dlsym(RTLD_DEFAULT, "diFXInstallSceneHooks");
+        if (!fn) diSQLog(@"diFXInstallSceneHooks missing");
+    }
+    if (fn) fn();
 }
 
 /* 用户截图划线要求删除的 13 个主题; 保留其余 6 个
@@ -99,10 +88,6 @@ static NSArray<NSString *> *diSQRemovedThemes(void) {
         @"鬼面封印", @"魔刀出鞘",
         @"须佐与夜凯", @"极光", @"荧光珊瑚", @"星云", @"冥龙锁链"
     ];
-}
-
-static NSArray<NSString *> *diSQKeptThemes(void) {
-    return @[@"鸦群与白鸽", @"彩虹云", @"写轮眼·蓝", @"写轮眼·绿", @"果冻", @"昼夜"];
 }
 
 static NSString *diSQNormalize(NSString *s) {
@@ -120,53 +105,76 @@ static BOOL diSQIsRemovedTheme(id nameObj) {
     return NO;
 }
 
-static BOOL diSQIsKeptTheme(id nameObj) {
-    NSString *name = diSQNormalize((NSString *)nameObj);
-    for (NSString *k in diSQKeptThemes()) {
-        if ([name rangeOfString:k].location != NSNotFound) return YES;
-    }
-    return NO;
+/* 保留的 6 个原版主题 (名称 → 原 theme 索引) */
+static NSArray<NSString *> *diSQKeptTitles(void) {
+    return @[@"鸦群与白鸽", @"彩虹云", @"写轮眼·蓝", @"写轮眼·绿", @"果冻", @"昼夜"];
+}
+static NSArray<NSNumber *> *diSQKeptIndexes(void) {
+    return @[@0, @2, @10, @13, @14, @15];
 }
 
-static UIAction *diSQStyleAction(NSString *title, NSInteger style) {
+static void diSQNotifyThemePicked(long idx) {
+    id vc = gSQController;
+    if (!vc) return;
+    SEL sel = NSSelectorFromString(@"saoqiang_switchart_themeChanged:");
+    @try {
+        if ([vc respondsToSelector:sel]) {
+            ((void (*)(id, SEL, long))objc_msgSend)(vc, sel, idx);
+        }
+    } @catch (NSException *e) {
+        diSQLog(@"themeChanged(%ld) ex=%@", idx, e.reason);
+    }
+}
+
+static UIAction *diSQNewThemeAction(NSString *title, long idx, NSInteger curTheme) {
     UIAction *a = [UIAction actionWithTitle:title image:nil identifier:nil
                                    handler:^(__kindof UIAction *act) {
-        diSQSetStyle(style);
-        diSQRefreshUIForCurrentStyle();
+        diSQNotifyThemePicked(idx);
     }];
-    a.state = (diSQCurrentStyle() == style) ? UIMenuElementStateOn : UIMenuElementStateOff;
+    a.state = (curTheme == idx) ? UIMenuElementStateOn : UIMenuElementStateOff;
     return a;
 }
 
-/* 返回过滤后的 UIMenu; 若无变化返回 nil */
 static UIMenu *diSQFilteredMenu(id menuObj) {
     if (![menuObj isKindOfClass:[UIMenu class]]) return nil;
     UIMenu *menu = (UIMenu *)menuObj;
     NSArray<UIMenuElement *> *children = menu.children;
     if (children.count == 0) return nil;
 
+    NSArray<NSString *> *keptTitles = diSQKeptTitles();
+    NSArray<NSNumber *> *keptIdx = diSQKeptIndexes();
+    NSMutableDictionary<NSString *, UIMenuElement *> *byTitle = [NSMutableDictionary dictionary];
     BOOL isThemeMenu = NO;
-    NSMutableArray<UIMenuElement *> *kept = [NSMutableArray arrayWithCapacity:children.count];
-    BOOL changed = NO;
     for (UIMenuElement *el in children) {
         NSString *title = nil;
         @try { title = diSQMsg0(el, @selector(title)); } @catch (NSException *e) { title = nil; }
         NSString *norm = diSQNormalize(title);
-        /* 3.2.35: 已有的两个新样式项一律先剔除, 下面按当前 GlobalSwitchStyle 重新生成,
-           这样勾选状态每次都是最新的。 */
-        if ([norm containsString:@"粒子昼夜"] || [norm containsString:@"光影昼夜"]) {
-            isThemeMenu = YES; changed = YES; continue;
+        if (norm.length == 0) continue;
+        if ([keptTitles containsObject:norm]) {
+            byTitle[norm] = el;
+            isThemeMenu = YES;
+        } else if (diSQIsRemovedTheme(title) || [norm containsString:@"粒子昼夜"] || [norm containsString:@"光影昼夜"]) {
+            isThemeMenu = YES;
         }
-        if (diSQIsRemovedTheme(title)) { changed = YES; isThemeMenu = YES; continue; }
-        if (diSQIsKeptTheme(title)) isThemeMenu = YES;
+    }
+    if (!isThemeMenu) return nil;
+
+    NSInteger curTheme = diSQCurrentBuiltinTheme();
+    NSMutableArray<UIMenuElement *> *kept = [NSMutableArray arrayWithCapacity:8];
+    for (NSUInteger i = 0; i < keptTitles.count; i++) {
+        UIMenuElement *el = byTitle[keptTitles[i]];
+        if (!el) continue;
+        NSInteger idx = keptIdx[i].integerValue;
+        @try {
+            if (curTheme >= 0 && [el isKindOfClass:[UIAction class]]) {
+                ((UIAction *)el).state = (curTheme == idx) ? UIMenuElementStateOn : UIMenuElementStateOff;
+            }
+        } @catch (NSException *e) { }
         [kept addObject:el];
     }
-    if (isThemeMenu) {
-        [kept addObject:diSQStyleAction(@"粒子昼夜开关", 1)];
-        [kept addObject:diSQStyleAction(@"光影昼夜开关", 2)];
-        changed = YES;
-    }
-    if (!changed) return nil;
+    [kept addObject:diSQNewThemeAction(@"粒子昼夜开关", kDISQThemeParticle, curTheme)];
+    [kept addObject:diSQNewThemeAction(@"光影昼夜开关", kDISQThemeGlass, curTheme)];
+
     UIMenu *newMenu = nil;
     @try {
         if ([UIMenu respondsToSelector:@selector(menuWithTitle:image:identifier:options:children:)]) {
@@ -386,38 +394,6 @@ static void diSQApplyLightController(UIViewController *vc) {
     } @catch (NSException *e) { }
 }
 
-/* 3.2.35: 找到原版设置页的 LIVE PREVIEW 视图(SaoqiangSwitchArtPrefsPreview),
-   交给 DISwitchFX.dylib 的 diFXAttachToPreview 叠加对应开关样式 */
-static UIView *diSQFindPreviewView(UIView *v) {
-    if (!v) return nil;
-    @try {
-        NSString *cn = NSStringFromClass([v class]);
-        if ([cn rangeOfString:@"SaoqiangSwitchArtPrefsPreview"].location != NSNotFound) return v;
-        for (UIView *sub in v.subviews) {
-            UIView *r = diSQFindPreviewView(sub);
-            if (r) return r;
-        }
-    } @catch (NSException *e) { }
-    return nil;
-}
-
-typedef void (*diFXPreviewFn)(UIView *, NSInteger);
-
-static void diSQApplyPreview(UIViewController *vc) {
-    @try {
-        if (!vc || ![vc isKindOfClass:[UIViewController class]]) return;
-        UIView *root = vc.view;
-        if (!root) return;
-        UIView *pv = diSQFindPreviewView(root);
-        if (!pv) return;
-        static diFXPreviewFn fn = NULL;
-        if (!fn) fn = (diFXPreviewFn)dlsym(RTLD_DEFAULT, "diFXAttachToPreview");
-        if (!fn) { diSQLog(@"preview fn missing"); return; }
-        diSQLog(@"preview host=%@ style=%ld", NSStringFromClass([pv class]), (long)diSQCurrentStyle());
-        fn(pv, diSQCurrentStyle());
-    } @catch (NSException *e) { }
-}
-
 @implementation DISaoqiangPatch
 
 /* 浅色外观 + 标题 + 删语言按钮 + 隐藏自定义素材区 + 过滤主题菜单 + 预览样式 */
@@ -430,21 +406,23 @@ static void diSQApplyPreview(UIViewController *vc) {
         vc.navigationItem.title = @"全局开关";
     } @catch (NSException *e) { }
     @try { vc.navigationItem.rightBarButtonItem = nil; } @catch (NSException *e) { }
+    diSQInstallSceneHooks();
     diSQApplyLightController(vc);
     diSQFilterForController(vc);
-    diSQApplyPreview(vc);
     __weak UIViewController *wvc = vc;
     diSQDispatchMain(0.12, ^{
         UIViewController *c = wvc;
-        if (c) diSQApplyPreview(c);
+        if (c) { diSQInstallSceneHooks(); diSQFilterForController(c); }
     });
     diSQDispatchMain(0.40, ^{
         UIViewController *c = wvc;
-        if (c) diSQApplyPreview(c);
+        if (c) { diSQInstallSceneHooks(); diSQFilterForController(c); }
     });
 }
 
 + (void)installIfNeeded {
+    /* 无论是否已安装过补丁, 先确保 Scene 层 hook 覆盖当前已加载的 prefs bundle 类 */
+    diSQInstallSceneHooks();
     if (diSQInstalled) return;
     Class cls = NSClassFromString(@"SaoqiangSwitchArtRootListController");
     if (!cls) return;
@@ -461,19 +439,18 @@ static void diSQApplyPreview(UIViewController *vc) {
             if ([self isKindOfClass:[UIViewController class]]) {
                 UIViewController *vc = (UIViewController *)self;
                 diSQFilterForController(vc);
-                diSQApplyPreview(vc);
                 __weak UIViewController *wvc = vc;
                 diSQDispatchMain(0.05, ^{
                     UIViewController *s = wvc;
-                    if (s) { diSQFilterForController(s); diSQApplyPreview(s); }
+                    if (s) diSQFilterForController(s);
                 });
                 diSQDispatchMain(0.25, ^{
                     UIViewController *s = wvc;
-                    if (s) { diSQFilterForController(s); diSQApplyPreview(s); }
+                    if (s) diSQFilterForController(s);
                 });
                 diSQDispatchMain(0.60, ^{
                     UIViewController *s = wvc;
-                    if (s) { diSQFilterForController(s); diSQApplyPreview(s); }
+                    if (s) diSQFilterForController(s);
                 });
             } else {
                 diSQFilterForController(self);
@@ -488,7 +465,6 @@ static void diSQApplyPreview(UIViewController *vc) {
     if (tcM) {
         IMP origIMP = method_getImplementation(tcM);
         IMP newIMP = imp_implementationWithBlock(^void(id self, long idx) {
-            if (diSQCurrentStyle() != 0) diSQSetStyle(0);
             @try {
                 ((void (*)(id, SEL, long))origIMP)(self, tcSel, idx);
             } @catch (NSException *e) { }
@@ -499,7 +475,6 @@ static void diSQApplyPreview(UIViewController *vc) {
                 if ([s isKindOfClass:[UIViewController class]]) {
                     UIViewController *vc = (UIViewController *)s;
                     diSQFilterForController(vc);
-                    diSQApplyPreview(vc);
                 } else diSQFilterForController(s);
             });
             diSQDispatchMain(0.25, ^{
@@ -508,7 +483,6 @@ static void diSQApplyPreview(UIViewController *vc) {
                 if ([s isKindOfClass:[UIViewController class]]) {
                     UIViewController *vc = (UIViewController *)s;
                     diSQFilterForController(vc);
-                    diSQApplyPreview(vc);
                 } else diSQFilterForController(s);
             });
         });
@@ -531,6 +505,25 @@ static void diSQApplyPreview(UIViewController *vc) {
             } @catch (NSException *e) { }
         });
         method_setImplementation(langM, newIMP);
+    }
+
+    /* 4) 主题名数组: 把索引 1 / 3 的名字换成两套新效果名, 其余保持原索引 */
+    SEL tnSel = NSSelectorFromString(@"saoqiang_switchart_themeNames");
+    Method tnM = class_getInstanceMethod(cls, tnSel);
+    if (tnM) {
+        IMP origTn = method_getImplementation(tnM);
+        IMP newTn = imp_implementationWithBlock(^id(id self) {
+            NSArray *orig = nil;
+            @try {
+                orig = ((id (*)(id, SEL))origTn)(self, tnSel);
+            } @catch (NSException *e) { orig = nil; }
+            if (![orig isKindOfClass:[NSArray class]] || orig.count < 4) return orig;
+            NSMutableArray *m = [orig mutableCopy];
+            m[1] = @"粒子昼夜开关";
+            m[3] = @"光影昼夜开关";
+            return [m copy];
+        });
+        method_setImplementation(tnM, newTn);
     }
 
     diSQInstalled = YES;

@@ -21,8 +21,8 @@ DIWidgetHide_CFLAGS = -fobjc-arc
 DIWidgetHide_FRAMEWORKS = UIKit Foundation
 DIWidgetHide_LDFLAGS = -F$(THEOS_VENDOR_LIBRARY_PATH) -framework CydiaSubstrate
 
-# 3.2.34: 全局开关视频效果(粒子昼夜 / 光影昼夜) —— hook 系统 UISwitch, 仅当
-# 全局开关页选中这两套新主题(GlobalSwitchStyle=1/2)时接管外观。
+# 3.2.36: 全局开关视频效果(粒子昼夜 / 光影昼夜) —— 接入内嵌骚强引擎的 Scene 渲染层,
+# 主题索引 1(粒子昼夜) / 3(光影昼夜); 预览与开关共用同一绘制。
 DISwitchFX_FILES = DISwitchFX.m
 DISwitchFX_CFLAGS = -fobjc-arc
 DISwitchFX_FRAMEWORKS = UIKit Foundation QuartzCore
