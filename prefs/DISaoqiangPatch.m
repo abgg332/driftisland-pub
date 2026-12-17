@@ -3,11 +3,13 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 
-/* 3.2.32 — 按用户截图删除 8 个内置主题款式。
+/* 3.2.32 — 按用户截图删除内置主题款式(3.2.25 之前保留的 11 个里删 8 个)。
    3.2.31 的菜单过滤没有生效, 原因: 当时用 saoqiang_switchart_theme 取按钮再取 menu,
    该属性实际不是主题按钮; 且原控制器 updateThemeLabels 可能在主线程异步刷新菜单。
-   修复: 改为遍历页面视图树找到挂了 theme UIMenu 的控件, 按标题剔除 8 个主题的 UIAction,
+   修复: 改为遍历页面视图树找到挂了 theme UIMenu 的控件, 按标题剔除主题的 UIAction,
    并在 updateThemeLabels 之后延迟再审一次, 保证菜单每次重建都被过滤。
+   3.2.32.1: 按图一再追加删除 5 个主题(须佐与夜凯 / 极光 / 荧光珊瑚 / 星云 / 冥龙锁链),
+   共剔除 13 个, 只保留 6 个: 鸦群与白鸽 / 彩虹云 / 写轮眼·蓝 / 写轮眼·绿 / 果冻 / 昼夜。
    仍然不改 themeNames 的数量/顺序, 保留原索引契约, 不破坏预览与已保存配置。 */
 
 static BOOL diSQInstalled = NO;
@@ -28,12 +30,13 @@ static void diSQDispatchMain(double delay, dispatch_block_t block) {
     }
 }
 
-/* 3.2.32: 用户截图划线要求删除的 8 个主题; 其余 11 个保留。 */
+/* 3.2.32 + 3.2.32.1: 用户截图划线要求删除的 13 个主题; 其余 6 个保留。 */
 static NSArray<NSString *> *diSQRemovedThemes(void) {
     return @[
         @"日落", @"萤火花园", @"樱花",
         @"写轮眼·紫", @"写轮眼·红", @"写轮眼·粉",
-        @"鬼面封印", @"魔刀出鞘"
+        @"鬼面封印", @"魔刀出鞘",
+        @"须佐与夜凯", @"极光", @"荧光珊瑚", @"星云", @"冥龙锁链"
     ];
 }
 
