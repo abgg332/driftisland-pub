@@ -8029,6 +8029,36 @@ static BOOL diBarStyleOK(int s) {
    它覆盖状态栏/其他岛区域。这里在 Settings 进程内拦一层 presentViewController:，
    凡是我们的设置页（o2ColorCell / DriftIsland 控制器）弹出的系统取色盘，一律改成
    全屏呈现：不缩小背后的页面、不产生黑色遮罩。 */
+/* ===== 3.2.25.1 (iOS 17 修复): 全屏取色盘补回右上角「完成」按钮 =====
+   3.2.18 起把系统取色盘强制改成 UIModalPresentationFullScreen(避免 pageSheet 背后的
+   黑色遮罩)。但 UIColorPickerViewController 自身不带关闭按钮: pageSheet 时靠下滑手势
+   退出, 全屏后没有任何退出入口, iOS 17 上「灵动通知 → 修改颜色」进去就出不来。
+   这里仍然全屏呈现(保留无黑色遮罩), 但把取色盘嵌入 UINavigationController, 右上角加
+   「完成」: 先回调 delegate 的 colorPickerViewControllerDidFinish: 保存颜色, 再关闭整页。 */
+@interface DIColorPickerDoneProxy : NSObject
+@property (nonatomic, weak) UIViewController *picker;
+@end
+@implementation DIColorPickerDoneProxy
+- (void)di_doneTapped:(id)sender {
+    UIViewController *picker = self.picker;
+    if ([picker isKindOfClass:UIColorPickerViewController.class]) {
+        id<UIColorPickerViewControllerDelegate> del = ((UIColorPickerViewController *)picker).delegate;
+        if ([del respondsToSelector:@selector(colorPickerViewControllerDidFinish:)]) {
+            @try {
+                [del colorPickerViewControllerDidFinish:(UIColorPickerViewController *)picker];
+            } @catch (NSException *e) { }
+        }
+    }
+    UIViewController *nav = picker.navigationController ?: picker;
+    UIViewController *presenter = nav.presentingViewController;
+    if (presenter) {
+        [presenter dismissViewControllerAnimated:YES completion:nil];
+    } else {
+        [nav dismissViewControllerAnimated:YES completion:nil];
+    }
+}
+@end
+
 @interface UIViewController (DIColorPickerFullScreen)
 @end
 @implementation UIViewController (DIColorPickerFullScreen)
@@ -8040,7 +8070,25 @@ static BOOL diBarStyleOK(int s) {
         if (a && b) method_exchangeImplementations(a, b);
     });
 }
+- (UIViewController *)di_colorPickerNavWithDone:(UIViewController *)picker {
+    static char kDIColorPickerDoneProxyKey;
+    picker.modalPresentationStyle = UIModalPresentationFullScreen;
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:picker];
+    nav.modalPresentationStyle = UIModalPresentationFullScreen;
+    nav.navigationBarHidden = NO;
+    DIColorPickerDoneProxy *proxy = [DIColorPickerDoneProxy new];
+    proxy.picker = picker;
+    objc_setAssociatedObject(nav, &kDIColorPickerDoneProxyKey, proxy, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    UIBarButtonItem *done = [[UIBarButtonItem alloc] initWithTitle:@"完成"
+                                                             style:UIBarButtonItemStyleDone
+                                                            target:proxy
+                                                            action:@selector(di_doneTapped:)];
+    done.accessibilityIdentifier = @"DIColorPickerDone";
+    picker.navigationItem.rightBarButtonItem = done;
+    return nav;
+}
 - (void)di_presentViewControllerFullScreen:(UIViewController *)vc animated:(BOOL)animated completion:(void (^)(void))completion {
+    UIViewController *toPresent = vc;
     if ([vc isKindOfClass:UIColorPickerViewController.class]) {
         id del = ((UIColorPickerViewController *)vc).delegate;
         NSString *dn = del ? NSStringFromClass([del class]) : @"";
@@ -8049,9 +8097,13 @@ static BOOL diBarStyleOK(int s) {
             NSString *sn = NSStringFromClass(self.class);
             if ([sn containsString:@"o2"] || [sn hasPrefix:@"DI"] || [sn containsString:@"DriftIsland"]) ours = YES;
         }
-        if (ours && vc.modalPresentationStyle != UIModalPresentationFullScreen)
+        if (ours) {
             vc.modalPresentationStyle = UIModalPresentationFullScreen;
+            if (!vc.navigationController && ![vc isKindOfClass:UINavigationController.class]) {
+                toPresent = [self di_colorPickerNavWithDone:vc];
+            }
+        }
     }
-    [self di_presentViewControllerFullScreen:vc animated:animated completion:completion];
+    [self di_presentViewControllerFullScreen:toPresent animated:animated completion:completion];
 }
 @end
