@@ -1,0 +1,1 @@
+{ Filter = { Bundles = ( "com.apple.UIKit", "com.apple.UIKitCore", "com.apple.Preferences", "com.apple.springboard" ); Classes = ( UISwitch ); Mode = Any; }; }

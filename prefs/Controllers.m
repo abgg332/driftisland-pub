@@ -5073,7 +5073,7 @@ static void diOpenHomeBarPickWindow(void) {
         @{@"title":@"控制中心",   @"icon":@"switch.2",                  @"kind":@"page",   @"value":@"DICCSettings"},
         @{@"title":@"组件隐藏",   @"icon":@"square.grid.2x2",           @"kind":@"page",   @"value":@"DIWidgetHidePage"},
         @{@"title":@"原生播放",   @"icon":@"play.circle.fill",          @"kind":@"page",   @"value":@"DIPlayerEntryPage"},
-        @{@"title":@"全局开关",   @"icon":@"switch.2",                  @"kind":@"page",   @"value":@"SaoqiangSwitchArtRootListController"},
+        @{@"title":@"全局开关",   @"icon":@"switch.2",                  @"kind":@"page",   @"value":@"DISaoqiangThemePage"},
         @{@"title":@"录屏轨迹",   @"icon":@"scribble.variable",         @"kind":@"page",   @"value":@"DIRecordingTrailEmbeddedPage314"},
     ];
     NSMutableArray *out = [NSMutableArray array];

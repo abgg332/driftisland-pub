@@ -2,6 +2,7 @@
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <CoreFoundation/CoreFoundation.h>
+#import <dlfcn.h>
 
 /* 3.2.32.2 —— 全局开关主题页(按视频排版重做):
    两列网格卡片, 每格一个开关主题预览(原版 SaoqiangSwitchArtPrefsPreview 绘制) + 主题名,
@@ -24,20 +25,126 @@ static NSArray<NSDictionary *> *DISQThemeList(void) {
             @{@"title": @"写轮眼·绿",  @"index": @13},
             @{@"title": @"果冻",       @"index": @14},
             @{@"title": @"昼夜",       @"index": @15},
+            /* 3.2.38: 新款式「星瞳」——拇指动态赤瞳 + 轨道星河流星
+               渲染由 DISwitchFX.dylib 的款式框架接管主题索引 1（原须佐与夜凯，已从菜单删除） */
+            @{@"title": @"星瞳",       @"index": @1},
         ];
     });
     return list;
 }
 
+/* 3.2.38: 引擎在 RootHide 下通过 jbroot() 直接读/写 canonical plist:
+   <jbroot>/var/mobile/Library/Preferences/com.saoqiang.switchart.plist
+   只写 CFPreferences 在越狱环境下不一定落到该文件，所以这里按引擎同样的路径读写，
+   并同步镜像到 NSUserDefaults suite 与 CFPreferences，保证系统开关立刻读到新主题。 */
+static NSString *DISQCanonicalPrefsPath(void) {
+    static NSString *path = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSString *rel = @"/var/mobile/Library/Preferences/com.saoqiang.switchart.plist";
+        NSString *candidate = [NSBundle bundleForClass:[DISaoqiangThemePage class]].bundlePath ?: @"";
+        NSRange r = [candidate rangeOfString:@".jbroot-"];
+        if (r.location != NSNotFound) {
+            NSUInteger end = r.location;
+            while (end < candidate.length) {
+                unichar c = [candidate characterAtIndex:end];
+                if (c == '/') break;
+                end++;
+            }
+            if (end > r.location) {
+                path = [[candidate substringToIndex:end] stringByAppendingString:rel];
+            }
+        }
+        if (!path.length) path = rel;
+    });
+    return path;
+}
+
+static void DISQInstallStyleHooks(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        typedef void (*DISQInstallFn)(void);
+        DISQInstallFn fn = (DISQInstallFn)dlsym(RTLD_DEFAULT, "diFXInstallSceneHooks");
+        if (!fn) {
+            /* 设置进程若没被过滤器注入, 直接按同 jbroot 根路径 load 自己的款式 dylib */
+            NSString *bundlePath = [NSBundle bundleForClass:[DISaoqiangThemePage class]].bundlePath ?: @"";
+            NSRange r = [bundlePath rangeOfString:@".jbroot-"];
+            NSString *root = @"";
+            if (r.location != NSNotFound) {
+                NSUInteger end = r.location;
+                while (end < bundlePath.length) {
+                    unichar c = [bundlePath characterAtIndex:end];
+                    if (c == '/') break;
+                    end++;
+                }
+                if (end > r.location) root = [bundlePath substringToIndex:end];
+            }
+            if (!root.length) root = [bundlePath stringByDeletingLastPathComponent]; /* 兜底同层 */
+            NSString *fxPath = [root stringByAppendingPathComponent:
+                @"Library/MobileSubstrate/DynamicLibraries/DISwitchFX.dylib"];
+            if (![[NSFileManager defaultManager] fileExistsAtPath:fxPath]) {
+                /* jbroot 目录层级: <bundle>/../.. 不是安装根, 尝试向上取 .jbroot-* 前缀之外的常规路径 */
+                fxPath = @"/var/jb/Library/MobileSubstrate/DynamicLibraries/DISwitchFX.dylib";
+            }
+            void *h = dlopen(fxPath.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
+            if (!h) h = dlopen("/Library/MobileSubstrate/DynamicLibraries/DISwitchFX.dylib", RTLD_NOW | RTLD_GLOBAL);
+            if (h) fn = (DISQInstallFn)dlsym(RTLD_DEFAULT, "diFXInstallSceneHooks");
+            if (!fn) fn = (DISQInstallFn)dlsym(h, "diFXInstallSceneHooks");
+        }
+        if (fn) {
+            @try { fn(); } @catch (NSException *e) { }
+        }
+    });
+}
+
+static NSDictionary *DISQReadPrefsDict(void) {
+    NSDictionary *dict = nil;
+    @try {
+        NSData *data = [NSData dataWithContentsOfFile:DISQCanonicalPrefsPath()];
+        if (data.length) {
+            id pl = [NSPropertyListSerialization propertyListWithData:data
+                                                              options:NSPropertyListImmutable
+                                                               format:NULL error:NULL];
+            if ([pl isKindOfClass:[NSDictionary class]]) dict = pl;
+        }
+    } @catch (NSException *e) { }
+    if (!dict) {
+        NSUserDefaults *d = [[NSUserDefaults alloc] initWithSuiteName:kDISQDomain];
+        id s = [d persistentDomainForName:kDISQDomain];
+        if ([s isKindOfClass:[NSDictionary class]]) dict = s;
+    }
+    return dict;
+}
+
 static NSInteger DISQReadTheme(void) {
-    CFPreferencesAppSynchronize((__bridge CFStringRef)kDISQDomain);
-    id v = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)kDISQThemeKey,
-                                                       (__bridge CFStringRef)kDISQDomain));
+    id v = DISQReadPrefsDict()[kDISQThemeKey];
     if ([v respondsToSelector:@selector(integerValue)]) return [v integerValue];
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kDISQDomain);
+    id cv = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)kDISQThemeKey,
+                                                       (__bridge CFStringRef)kDISQDomain));
+    if ([cv respondsToSelector:@selector(integerValue)]) return [cv integerValue];
     return 0;
 }
 
 static void DISQWriteTheme(NSInteger idx) {
+    NSString *path = DISQCanonicalPrefsPath();
+    NSMutableDictionary *dict = [DISQReadPrefsDict() mutableCopy] ?: [NSMutableDictionary dictionary];
+    dict[kDISQThemeKey] = @(idx);
+    @try {
+        NSData *out = [NSPropertyListSerialization dataWithPropertyList:dict
+                                                                 format:NSPropertyListBinaryFormat_v1_0
+                                                                options:0 error:NULL];
+        if (out) {
+            [[NSFileManager defaultManager] createDirectoryAtPath:[path stringByDeletingLastPathComponent]
+                                      withIntermediateDirectories:YES attributes:nil error:NULL];
+            [out writeToFile:path options:NSDataWritingAtomic error:NULL];
+        }
+    } @catch (NSException *e) { }
+    @try {
+        NSUserDefaults *d = [[NSUserDefaults alloc] initWithSuiteName:kDISQDomain];
+        [d setPersistentDomain:dict forName:kDISQDomain];
+        [d synchronize];
+    } @catch (NSException *e) { }
     CFPreferencesSetAppValue((__bridge CFStringRef)kDISQThemeKey,
                              (__bridge CFPropertyListRef)@(idx),
                              (__bridge CFStringRef)kDISQDomain);
@@ -173,6 +280,7 @@ static void DISQWriteTheme(NSInteger idx) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
+    DISQInstallStyleHooks();
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
     self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
@@ -225,6 +333,13 @@ static void DISQWriteTheme(NSInteger idx) {
            forControlEvents:UIControlEventTouchUpInside];
             [row addArrangedSubview:card];
             [cards addObject:card];
+        }
+        /* 奇数张卡片时补一个透明占位，保证最后一张仍占半行宽度 */
+        if (MIN(i + 2, themes.count) - i == 1) {
+            UIView *pad = [[UIView alloc] initWithFrame:CGRectZero];
+            pad.backgroundColor = [UIColor clearColor];
+            pad.translatesAutoresizingMaskIntoConstraints = NO;
+            [row addArrangedSubview:pad];
         }
         [row.heightAnchor constraintEqualToConstant:146.0].active = YES;
         [root addArrangedSubview:row];
