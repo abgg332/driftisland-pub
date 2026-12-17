@@ -6488,9 +6488,14 @@ static UIWindow *gEnhShadowWin = nil;
 - (void)diPickIslandColor:(PSSpecifier *)sp;
 - (int)diIslandColorMode;
 - (id)diIslandVal:(NSString *)key;
+- (id)readFrameName:(PSSpecifier *)sp;   /* 3.2.49: 展开帧率素材名(animFolder) */
 @end
 
 @implementation DILyricsIslandSettings
+/* 3.2.49: 展开帧率素材名 —— 与 DIExpandDefinePage 原实现一致, 读 animFolder */
+- (id)readFrameName:(PSSpecifier *)sp {
+    return [self folderNameForKey:@"animFolder"];
+}
 - (NSArray *)buildSpecifiers {
     NSMutableArray *specs = [NSMutableArray array];
     /* 左侧专辑 */
@@ -6531,6 +6536,20 @@ static UIWindow *gEnhShadowWin = nil;
     [specs addObject:[self switchSpec:@"反向旋转" key:@"maskRotateReverse" def:@NO]];
     [specs addObject:[self numSlider:@"旋转速度" key:@"maskRotateSpeed" def:45 mn:0 mx:360]];
     /* Island beat/particle controls retired in 3.0.108; original mask controls above remain. */
+
+    /* 3.2.49: 恢复「歌词位置」独立页原先在上方的「帧率」组(animFPS 等,
+       控制展开素材的帧率加载)。3.2.48 搬歌词位置时只搬了下半组、并删了独立页入口,
+       导致这组参数彻底失去入口; 现在并入遮罩专辑页、紧贴歌词位置组上方保留。 */
+    [specs addObject:[self groupSpec:@"帧率" footer:nil]];
+    [specs addObject:[self switchSpec:@"音频开关" key:@"spectrumOn" def:@NO]];
+    [specs addObject:[self switchSpec:@"帧率开关" key:@"materialOn" def:@YES]];
+    [specs addObject:[self numSlider:@"帧率速度" key:@"animFPS" def:50 mn:10 mx:200]];
+    [specs addObject:[self numSlider:@"素材大小" key:@"animScaleAdj" def:0 mn:-20 mx:20]];
+    [specs addObject:[self numSlider:@"左右偏移" key:@"animOffsetX3" def:0 mn:-50 mx:50]];
+    [specs addObject:[self numSlider:@"上下偏移" key:@"animOffsetY3" def:0 mn:-50 mx:50]];
+    PSSpecifier *frameRow = [PSSpecifier preferenceSpecifierNamed:@"素材名称" target:self
+        set:NULL get:@selector(readFrameName:) detail:[DIFrameFolders class] cell:PSLinkCell edit:nil];
+    [specs addObject:frameRow];
 
     /* 3.2.48: 歌词位置功能从原「歌词位置」独立页整段搬到这里(遮罩专辑页下面),
        参数键/默认值/范围保持现状不变; 独立页入口已删除, 不再有重复。 */

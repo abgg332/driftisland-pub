@@ -202,7 +202,6 @@ static UIColor *DISGColor(unsigned hex) {
 @property (nonatomic, strong) UILabel *themeNote;
 @property (nonatomic, assign) NSInteger themeIndex;
 @property (nonatomic, assign) BOOL previewOn;
-- (void)previewThemeAtIndex:(NSInteger)idx;
 @end
 
 @implementation DISaoqiangGlobalSwitchPage
@@ -512,59 +511,30 @@ static UIColor *DISGColor(unsigned hex) {
 
 - (void)rebuildThemeMenu {
     __weak typeof(self) weakSelf = self;
-    NSMutableArray<UIMenuElement *> *entries = [NSMutableArray array];
+    NSMutableArray<UIMenuElement *> *actions = [NSMutableArray array];
     for (NSDictionary *d in DISGThemeList()) {
         NSInteger idx = [d[@"index"] integerValue];
         NSString *name = d[@"title"];
 
-        /* 3.2.48: 每套主题名后加「预览」入口 —— 子菜单里两项:
-           ① 预览(只把上方预览控件临时切到该主题, 不写 builtinTheme、不动系统开关);
-           ② 应用(写 builtinTheme, 立即应用到系统开关)。 */
-        UIAction *previewAction = [UIAction actionWithTitle:@"预览"
-                                                      image:nil
-                                                 identifier:nil
-                                                    handler:^(__kindof UIAction *action) {
-            DISaoqiangGlobalSwitchPage *ss = weakSelf;
-            if (!ss) return;
-            [ss previewThemeAtIndex:idx];
-        }];
-        UIAction *applyAction = [UIAction actionWithTitle:@"应用"
-                                                    image:nil
-                                               identifier:nil
-                                                  handler:^(__kindof UIAction *action) {
+        /* 3.2.49: 回到原来的扁平菜单 —— 主题名后面直接带一个「预览」标注,
+           点一下即应用该主题并实时刷新上方预览。不再用「预览/应用」子菜单(多此一举)。 */
+        NSString *title = [NSString stringWithFormat:@"%@    预览", name];
+        UIAction *a = [UIAction actionWithTitle:title
+                                          image:nil
+                                     identifier:nil
+                                        handler:^(__kindof UIAction *action) {
             DISaoqiangGlobalSwitchPage *ss = weakSelf;
             if (!ss) return;
             ss.themeIndex = idx;
             [ss rewriteTheme];
             [ss reloadPreview];
         }];
-        if (idx == self.themeIndex) applyAction.state = UIMenuElementStateOn;
-        UIMenu *sub = [UIMenu menuWithTitle:name children:@[previewAction, applyAction]];
-        [entries addObject:sub];
+        if (idx == self.themeIndex) a.state = UIMenuElementStateOn;
+        [actions addObject:a];
     }
-    self.themeButton.menu = [UIMenu menuWithTitle:@"" children:entries];
+    self.themeButton.menu = [UIMenu menuWithTitle:@"" children:actions];
     self.themeButton.showsMenuAsPrimaryAction = YES;
     [self updateThemeButton];
-}
-
-/* 3.2.48: 只预览指定主题 —— 用完整偏好快照覆盖 builtinTheme 为预览索引,
-   只喂给上方原版预览控件, 不写偏好、不改 self.themeIndex、不动系统开关。 */
-- (void)previewThemeAtIndex:(NSInteger)idx {
-    if (!self.previewView) return;
-    SEL applySel = NSSelectorFromString(@"saoqiang_switchart_applyPreferences:");
-    if ([self.previewView respondsToSelector:applySel]) {
-        NSMutableDictionary *dict = [NSMutableDictionary dictionaryWithDictionary:DISGReadPrefsDict() ?: @{}];
-        dict[@"builtinTheme"] = @(idx);
-        if (!dict[@"animate"]) dict[@"animate"] = @YES;
-        if (!dict[@"rotate"]) dict[@"rotate"] = @YES;
-        if (!dict[@"rotationSeconds"]) dict[@"rotationSeconds"] = @2.4;
-        ((void (*)(id, SEL, id))objc_msgSend)(self.previewView, applySel, dict);
-    }
-    [self setPreviewOn:self.previewOn animated:NO];
-    SEL playSel = NSSelectorFromString(@"saoqiang_switchart_setPlaying:");
-    if ([self.previewView respondsToSelector:playSel]) {
-        ((void (*)(id, SEL, BOOL))objc_msgSend)(self.previewView, playSel, YES);
-    }
 }
 
 - (void)rewriteTheme {
