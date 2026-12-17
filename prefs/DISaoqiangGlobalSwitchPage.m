@@ -16,13 +16,31 @@ static NSArray<NSDictionary *> *DISGThemeList(void) {
     static NSArray<NSDictionary *> *list = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
+        /* 3.2.47: 恢复骚强原版全部 19 套内置素材主题。
+           索引与 dylib 的 themeNames 数组顺序严格一致(已用 3.2.43 的 6 个既有映射逐项校验):
+           0 鸦群与白鸽 / 1 须佐与夜凯 / 2 彩虹云 / 3 极光 / 4 日落 / 5 萤火花园 / 6 荧光珊瑚 /
+           7 樱花 / 8 星云 / 9 写轮眼·紫 / 10 写轮眼·蓝 / 11 写轮眼·红 / 12 写轮眼·粉 /
+           13 写轮眼·绿 / 14 果冻 / 15 昼夜 / 16 鬼面封印 / 17 魔刀出鞘 / 18 冥龙锁链。 */
         list = @[
             @{@"title": @"鸦群与白鸽", @"index": @0},
+            @{@"title": @"须佐与夜凯", @"index": @1},
             @{@"title": @"彩虹云",     @"index": @2},
+            @{@"title": @"极光",       @"index": @3},
+            @{@"title": @"日落",       @"index": @4},
+            @{@"title": @"萤火花园",   @"index": @5},
+            @{@"title": @"荧光珊瑚",   @"index": @6},
+            @{@"title": @"樱花",       @"index": @7},
+            @{@"title": @"星云",       @"index": @8},
+            @{@"title": @"写轮眼·紫",  @"index": @9},
             @{@"title": @"写轮眼·蓝",  @"index": @10},
+            @{@"title": @"写轮眼·红",  @"index": @11},
+            @{@"title": @"写轮眼·粉",  @"index": @12},
             @{@"title": @"写轮眼·绿",  @"index": @13},
             @{@"title": @"果冻",       @"index": @14},
             @{@"title": @"昼夜",       @"index": @15},
+            @{@"title": @"鬼面封印",   @"index": @16},
+            @{@"title": @"魔刀出鞘",   @"index": @17},
+            @{@"title": @"冥龙锁链",   @"index": @18},
         ];
     });
     return list;
