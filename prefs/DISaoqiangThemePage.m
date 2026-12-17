@@ -25,9 +25,9 @@ static NSArray<NSDictionary *> *DISQThemeList(void) {
             @{@"title": @"写轮眼·绿",  @"index": @13},
             @{@"title": @"果冻",       @"index": @14},
             @{@"title": @"昼夜",       @"index": @15},
-            /* 3.2.38: 新款式「星瞳」——拇指动态赤瞳 + 轨道星河流星
+            /* 3.2.39: 新款式「粒子昼夜开关」——深夜星点/晨光浮尘轨道 + 像素弯月/点阵太阳拇指
                渲染由 DISwitchFX.dylib 的款式框架接管主题索引 1（原须佐与夜凯，已从菜单删除） */
-            @{@"title": @"星瞳",       @"index": @1},
+            @{@"title": @"粒子昼夜开关", @"index": @1},
         ];
     });
     return list;
@@ -37,25 +37,45 @@ static NSArray<NSDictionary *> *DISQThemeList(void) {
    <jbroot>/var/mobile/Library/Preferences/com.saoqiang.switchart.plist
    只写 CFPreferences 在越狱环境下不一定落到该文件，所以这里按引擎同样的路径读写，
    并同步镜像到 NSUserDefaults suite 与 CFPreferences，保证系统开关立刻读到新主题。 */
+/* 3.2.39: 统一按 DriftIslandPrefs.bundle 反推安装根(兼容 rootless /var/jb 与 RootHide .jbroot-*) */
+static NSString *DISQInstallRootPath(void) {
+    static NSString *root = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSString *bundlePath = [NSBundle bundleForClass:[DISaoqiangThemePage class]].bundlePath ?: @"";
+        NSRange r = [bundlePath rangeOfString:@".jbroot-"];
+        if (r.location != NSNotFound) {
+            NSUInteger end = r.location;
+            while (end < bundlePath.length) {
+                unichar c = [bundlePath characterAtIndex:end];
+                if (c == '/') break;
+                end++;
+            }
+            if (end > r.location) root = [bundlePath substringToIndex:end];
+        }
+        if (!root.length && bundlePath.length) {
+            /* <root>/Library/PreferenceBundles/DriftIslandPrefs.bundle -> 上溯三级 */
+            NSString *p = bundlePath;
+            for (int i = 0; i < 3; i++) p = [p stringByDeletingLastPathComponent];
+            if (p.length && ![p isEqualToString:@"/"] && ![p hasSuffix:@"PreferenceBundles"]) root = p;
+        }
+        if (!root.length) root = @"";
+    });
+    return root;
+}
+
 static NSString *DISQCanonicalPrefsPath(void) {
     static NSString *path = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         NSString *rel = @"/var/mobile/Library/Preferences/com.saoqiang.switchart.plist";
-        NSString *candidate = [NSBundle bundleForClass:[DISaoqiangThemePage class]].bundlePath ?: @"";
-        NSRange r = [candidate rangeOfString:@".jbroot-"];
-        if (r.location != NSNotFound) {
-            NSUInteger end = r.location;
-            while (end < candidate.length) {
-                unichar c = [candidate characterAtIndex:end];
-                if (c == '/') break;
-                end++;
-            }
-            if (end > r.location) {
-                path = [[candidate substringToIndex:end] stringByAppendingString:rel];
-            }
+        NSString *root = DISQInstallRootPath();
+        path = root.length ? [root stringByAppendingString:rel] : rel;
+        if (![[NSFileManager defaultManager] fileExistsAtPath:path]) {
+            /* 根路径推断不成立时再退回 /var/jb 与默认相对路径 */
+            NSString *alt = [@"/var/jb" stringByAppendingString:rel];
+            if ([[NSFileManager defaultManager] fileExistsAtPath:alt]) path = alt;
         }
-        if (!path.length) path = rel;
     });
     return path;
 }
@@ -66,28 +86,19 @@ static void DISQInstallStyleHooks(void) {
         typedef void (*DISQInstallFn)(void);
         DISQInstallFn fn = (DISQInstallFn)dlsym(RTLD_DEFAULT, "diFXInstallSceneHooks");
         if (!fn) {
-            /* 设置进程若没被过滤器注入, 直接按同 jbroot 根路径 load 自己的款式 dylib */
-            NSString *bundlePath = [NSBundle bundleForClass:[DISaoqiangThemePage class]].bundlePath ?: @"";
-            NSRange r = [bundlePath rangeOfString:@".jbroot-"];
-            NSString *root = @"";
-            if (r.location != NSNotFound) {
-                NSUInteger end = r.location;
-                while (end < bundlePath.length) {
-                    unichar c = [bundlePath characterAtIndex:end];
-                    if (c == '/') break;
-                    end++;
-                }
-                if (end > r.location) root = [bundlePath substringToIndex:end];
+            /* 设置进程若没被过滤器注入, 按安装根直接 load 自己的款式 dylib */
+            NSArray<NSString *> *candidates = @[
+                [DISQInstallRootPath() stringByAppendingPathComponent:
+                    @"Library/MobileSubstrate/DynamicLibraries/DISwitchFX.dylib"] ?: @"",
+                @"/var/jb/Library/MobileSubstrate/DynamicLibraries/DISwitchFX.dylib",
+                @"/Library/MobileSubstrate/DynamicLibraries/DISwitchFX.dylib"
+            ];
+            void *h = NULL;
+            for (NSString *fxPath in candidates) {
+                if (!fxPath.length) continue;
+                h = dlopen(fxPath.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
+                if (h) break;
             }
-            if (!root.length) root = [bundlePath stringByDeletingLastPathComponent]; /* 兜底同层 */
-            NSString *fxPath = [root stringByAppendingPathComponent:
-                @"Library/MobileSubstrate/DynamicLibraries/DISwitchFX.dylib"];
-            if (![[NSFileManager defaultManager] fileExistsAtPath:fxPath]) {
-                /* jbroot 目录层级: <bundle>/../.. 不是安装根, 尝试向上取 .jbroot-* 前缀之外的常规路径 */
-                fxPath = @"/var/jb/Library/MobileSubstrate/DynamicLibraries/DISwitchFX.dylib";
-            }
-            void *h = dlopen(fxPath.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
-            if (!h) h = dlopen("/Library/MobileSubstrate/DynamicLibraries/DISwitchFX.dylib", RTLD_NOW | RTLD_GLOBAL);
             if (h) fn = (DISQInstallFn)dlsym(RTLD_DEFAULT, "diFXInstallSceneHooks");
             if (!fn) fn = (DISQInstallFn)dlsym(h, "diFXInstallSceneHooks");
         }
@@ -162,7 +173,10 @@ static void DISQWriteTheme(NSInteger idx) {
 @property (nonatomic, strong) UILabel *titleLabel;
 @property (nonatomic, strong) UILabel *usingLabel;
 @property (nonatomic, strong) UIImageView *checkView;
+@property (nonatomic, assign) BOOL diPreviewOn;
+@property (nonatomic, assign) BOOL diPreviewIsCustom;
 - (instancetype)initWithTitle:(NSString *)title index:(NSInteger)index;
+- (void)di_applyPreviewOn:(BOOL)on animated:(BOOL)animated;
 @end
 
 @implementation DISQThemeCard
@@ -176,29 +190,47 @@ static void DISQWriteTheme(NSInteger idx) {
     self.layer.cornerCurve = kCACornerCurveContinuous;
     self.clipsToBounds = YES;
 
-    /* 原版预览视图: 传入独立偏好字典即可绘制指定主题 */
-    Class pvCls = NSClassFromString(@"SaoqiangSwitchArtPrefsPreview");
-    if (pvCls) {
-        UIView *pv = [[pvCls alloc] initWithFrame:CGRectMake(0.0, 0.0, 290.0, 132.0)];
-        if (pv) {
-            pv.backgroundColor = [UIColor clearColor];
-            pv.userInteractionEnabled = NO;
-            SEL applySel = NSSelectorFromString(@"saoqiang_switchart_applyPreferences:");
-            if ([pv respondsToSelector:applySel]) {
-                NSDictionary *dict = @{
-                    @"builtinTheme": @(index),
-                    @"animate": @YES,
-                    @"rotate": @YES,
-                    @"rotationSeconds": @4.8
-                };
-                ((void (*)(id, SEL, id))objc_msgSend)(pv, applySel, dict);
+    /* 3.2.39: 粒子昼夜开关(索引 1) 用 DISwitchFX 导出接口直接创建与系统开关同一渲染器的预览视图，
+       保证卡片动态与实机显示完全一致；其余主题沿用原版 SaoqiangSwitchArtPrefsPreview。 */
+    _diPreviewOn = YES;
+    UIView *pv = nil;
+    if (index == 1) {
+        typedef UIView *(*DIFXCreatePreviewFn)(CGRect, long);
+        DIFXCreatePreviewFn createFn = (DIFXCreatePreviewFn)dlsym(RTLD_DEFAULT, "diFXCreatePreviewView");
+        if (createFn) {
+            pv = createFn(CGRectMake(0.0, 0.0, 290.0, 132.0), (long)index);
+            if (pv) _diPreviewIsCustom = YES;
+        }
+    }
+    if (pv) {
+        pv.backgroundColor = [UIColor clearColor];
+        pv.userInteractionEnabled = NO;
+        _previewView = pv;
+        [self addSubview:pv];
+    } else {
+        Class pvCls = NSClassFromString(@"SaoqiangSwitchArtPrefsPreview");
+        if (pvCls) {
+            UIView *orig = [[pvCls alloc] initWithFrame:CGRectMake(0.0, 0.0, 290.0, 132.0)];
+            if (orig) {
+                orig.backgroundColor = [UIColor clearColor];
+                orig.userInteractionEnabled = NO;
+                SEL applySel = NSSelectorFromString(@"saoqiang_switchart_applyPreferences:");
+                if ([orig respondsToSelector:applySel]) {
+                    NSDictionary *dict = @{
+                        @"builtinTheme": @(index),
+                        @"animate": @YES,
+                        @"rotate": @YES,
+                        @"rotationSeconds": @4.8
+                    };
+                    ((void (*)(id, SEL, id))objc_msgSend)(orig, applySel, dict);
+                }
+                SEL setOnSel = NSSelectorFromString(@"saoqiang_switchart_setOn:animated:");
+                if ([orig respondsToSelector:setOnSel]) {
+                    ((void (*)(id, SEL, BOOL, BOOL))objc_msgSend)(orig, setOnSel, YES, NO);
+                }
+                _previewView = orig;
+                [self addSubview:orig];
             }
-            SEL setOnSel = NSSelectorFromString(@"saoqiang_switchart_setOn:animated:");
-            if ([pv respondsToSelector:setOnSel]) {
-                ((void (*)(id, SEL, BOOL, BOOL))objc_msgSend)(pv, setOnSel, YES, NO);
-            }
-            _previewView = pv;
-            [self addSubview:pv];
         }
     }
 
@@ -229,6 +261,21 @@ static void DISQWriteTheme(NSInteger idx) {
     self.accessibilityLabel = title;
     self.accessibilityTraits = UIAccessibilityTraitButton;
     return self;
+}
+
+- (void)di_applyPreviewOn:(BOOL)on animated:(BOOL)animated {
+    _diPreviewOn = on;
+    if (self.diPreviewIsCustom) {
+        typedef void (*DIFXPreviewSetOnFn)(UIView *, BOOL, BOOL);
+        DIFXPreviewSetOnFn fn = (DIFXPreviewSetOnFn)dlsym(RTLD_DEFAULT, "diFXPreviewSetOn");
+        if (fn) fn(self.previewView, on, animated);
+        return;
+    }
+    if (!self.previewView) return;
+    SEL setOnSel = NSSelectorFromString(@"saoqiang_switchart_setOn:animated:");
+    if ([self.previewView respondsToSelector:setOnSel]) {
+        ((void (*)(id, SEL, BOOL, BOOL))objc_msgSend)(self.previewView, setOnSel, on, animated);
+    }
 }
 
 - (void)setDiSelected:(BOOL)sel {
@@ -381,10 +428,27 @@ static void DISQWriteTheme(NSInteger idx) {
 
 - (void)di_cardTapped:(DISQThemeCard *)card {
     NSInteger idx = card.themeIndex;
-    if (idx == self.currentTheme) return;
-    self.currentTheme = idx;
-    DISQWriteTheme(idx);
-    [self di_refreshSelectionAnimated:YES];
+    BOOL selecting = (idx != self.currentTheme);
+    if (selecting) {
+        /* 点击未选中的卡片: 立即确定该主题并写入引擎, 然后播放一次「关 -> 开」动态确认 */
+        self.currentTheme = idx;
+        DISQWriteTheme(idx);
+        [self di_refreshSelectionAnimated:YES];
+        [card di_applyPreviewOn:NO animated:NO];
+        __weak typeof(self) weakSelf = self;
+        __weak DISQThemeCard *weakCard = card;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            DISQThemeCard *strongCard = weakCard;
+            if (!strongSelf || !strongCard) return;
+            if (strongSelf.currentTheme != strongCard.themeIndex) return;
+            if (!strongCard.diPreviewOn) [strongCard di_applyPreviewOn:YES animated:YES];
+        });
+    } else {
+        /* 继续点击当前卡片: 在打开 / 关闭两种状态之间切换, 分别预览两个状态 */
+        [card di_applyPreviewOn:!card.diPreviewOn animated:YES];
+    }
     /* 轻微反馈 */
     [UIView animateWithDuration:0.10 animations:^{
         card.transform = CGAffineTransformMakeScale(0.96, 0.96);
