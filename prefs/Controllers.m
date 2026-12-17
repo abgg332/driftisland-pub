@@ -4865,7 +4865,8 @@ static void diOpenHomeBarPickWindow(void) {
             if ([self diLoadNotifyFXBundle]) cls = NSClassFromString(cn);
         }
         /* 3.2.29: 全局开关走内嵌骚强原版设置页 bundle —— 类在外部 bundle 里, 先 load 再找 */
-        if ([cn isEqualToString:@"SaoqiangSwitchArtRootListController"]) {
+        if ([cn isEqualToString:@"SaoqiangSwitchArtRootListController"] ||
+            [cn isEqualToString:@"DISaoqiangGlobalSwitchPage"]) {
             if (!cls) { if ([self diLoadSaoqiangPrefsBundle]) cls = NSClassFromString(cn); }
             /* 3.2.30: 无论类从何而来, 进入前确保定制补丁已安装 */
             if (cls) [DISaoqiangPatch installIfNeeded];
@@ -5014,10 +5015,9 @@ static void diOpenHomeBarPickWindow(void) {
 }
 
 - (PSSpecifier *)saoqiangSwitchSpec:(NSString *)name {
-    /* 复用 pageSpec 按钮形态, 指向外部 bundle 的控制器类名;
-       diOpenPage 找不到类时会自动 load 内嵌 bundle。 */
-    PSSpecifier *s = [self pageSpec:name cls:NSClassFromString(@"SaoqiangSwitchArtRootListController") ?: [NSObject class]];
-    [s setProperty:@"SaoqiangSwitchArtRootListController" forKey:@"diPageCls"];
+    /* 3.2.42: 全局开关改用本 bundle 里的浅色页面(删顶部文案/删自定义素材区)。 */
+    PSSpecifier *s = [self pageSpec:name cls:NSClassFromString(@"DISaoqiangGlobalSwitchPage") ?: [NSObject class]];
+    [s setProperty:@"DISaoqiangGlobalSwitchPage" forKey:@"diPageCls"];
     return s;
 }
 
@@ -5066,7 +5066,7 @@ static void diOpenHomeBarPickWindow(void) {
         @{@"title":@"控制中心",   @"icon":@"switch.2",                  @"kind":@"page",   @"value":@"DICCSettings"},
         @{@"title":@"组件隐藏",   @"icon":@"square.grid.2x2",           @"kind":@"page",   @"value":@"DIWidgetHidePage"},
         @{@"title":@"原生播放",   @"icon":@"play.circle.fill",          @"kind":@"page",   @"value":@"DIPlayerEntryPage"},
-        @{@"title":@"全局开关",   @"icon":@"switch.2",                  @"kind":@"page",   @"value":@"SaoqiangSwitchArtRootListController"},
+        @{@"title":@"全局开关",   @"icon":@"switch.2",                  @"kind":@"page",   @"value":@"DISaoqiangGlobalSwitchPage"},
         @{@"title":@"录屏轨迹",   @"icon":@"scribble.variable",         @"kind":@"page",   @"value":@"DIRecordingTrailEmbeddedPage314"},
     ];
     NSMutableArray *out = [NSMutableArray array];
