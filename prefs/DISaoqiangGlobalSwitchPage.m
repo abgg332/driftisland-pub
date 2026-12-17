@@ -193,6 +193,18 @@ static UIColor *DISGColor(unsigned hex) {
                            alpha:1.0];
 }
 
+/* 3.2.51: 1x1 全透明图, 配合 NSTextAttachment.bounds 作菜单里的精确占位宽度,
+   把每一行的缩略图推到同一条右边界上 */
+static UIImage *DISGClearImage(void) {
+    static UIImage *img = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(1, 1)];
+        img = [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) { }];
+    });
+    return img;
+}
+
 @interface DISaoqiangGlobalSwitchPage ()
 @property (nonatomic, strong) UIView *previewView;
 @property (nonatomic, strong) UISwitch *enabledSwitch;
@@ -269,6 +281,8 @@ static UIColor *DISGColor(unsigned hex) {
     [stack addArrangedSubview:[self buildThemeCard]];
 
     [self reloadPreview];
+    /* 3.2.51: 页面一加载就并发渲染全部主题缩略图, 打开主题菜单时图已全部到位 */
+    [self generateThemeThumbs];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -288,7 +302,8 @@ static UIColor *DISGColor(unsigned hex) {
     if (self.previewView && [self.previewView respondsToSelector:playSel]) {
         ((void (*)(id, SEL, BOOL))objc_msgSend)(self.previewView, playSel, YES);
     }
-    /* 3.2.50: 用原版渲染器离屏生成每套主题的开关缩略图, 生成后刷新主题菜单(图一效果) */
+    /* 3.2.50: 用原版渲染器离屏生成每套主题的开关缩略图, 生成后刷新主题菜单(图一效果);
+       3.2.51 起页面加载时就并发渲染好, 这里只兜底(已生成会直接 return) */
     [self generateThemeThumbs];
 }
 
@@ -516,6 +531,14 @@ static UIColor *DISGColor(unsigned hex) {
 - (void)rebuildThemeMenu {
     __weak typeof(self) weakSelf = self;
     NSMutableArray<UIMenuElement *> *actions = [NSMutableArray array];
+    /* 3.2.51: 统一右对齐 —— 先量出最长主题名的宽度, 短名字用透明占位附件补齐,
+       这样每一行的缩略图都落在同一条右边界上(不再跟着文字长短左右浮动)。 */
+    UIFont *measureFont = [UIFont systemFontOfSize:17.0 weight:UIFontWeightRegular];
+    CGFloat maxTitleW = 0.0;
+    for (NSDictionary *d in DISGThemeList()) {
+        CGFloat w = [d[@"title"] sizeWithAttributes:@{NSFontAttributeName: measureFont}].width;
+        if (w > maxTitleW) maxTitleW = w;
+    }
     for (NSDictionary *d in DISGThemeList()) {
         NSInteger idx = [d[@"index"] integerValue];
         NSString *name = d[@"title"];
@@ -534,10 +557,23 @@ static UIColor *DISGColor(unsigned hex) {
             [ss reloadPreview];
         }];
         if (thumb) {
-            /* 把缩略图拼到主题名"后面"(富文本附件), 还原图一右置小图布局。
-               KVC 设置 attributedTitle 并 @try 保护: iOS 15+ 生效, 老系统降级为左侧 image。 */
-            NSMutableAttributedString *rich = [[NSMutableAttributedString alloc] initWithString:name];
-            [rich appendAttributedString:[[NSAttributedString alloc] initWithString:@"  "]];
+            /* 把缩略图拼到主题名"后面"(富文本附件), 右侧对齐: 名字 + 透明占位补到最长名宽度
+               + 固定间距 + 缩略图。KVC 设置 attributedTitle 并 @try 保护: iOS 15+ 生效,
+               老系统降级为左侧 image。 */
+            NSMutableAttributedString *rich = [[NSMutableAttributedString alloc] initWithString:name
+                attributes:@{NSFontAttributeName: measureFont}];
+            CGFloat nameW = [name sizeWithAttributes:@{NSFontAttributeName: measureFont}].width;
+            CGFloat padW = MAX(0.0, maxTitleW - nameW);
+            if (padW > 0.5) {
+                NSTextAttachment *pad = [NSTextAttachment new];
+                pad.image = DISGClearImage();
+                pad.bounds = CGRectMake(0, 0, padW, 20);
+                [rich appendAttributedString:[NSAttributedString attributedStringWithAttachment:pad]];
+            }
+            NSTextAttachment *gap = [NSTextAttachment new];
+            gap.image = DISGClearImage();
+            gap.bounds = CGRectMake(0, 0, 8, 20);
+            [rich appendAttributedString:[NSAttributedString attributedStringWithAttachment:gap]];
             NSTextAttachment *attachment = [NSTextAttachment new];
             attachment.image = thumb;
             attachment.bounds = CGRectMake(0, -4, 36, 20);
@@ -559,57 +595,62 @@ static UIColor *DISGColor(unsigned hex) {
     [self updateThemeButton];
 }
 
-/* 3.2.50: 用原版预览控件(SaoqiangSwitchArtPrefsPreview)逐个主题离屏渲染开关缩略图。
-   与主预览是同一套渲染器, 缩略图外观与原版设置页一致(图一)。素材加载异步, 故延迟截图。 */
+/* 3.2.50/3.2.51: 用原版预览控件(SaoqiangSwitchArtPrefsPreview)离屏渲染开关缩略图。
+   与主预览是同一套渲染器, 缩略图外观与原版设置页一致(图一)。
+   3.2.51: 全部 13 套一次性并发渲染, 等一个统一延时后批量截图、一次刷新菜单 ——
+   不再逐个渲染慢慢一个个冒出来。 */
 - (void)generateThemeThumbs {
     if (self.themeThumbs) return;
     self.themeThumbs = [NSMutableDictionary dictionary];
     Class pvCls = NSClassFromString(@"SaoqiangSwitchArtPrefsPreview");
     if (!pvCls) return;
-    [self renderThumbForPosition:0 ofClass:pvCls];
-}
 
-- (void)renderThumbForPosition:(NSInteger)pos ofClass:(Class)pvCls {
     NSArray<NSDictionary *> *themes = DISGThemeList();
-    if (pos >= (NSInteger)themes.count) {
-        [self rebuildThemeMenu];
-        return;
-    }
-    NSInteger idx = [themes[(NSUInteger)pos][@"index"] integerValue];
+    NSMutableArray<UIView *> *views = [NSMutableArray arrayWithCapacity:themes.count];
+    NSMutableArray<NSNumber *> *indices = [NSMutableArray arrayWithCapacity:themes.count];
+    NSDictionary *currentPrefs = DISGReadPrefsDict() ?: @{};
+    for (NSDictionary *d in themes) {
+        NSInteger idx = [d[@"index"] integerValue];
+        UIView *pv = [[pvCls alloc] initWithFrame:CGRectMake(-2000, -2000, 120, 60)];
+        pv.backgroundColor = [UIColor clearColor];
+        [self.view addSubview:pv];
 
-    UIView *pv = [[pvCls alloc] initWithFrame:CGRectMake(-2000, -2000, 120, 60)];
-    pv.backgroundColor = [UIColor clearColor];
-    [self.view addSubview:pv];
+        NSMutableDictionary *dict = [NSMutableDictionary dictionaryWithDictionary:currentPrefs];
+        dict[@"builtinTheme"] = @(idx);
+        dict[@"animate"] = @NO;
+        dict[@"rotate"] = @NO;
+        SEL applySel = NSSelectorFromString(@"saoqiang_switchart_applyPreferences:");
+        if ([pv respondsToSelector:applySel]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(pv, applySel, dict);
+        }
+        SEL onSel = NSSelectorFromString(@"saoqiang_switchart_setOn:animated:");
+        if ([pv respondsToSelector:onSel]) {
+            ((void (*)(id, SEL, BOOL, BOOL))objc_msgSend)(pv, onSel, YES, NO);
+        }
+        [pv layoutIfNeeded];
 
-    NSMutableDictionary *dict = [NSMutableDictionary dictionaryWithDictionary:DISGReadPrefsDict() ?: @{}];
-    dict[@"builtinTheme"] = @(idx);
-    dict[@"animate"] = @NO;
-    dict[@"rotate"] = @NO;
-    SEL applySel = NSSelectorFromString(@"saoqiang_switchart_applyPreferences:");
-    if ([pv respondsToSelector:applySel]) {
-        ((void (*)(id, SEL, id))objc_msgSend)(pv, applySel, dict);
+        [views addObject:pv];
+        [indices addObject:@(idx)];
     }
-    SEL onSel = NSSelectorFromString(@"saoqiang_switchart_setOn:animated:");
-    if ([pv respondsToSelector:onSel]) {
-        ((void (*)(id, SEL, BOOL, BOOL))objc_msgSend)(pv, onSel, YES, NO);
-    }
-    [pv layoutIfNeeded];
 
-    /* 等待原版异步加载素材并渲染到 layer 后截图(缩略图为 ON 状态) */
+    /* 等原版异步加载素材并渲染到 layer 后, 同一时刻把所有缩略图一起截下来 */
     __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.9 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         DISaoqiangGlobalSwitchPage *ss = weakSelf;
-        if (!ss) { [pv removeFromSuperview]; return; }
-        UIImage *img = nil;
-        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithBounds:pv.bounds];
-        img = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-            [pv.layer renderInContext:ctx.CGContext];
-        }];
-        if (img) ss.themeThumbs[@(idx)] = img;
-        [pv removeFromSuperview];
-        [ss rebuildThemeMenu];
-        [ss renderThumbForPosition:pos + 1 ofClass:pvCls];
+        for (NSUInteger i = 0; i < views.count; i++) {
+            UIView *pv = views[i];
+            if (ss) {
+                UIImage *img = nil;
+                UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithBounds:pv.bounds];
+                img = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+                    [pv.layer renderInContext:ctx.CGContext];
+                }];
+                if (img) ss.themeThumbs[indices[i]] = img;
+            }
+            [pv removeFromSuperview];
+        }
+        if (ss) [ss rebuildThemeMenu];
     });
 }
 
