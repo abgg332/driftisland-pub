@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import "WaveColor/MRWRWaveformSettingsController.h"
 #import "DISaoqiangPatch.h"
+#import "DISaoqiangThemePage.h"
 #import <Preferences/PSListController.h>
 #import <Preferences/PSSpecifier.h>
 #import <CoreFoundation/CoreFoundation.h>
@@ -4870,6 +4871,12 @@ static void diOpenHomeBarPickWindow(void) {
             /* 3.2.30: 无论类从何而来, 进入前确保定制补丁已安装 */
             if (cls) [DISaoqiangPatch installIfNeeded];
         }
+        /* 3.2.32.2: 全局开关自定义主题网格页 —— 先 load 内嵌 bundle, 拿到原版预览类 */
+        if ([cn isEqualToString:@"DISaoqiangThemePage"]) {
+            if (!NSClassFromString(@"SaoqiangSwitchArtPrefsPreview")) {
+                [self diLoadSaoqiangPrefsBundle];
+            }
+        }
         diStep(@"点进页: %@ → 类=%@ → class=%@ nav=%@",
                spec.name, cn, cls ? @"找到" : @"缺失", self.navigationController ? @"有" : @"无");
         if (!cls) { [self toast:[NSString stringWithFormat:@"页面未找到: %@", cn ?: @"(空)"]]; return; }
@@ -5014,10 +5021,10 @@ static void diOpenHomeBarPickWindow(void) {
 }
 
 - (PSSpecifier *)saoqiangSwitchSpec:(NSString *)name {
-    /* 复用 pageSpec 按钮形态, 指向外部 bundle 的控制器类名;
-       diOpenPage 找不到类时会自动 load 内嵌 bundle。 */
-    PSSpecifier *s = [self pageSpec:name cls:NSClassFromString(@"SaoqiangSwitchArtRootListController") ?: [NSObject class]];
-    [s setProperty:@"SaoqiangSwitchArtRootListController" forKey:@"diPageCls"];
+    /* 3.2.32.2: 入口改为自定义主题网格页(视频排版: 两列卡片, 点击直接生效);
+       diOpenPage 会先 load 内嵌 bundle 以取得原版预览类。 */
+    PSSpecifier *s = [self pageSpec:name cls:[DISaoqiangThemePage class]];
+    [s setProperty:@"DISaoqiangThemePage" forKey:@"diPageCls"];
     return s;
 }
 
