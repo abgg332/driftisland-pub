@@ -9,24 +9,56 @@
 #import <notify.h>
 #import <substrate.h>
 #import <math.h>
+#import <stdarg.h>
+#import <unistd.h>
 
 static NSString *const kDIDomain = @"com.abgg332.driftisland";
 static NSString *const kDIStyleKey = @"GlobalSwitchStyle";
 static NSString *const kDIStyleNotify = @"com.abgg332.driftisland.switchfx";
 
+static void diFXLog(NSString *fmt, ...) {
+    @try {
+        va_list ap;
+        va_start(ap, fmt);
+        NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
+        va_end(ap);
+        NSDateFormatter *df = [[NSDateFormatter alloc] init];
+        df.dateFormat = @"HH:mm:ss";
+        NSString *line = [NSString stringWithFormat:@"[%@] [FX] %@\n", [df stringFromDate:[NSDate date]], msg];
+        NSString *path = @"/var/mobile/Library/Logs/driftisland-fx.log";
+        NSData *d = [line dataUsingEncoding:NSUTF8StringEncoding];
+        NSFileManager *fm = [NSFileManager defaultManager];
+        if (![fm fileExistsAtPath:path]) {
+            [d writeToFile:path atomically:NO];
+        } else {
+            NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
+            if (fh) {
+                [fh seekToEndOfFile];
+                [fh writeData:d];
+                [fh closeFile];
+            }
+        }
+    } @catch (NSException *e) { }
+}
+
+static NSInteger gDIFXStyleCached = 0;
+static CFTimeInterval gDIFXStyleLast = 0;
+
+static void diFXResetStyleCache(void) {
+    gDIFXStyleLast = 0;
+}
+
 static NSInteger diFXReadStyle(void) {
-    static NSInteger cached = 0;
-    static CFTimeInterval last = 0;
     CFTimeInterval now = CACurrentMediaTime();
-    if (now - last > 0.25 || now < last) {
-        last = now;
+    if (now - gDIFXStyleLast > 0.25 || now < gDIFXStyleLast) {
+        gDIFXStyleLast = now;
         id v = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)kDIStyleKey,
                                                            (__bridge CFStringRef)kDIDomain));
         NSInteger s = [v respondsToSelector:@selector(integerValue)] ? [v integerValue] : 0;
         if (s < 0 || s > 2) s = 0;
-        cached = s;
+        gDIFXStyleCached = s;
     }
-    return cached;
+    return gDIFXStyleCached;
 }
 
 static UIColor *diFXColor(CGFloat r, CGFloat g, CGFloat b, CGFloat a) {
@@ -166,8 +198,8 @@ static void diFXAnimateOpacity(CALayer *layer, CGFloat oldV, CGFloat newV, CFTim
     CGFloat w = size.width, h = size.height;
     if (w < 10 || h < 8) return;
     CGRect b = CGRectMake(0, 0, w, h);
-    CGFloat inset = 0.6;
-    CGRect trackRect = CGRectInset(b, inset, inset);
+    /* 3.2.35: 轨道铺满整个 bounds, 完全盖住系统 UISwitch 的底层绘制 */
+    CGRect trackRect = b;
     CGFloat tr = trackRect.size.height / 2.0;
     UIBezierPath *tp = [UIBezierPath bezierPathWithRoundedRect:trackRect cornerRadius:tr];
     self.track.frame = b;
@@ -474,16 +506,16 @@ static inline CGFloat diFXLeftPt(CGFloat d, CGFloat w) {
     CGFloat w = size.width, h = size.height;
     if (w < 12 || h < 8) return;
     CGRect b = CGRectMake(0, 0, w, h);
-    CGFloat trackH = h * 0.74;
-    CGRect trackRect = CGRectMake(1.0, (h - trackH) / 2.0, w - 2.0, trackH);
+    /* 3.2.35: 胶囊轨道铺满 bounds, 避免透出系统 UISwitch 的绿色/灰色底 */
+    CGRect trackRect = b;
     _shadowLayer.frame = b;
-    _shadowLayer.path = [UIBezierPath bezierPathWithRoundedRect:trackRect cornerRadius:trackH / 2.0].CGPath;
+    _shadowLayer.path = [UIBezierPath bezierPathWithRoundedRect:trackRect cornerRadius:h / 2.0].CGPath;
 
     _track.frame = trackRect;
-    _track.cornerRadius = trackH / 2.0;
+    _track.cornerRadius = h / 2.0;
     _track.masksToBounds = YES;
 
-    CGFloat d = h - 0.5;
+    CGFloat d = h - 3.0;
     if (d > w - 2) d = w - 2;
     CGFloat haloS = d * 1.36;
     _knobGroup.bounds = CGRectMake(0, 0, d, d);
@@ -530,8 +562,9 @@ static inline CGFloat diFXLeftPt(CGFloat d, CGFloat w) {
 - (CGPoint)knobCenterForOn:(BOOL)on {
     CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
     CGFloat d = self.knob.bounds.size.width;
-    if (d <= 0) d = h - 0.5;
-    CGFloat x = on ? (1.0 + d / 2.0) : (w - 1.0 - d / 2.0);
+    if (d <= 0) d = h - 3.0;
+    CGFloat margin = (h - d) / 2.0;
+    CGFloat x = on ? (margin + d / 2.0) : (w - margin - d / 2.0);
     return CGPointMake(x, h / 2.0);
 }
 
@@ -540,8 +573,8 @@ static inline CGFloat diFXLeftPt(CGFloat d, CGFloat w) {
     BOOL on = self.isOn; /* ON = Light(旋钮在左), OFF = Dark(旋钮在右) */
     CFTimeInterval dur = animated ? 0.30 : 0;
 
-    NSArray *lightTrackCols = @[(id)diFXColor(1, 1, 1, 0.72).CGColor, (id)diFXColor(1, 1, 1, 0.36).CGColor];
-    NSArray *darkTrackCols = @[(id)diFXColor(0.14, 0.14, 0.17, 0.78).CGColor, (id)diFXColor(0.08, 0.08, 0.10, 0.62).CGColor];
+    NSArray *lightTrackCols = @[(id)diFXColor(0.985, 0.985, 0.99, 1).CGColor, (id)diFXColor(0.86, 0.86, 0.90, 1).CGColor];
+    NSArray *darkTrackCols = @[(id)diFXColor(0.20, 0.20, 0.23, 1).CGColor, (id)diFXColor(0.10, 0.10, 0.12, 1).CGColor];
     id oldCols = self.track.colors;
     NSArray *newCols = on ? lightTrackCols : darkTrackCols;
     [CATransaction begin]; [CATransaction setDisableActions:YES];
@@ -593,13 +626,14 @@ static inline CGFloat diFXLeftPt(CGFloat d, CGFloat w) {
     CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
     CGFloat d = self.knob.bounds.size.width;
     CGFloat labelH = h * 0.55;
-    CGFloat knobCX = on ? (1.0 + d / 2.0) : (w - 1.0 - d / 2.0);
+    CGFloat margin = (h - d) / 2.0;
+    CGFloat knobCX = on ? (margin + d / 2.0) : (w - margin - d / 2.0);
     if (on) {
-        CGFloat left = 1.0 + d * 0.94;
+        CGFloat left = margin + d * 0.94;
         _lightLabel.frame = CGRectMake(left, (h - labelH) / 2.0, MAX(4.0, w - left - 1.5), labelH);
         _darkLabel.frame = CGRectMake(1.0, (h - labelH) / 2.0, MAX(4.0, w - 1.0 - d * 0.94), labelH);
     } else {
-        CGFloat right = w - 1.0 - d * 0.94;
+        CGFloat right = w - margin - d * 0.94;
         _darkLabel.frame = CGRectMake(1.5, (h - labelH) / 2.0, MAX(4.0, right - 1.5), labelH);
         _lightLabel.frame = CGRectMake(diFXLeftPt(d, w), (h - labelH) / 2.0, MAX(4.0, w - diFXLeftPt(d, w) - 1.5), labelH);
     }
@@ -645,11 +679,51 @@ static inline CGFloat diFXLeftPt(CGFloat d, CGFloat w) {
 /* ============================ 管理器 ============================ */
 static char kDIFXOverlayKey;
 static char kDIFXAttachingKey;
+static char kDIFXTargetKey;
+
+static BOOL diFXIsSaoqiangView(UIView *v) {
+    if (!v) return NO;
+    NSString *cn = NSStringFromClass([v class]);
+    return [cn rangeOfString:@"Saoqiang"].location != NSNotFound;
+}
+
+static char kDIFXHidByUsKey;
+
+static void diFXHideSaoqiangView(UIView *v, BOOL hide) {
+    if (!v) return;
+    if (hide) {
+        if (!v.hidden) {
+            v.hidden = YES;
+            objc_setAssociatedObject(v, &kDIFXHidByUsKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    } else if (objc_getAssociatedObject(v, &kDIFXHidByUsKey)) {
+        objc_setAssociatedObject(v, &kDIFXHidByUsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        v.hidden = NO;
+    }
+}
+
+static void diFXShowSaoqiangAround(UISwitch *sw, BOOL show) {
+    @try {
+        for (UIView *sub in [sw.subviews copy]) {
+            if (diFXIsSaoqiangView(sub)) diFXHideSaoqiangView(sub, !show);
+        }
+        UIView *p = sw.superview;
+        if (p) {
+            for (UIView *sib in [p.subviews copy]) {
+                if (sib == sw) continue;
+                if (diFXIsSaoqiangView(sib) && CGRectIntersectsRect(sib.frame, sw.frame)) {
+                    diFXHideSaoqiangView(sib, !show);
+                }
+            }
+        }
+    } @catch (NSException *e) { }
+}
 
 @interface DIFXManager : NSObject
 + (instancetype)shared;
 - (void)attachToSwitch:(UISwitch *)sw;
 - (void)syncSwitch:(UISwitch *)sw animated:(BOOL)animated;
+- (void)enforceOverlayOnSwitch:(UISwitch *)sw;
 @end
 
 @implementation DIFXManager
@@ -661,13 +735,32 @@ static char kDIFXAttachingKey;
 }
 
 - (void)enforceOverlayOnSwitch:(UISwitch *)sw {
+    if (![sw isKindOfClass:[UISwitch class]]) return;
     DIFXBaseView *ov = objc_getAssociatedObject(sw, &kDIFXOverlayKey);
     if (!ov) return;
     if (diFXReadStyle() == 0) return;
-    for (UIView *sub in sw.subviews) {
-        if (sub != ov && !sub.hidden) sub.hidden = YES;
-    }
-    if ([sw.subviews lastObject] != ov) [sw bringSubviewToFront:ov];
+    @try {
+        if (ov.superview != sw) [sw addSubview:ov];
+        if (!CGRectEqualToRect(ov.frame, sw.bounds)) ov.frame = sw.bounds;
+        /* 3.2.35: 原版骚强 dylib 也会往 UISwitch 里塞 SaoqiangSwitchArtView,
+           且它的 hook 若排在我们之后会把它的视图置于顶层。这里只隐藏骚强视图
+           (不动系统内部 _UISwitchInternalView, 保证触摸/拖动仍然有效), 再把
+           我们的浮层提到最顶层。 */
+        for (UIView *sub in [sw.subviews copy]) {
+            if (sub == ov) continue;
+            if (diFXIsSaoqiangView(sub)) diFXHideSaoqiangView(sub, YES);
+        }
+        UIView *p = sw.superview;
+        if (p) {
+            for (UIView *sib in [p.subviews copy]) {
+                if (sib == sw) continue;
+                if (diFXIsSaoqiangView(sib) && CGRectIntersectsRect(sib.frame, sw.frame)) {
+                    diFXHideSaoqiangView(sib, YES);
+                }
+            }
+        }
+        if ([sw.subviews lastObject] != ov) [sw bringSubviewToFront:ov];
+    } @catch (NSException *e) { }
 }
 
 - (void)attachToSwitch:(UISwitch *)sw {
@@ -679,8 +772,16 @@ static char kDIFXAttachingKey;
     DIFXBaseView *ov = objc_getAssociatedObject(sw, &kDIFXOverlayKey);
     if (style == 0) {
         if (ov) {
-            [ov removeFromSuperview];
+            @try { [ov removeFromSuperview]; } @catch (NSException *e) { }
             objc_setAssociatedObject(sw, &kDIFXOverlayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            /* 仅在确实移除过我们的浮层时才复位原版视图, 并异步请求重排,
+               避免 style=0 时在 layoutSubviews 里反复 setNeedsLayout 造成自激循环 */
+            diFXShowSaoqiangAround(sw, YES);
+            __weak UISwitch *wsw = sw;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                UISwitch *s = wsw;
+                if (s) { @try { [s setNeedsLayout]; } @catch (NSException *e) { } }
+            });
         }
         objc_setAssociatedObject(sw, &kDIFXAttachingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
@@ -691,44 +792,158 @@ static char kDIFXAttachingKey;
         return;
     }
     if (ov && ov.styleId != style) {
-        [ov removeFromSuperview];
+        @try { [ov removeFromSuperview]; } @catch (NSException *e) { }
         objc_setAssociatedObject(sw, &kDIFXOverlayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         ov = nil;
     }
-    sw.clipsToBounds = NO;
-    sw.layer.masksToBounds = NO;
+    @try {
+        sw.clipsToBounds = NO;
+        sw.layer.masksToBounds = NO;
+    } @catch (NSException *e) { }
+
+    /* 监听 valueChanged 兜底, 某些系统路径不会走 setOn:animated: */
+    if (!objc_getAssociatedObject(sw, &kDIFXTargetKey)) {
+        objc_setAssociatedObject(sw, &kDIFXTargetKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        @try {
+            [sw addTarget:self action:@selector(swValueChanged:) forControlEvents:UIControlEventValueChanged];
+        } @catch (NSException *e) { }
+    }
+
     if (!ov) {
         if (style == 1) ov = [[DIFXDayNightView alloc] initWithFrame:b];
         else ov = [[DIFXGlassView alloc] initWithFrame:b];
         ov.styleId = style;
         objc_setAssociatedObject(sw, &kDIFXOverlayKey, ov, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [sw addSubview:ov];
-        __weak UISwitch *weakSw = sw;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            UISwitch *s = weakSw;
-            if (s) [[DIFXManager shared] enforceOverlayOnSwitch:s];
-        });
+        static NSInteger sAttachLogCount = 0;
+        if (sAttachLogCount < 24) {
+            sAttachLogCount++;
+            diFXLog(@"attach style=%ld switch=%@ bounds=%@ subviews=%lu",
+                    (long)style, NSStringFromClass([sw class]),
+                    NSStringFromCGRect(b), (unsigned long)sw.subviews.count);
+        }
     } else if (!CGRectEqualToRect(ov.frame, b)) {
         ov.frame = b;
     }
     [self enforceOverlayOnSwitch:sw];
     [ov syncOn:sw.on animated:NO];
     objc_setAssociatedObject(sw, &kDIFXAttachingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    /* 原版骚强 hook 若在我们的 hook 之后运行, 会把它的视图重新放上来/显示;
+       延后到本轮 runloop 结束再强制一次顶层顺序。 */
+    __weak UISwitch *weakSw = sw;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UISwitch *s = weakSw;
+        if (s) [[DIFXManager shared] enforceOverlayOnSwitch:s];
+    });
+}
+
+- (void)swValueChanged:(UISwitch *)sw {
+    @try { [self syncSwitch:sw animated:YES]; } @catch (NSException *e) { }
 }
 
 - (void)syncSwitch:(UISwitch *)sw animated:(BOOL)animated {
     if (![sw isKindOfClass:[UISwitch class]]) return;
     NSInteger style = diFXReadStyle();
-    if (style == 0) return;
     DIFXBaseView *ov = objc_getAssociatedObject(sw, &kDIFXOverlayKey);
+    if (style == 0) {
+        if (ov) [self attachToSwitch:sw]; /* 清理并恢复原版 */
+        return;
+    }
     if (!ov || ov.styleId != style) {
         [self attachToSwitch:sw];
         return;
     }
     [self enforceOverlayOnSwitch:sw];
     [ov syncOn:sw.on animated:animated];
+    __weak UISwitch *weakSw = sw;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UISwitch *s = weakSw;
+        if (s) [[DIFXManager shared] enforceOverlayOnSwitch:s];
+    });
 }
 @end
+
+/* ==================== 设置页自定义预览浮层 ====================
+   原版设置页的 LIVE PREVIEW 是 SaoqiangSwitchArtPrefsPreview (自绘, 不是 UISwitch),
+   所以选新样式后预览不会变。这里导出 C 函数给漂流岛设置页 bundle 通过 dlsym 调用,
+   在预览区域盖上一层我们的 DIFX 视图, 点击可来回切换动画。 */
+@interface DIFXPreviewHost : UIView
+@property (nonatomic, strong) DIFXBaseView *fx;
+@property (nonatomic, assign) NSInteger styleId;
+@end
+
+@implementation DIFXPreviewHost
+- (instancetype)initWithFrame:(CGRect)frame style:(NSInteger)style {
+    self = [super initWithFrame:frame];
+    if (self) {
+        _styleId = style;
+        self.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+        self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        self.clipsToBounds = NO;
+        if (style == 1) _fx = [[DIFXDayNightView alloc] initWithFrame:self.bounds];
+        else _fx = [[DIFXGlassView alloc] initWithFrame:self.bounds];
+        _fx.styleId = style;
+        _fx.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [self addSubview:_fx];
+        [_fx syncOn:YES animated:NO];
+        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onTap)];
+        [self addGestureRecognizer:tap];
+    }
+    return self;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    if (!CGRectEqualToRect(self.fx.frame, self.bounds)) self.fx.frame = self.bounds;
+    [self.fx syncOn:self.fx.isOn animated:NO];
+}
+- (void)onTap {
+    [self.fx syncOn:!self.fx.isOn animated:YES];
+}
+@end
+
+__attribute__((visibility("default")))
+void diFXAttachToPreview(UIView *host, NSInteger style) {
+    if (![NSThread isMainThread]) {
+        __weak UIView *weakHost = host;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIView *h = weakHost;
+            if (h) diFXAttachToPreview(h, style);
+        });
+        return;
+    }
+    @try {
+        if (!host || ![host isKindOfClass:[UIView class]]) return;
+        static char kPreviewHostKey;
+        DIFXPreviewHost *ph = objc_getAssociatedObject(host, &kPreviewHostKey);
+        if (style != 1 && style != 2) {
+            if (ph) {
+                [ph removeFromSuperview];
+                objc_setAssociatedObject(host, &kPreviewHostKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                [host setNeedsLayout];
+            }
+            return;
+        }
+        if (ph && ph.styleId != style) {
+            [ph removeFromSuperview];
+            objc_setAssociatedObject(host, &kPreviewHostKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            ph = nil;
+        }
+        CGRect b = host.bounds;
+        if (b.size.width < 12 || b.size.height < 8) return;
+        if (!ph) {
+            ph = [[DIFXPreviewHost alloc] initWithFrame:b style:style];
+            objc_setAssociatedObject(host, &kPreviewHostKey, ph, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [host addSubview:ph];
+            diFXLog(@"preview attach style=%ld host=%@ bounds=%@", (long)style, NSStringFromClass([host class]), NSStringFromCGRect(b));
+        } else if (!CGRectEqualToRect(ph.frame, b)) {
+            ph.frame = b;
+        }
+        [host bringSubviewToFront:ph];
+    } @catch (NSException *e) {
+        diFXLog(@"preview attach exception: %@", e.reason);
+    }
+}
 
 /* ============================ UISwitch Hook ============================ */
 static IMP gDIFXOrigLayout = NULL;
@@ -780,9 +995,12 @@ __attribute__((constructor)) static void diFXInit(void) {
         MSHookMessageEx(cls, @selector(layoutSubviews), (IMP)diFXLayoutHooked, &gDIFXOrigLayout);
         MSHookMessageEx(cls, @selector(setOn:animated:), (IMP)diFXSetOnHooked, &gDIFXOrigSetOn);
     }
+    diFXLog(@"loaded pid=%d cls=%d style=%ld", getpid(), cls ? 1 : 0, (long)diFXReadStyle());
     int token = 0;
     notify_register_dispatch(kDIStyleNotify.UTF8String, &token, dispatch_get_main_queue(), ^(int t) {
         (void)t;
+        diFXResetStyleCache();
+        diFXLog(@"notify style=%ld", (long)diFXReadStyle());
         diFXRefreshAll();
     });
 }

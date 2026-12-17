@@ -4,6 +4,31 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <notify.h>
+#import <dlfcn.h>
+#import <stdarg.h>
+
+/* 3.2.35 — 预览区也接入视频开关效果:
+   原版设置页的 LIVE PREVIEW 是 SaoqiangSwitchArtPrefsPreview (自绘, 不是 UISwitch),
+   由 DISwitchFX.dylib 导出的 diFXAttachToPreview(host, style) 在预览区叠加我们的开关视图。 */
+
+static __weak id gSQController = nil;
+
+static void diSQLog(NSString *fmt, ...) {
+    @try {
+        va_list ap;
+        va_start(ap, fmt);
+        NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
+        va_end(ap);
+        NSString *line = [NSString stringWithFormat:@"[prefs] %@\n", msg];
+        NSString *path = @"/var/mobile/Library/Logs/driftisland-fx.log";
+        NSData *d = [line dataUsingEncoding:NSUTF8StringEncoding];
+        if (![[NSFileManager defaultManager] fileExistsAtPath:path]) [d writeToFile:path atomically:NO];
+        else {
+            NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
+            if (fh) { [fh seekToEndOfFile]; [fh writeData:d]; [fh closeFile]; }
+        }
+    } @catch (NSException *e) { }
+}
 
 /* 3.2.34 —
    1) 标题彻底改为「全局开关」(bundle 名称/root plist/运行时 title 强设);
@@ -48,7 +73,21 @@ static void diSQSetStyle(NSInteger style) {
                              (__bridge CFStringRef)kDIStyleDomain);
     CFPreferencesAppSynchronize((__bridge CFStringRef)kDIStyleDomain);
     notify_post(kDIStyleNotify.UTF8String);
-    notify_post("com.abgg332.driftisland.reload");
+    diSQLog(@"set style=%ld", (long)style);
+}
+
+static void diSQRefreshUIForCurrentStyle(void) {
+    UIViewController *c = gSQController;
+    if (!c) return;
+    [DISaoqiangPatch applyAppearance:c];
+    diSQDispatchMain(0.15, ^{
+        UIViewController *cc = gSQController;
+        if (cc) [DISaoqiangPatch applyAppearance:cc];
+    });
+    diSQDispatchMain(0.45, ^{
+        UIViewController *cc = gSQController;
+        if (cc) [DISaoqiangPatch applyAppearance:cc];
+    });
 }
 
 /* 用户截图划线要求删除的 13 个主题; 保留其余 6 个
@@ -93,6 +132,7 @@ static UIAction *diSQStyleAction(NSString *title, NSInteger style) {
     UIAction *a = [UIAction actionWithTitle:title image:nil identifier:nil
                                    handler:^(__kindof UIAction *act) {
         diSQSetStyle(style);
+        diSQRefreshUIForCurrentStyle();
     }];
     a.state = (diSQCurrentStyle() == style) ? UIMenuElementStateOn : UIMenuElementStateOff;
     return a;
@@ -108,20 +148,23 @@ static UIMenu *diSQFilteredMenu(id menuObj) {
     BOOL isThemeMenu = NO;
     NSMutableArray<UIMenuElement *> *kept = [NSMutableArray arrayWithCapacity:children.count];
     BOOL changed = NO;
-    BOOL hasParticle = NO, hasGlass = NO;
     for (UIMenuElement *el in children) {
         NSString *title = nil;
         @try { title = diSQMsg0(el, @selector(title)); } @catch (NSException *e) { title = nil; }
         NSString *norm = diSQNormalize(title);
-        if ([norm containsString:@"粒子昼夜"]) { hasParticle = YES; isThemeMenu = YES; }
-        if ([norm containsString:@"光影昼夜"]) { hasGlass = YES; isThemeMenu = YES; }
+        /* 3.2.35: 已有的两个新样式项一律先剔除, 下面按当前 GlobalSwitchStyle 重新生成,
+           这样勾选状态每次都是最新的。 */
+        if ([norm containsString:@"粒子昼夜"] || [norm containsString:@"光影昼夜"]) {
+            isThemeMenu = YES; changed = YES; continue;
+        }
         if (diSQIsRemovedTheme(title)) { changed = YES; isThemeMenu = YES; continue; }
         if (diSQIsKeptTheme(title)) isThemeMenu = YES;
         [kept addObject:el];
     }
     if (isThemeMenu) {
-        if (!hasParticle) { [kept addObject:diSQStyleAction(@"粒子昼夜开关", 1)]; changed = YES; }
-        if (!hasGlass) { [kept addObject:diSQStyleAction(@"光影昼夜开关", 2)]; changed = YES; }
+        [kept addObject:diSQStyleAction(@"粒子昼夜开关", 1)];
+        [kept addObject:diSQStyleAction(@"光影昼夜开关", 2)];
+        changed = YES;
     }
     if (!changed) return nil;
     UIMenu *newMenu = nil;
@@ -343,12 +386,45 @@ static void diSQApplyLightController(UIViewController *vc) {
     } @catch (NSException *e) { }
 }
 
+/* 3.2.35: 找到原版设置页的 LIVE PREVIEW 视图(SaoqiangSwitchArtPrefsPreview),
+   交给 DISwitchFX.dylib 的 diFXAttachToPreview 叠加对应开关样式 */
+static UIView *diSQFindPreviewView(UIView *v) {
+    if (!v) return nil;
+    @try {
+        NSString *cn = NSStringFromClass([v class]);
+        if ([cn rangeOfString:@"SaoqiangSwitchArtPrefsPreview"].location != NSNotFound) return v;
+        for (UIView *sub in v.subviews) {
+            UIView *r = diSQFindPreviewView(sub);
+            if (r) return r;
+        }
+    } @catch (NSException *e) { }
+    return nil;
+}
+
+typedef void (*diFXPreviewFn)(UIView *, NSInteger);
+
+static void diSQApplyPreview(UIViewController *vc) {
+    @try {
+        if (!vc || ![vc isKindOfClass:[UIViewController class]]) return;
+        UIView *root = vc.view;
+        if (!root) return;
+        UIView *pv = diSQFindPreviewView(root);
+        if (!pv) return;
+        static diFXPreviewFn fn = NULL;
+        if (!fn) fn = (diFXPreviewFn)dlsym(RTLD_DEFAULT, "diFXAttachToPreview");
+        if (!fn) { diSQLog(@"preview fn missing"); return; }
+        diSQLog(@"preview host=%@ style=%ld", NSStringFromClass([pv class]), (long)diSQCurrentStyle());
+        fn(pv, diSQCurrentStyle());
+    } @catch (NSException *e) { }
+}
+
 @implementation DISaoqiangPatch
 
-/* 浅色外观 + 标题 + 删语言按钮 + 隐藏自定义素材区 + 过滤主题菜单 */
+/* 浅色外观 + 标题 + 删语言按钮 + 隐藏自定义素材区 + 过滤主题菜单 + 预览样式 */
 + (void)applyAppearance:(id)vcObj {
     if (![vcObj isKindOfClass:[UIViewController class]]) return;
     UIViewController *vc = (UIViewController *)vcObj;
+    gSQController = vc;
     @try {
         vc.title = @"全局开关";
         vc.navigationItem.title = @"全局开关";
@@ -356,6 +432,16 @@ static void diSQApplyLightController(UIViewController *vc) {
     @try { vc.navigationItem.rightBarButtonItem = nil; } @catch (NSException *e) { }
     diSQApplyLightController(vc);
     diSQFilterForController(vc);
+    diSQApplyPreview(vc);
+    __weak UIViewController *wvc = vc;
+    diSQDispatchMain(0.12, ^{
+        UIViewController *c = wvc;
+        if (c) diSQApplyPreview(c);
+    });
+    diSQDispatchMain(0.40, ^{
+        UIViewController *c = wvc;
+        if (c) diSQApplyPreview(c);
+    });
 }
 
 + (void)installIfNeeded {
@@ -372,16 +458,26 @@ static void diSQApplyLightController(UIViewController *vc) {
             @try {
                 ((void (*)(id, SEL))origIMP)(self, utlSel);
             } @catch (NSException *e) { }
-            diSQFilterForController(self);
-            __weak id weakSelf = self;
-            diSQDispatchMain(0.05, ^{
-                id s = weakSelf;
-                if (s) diSQFilterForController(s);
-            });
-            diSQDispatchMain(0.25, ^{
-                id s = weakSelf;
-                if (s) diSQFilterForController(s);
-            });
+            if ([self isKindOfClass:[UIViewController class]]) {
+                UIViewController *vc = (UIViewController *)self;
+                diSQFilterForController(vc);
+                diSQApplyPreview(vc);
+                __weak UIViewController *wvc = vc;
+                diSQDispatchMain(0.05, ^{
+                    UIViewController *s = wvc;
+                    if (s) { diSQFilterForController(s); diSQApplyPreview(s); }
+                });
+                diSQDispatchMain(0.25, ^{
+                    UIViewController *s = wvc;
+                    if (s) { diSQFilterForController(s); diSQApplyPreview(s); }
+                });
+                diSQDispatchMain(0.60, ^{
+                    UIViewController *s = wvc;
+                    if (s) { diSQFilterForController(s); diSQApplyPreview(s); }
+                });
+            } else {
+                diSQFilterForController(self);
+            }
         });
         method_setImplementation(utl, newIMP);
     }
@@ -399,7 +495,21 @@ static void diSQApplyLightController(UIViewController *vc) {
             __weak id weakSelf = self;
             diSQDispatchMain(0.05, ^{
                 id s = weakSelf;
-                if (s) diSQFilterForController(s);
+                if (!s) return;
+                if ([s isKindOfClass:[UIViewController class]]) {
+                    UIViewController *vc = (UIViewController *)s;
+                    diSQFilterForController(vc);
+                    diSQApplyPreview(vc);
+                } else diSQFilterForController(s);
+            });
+            diSQDispatchMain(0.25, ^{
+                id s = weakSelf;
+                if (!s) return;
+                if ([s isKindOfClass:[UIViewController class]]) {
+                    UIViewController *vc = (UIViewController *)s;
+                    diSQFilterForController(vc);
+                    diSQApplyPreview(vc);
+                } else diSQFilterForController(s);
             });
         });
         method_setImplementation(tcM, newIMP);
