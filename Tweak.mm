@@ -18268,13 +18268,16 @@ static void diActivityTextApply(UIView *root) {
     if (!gDIActivityTexts) gDIActivityTexts = [NSHashTable weakObjectsHashTable];
     static CFAbsoluteTime sSkipT; static NSString *sSkipWhy;
     static CFAbsoluteTime sEmptyT;
+    /* 3.2.48: 歌词位置开关(expandTextOn/p.on)只控制"位置", 不再控制"颜色"。
+       歌词上色完全由「展开颜色」(ecOn/字体颜色)决定 —— 修复用户反馈的
+       "关闭歌词位置功能后歌词就没颜色、歌名却有"的问题。 */
+    BOOL posOff = !p.on;
     NSString *why = nil;
-    if (!p.on) why = @"开关=关(params.plist etOn=0)";
-    else if (!root || !root.window) why = @"root 不在窗口上";
+    if (!root || !root.window) why = @"root 不在窗口上";
     else if (root.bounds.size.width < 120) why = [NSString stringWithFormat:@"root 太窄 %.0f",
                root.bounds.size.width];
     if (why) {
-        /* 收起/关闭: 立刻还原位置和颜色 */
+        /* root 真正不可用: 位置和颜色都还原(此时也收集不到歌词标签) */
         sEmptyT = 0;
         diActivityTextRestore();
         diActivityTextColorRestore();
@@ -18397,25 +18400,35 @@ static void diActivityTextApply(UIView *root) {
             anchorCenter.x, anchorCenter.y, root.bounds.size.width, root.bounds.size.height,
             ap ? @"OK" : @"无路径"]);
     }
-    CGPoint target = CGPointMake(gDIExpAnchor.x + p.x, gDIExpAnchor.y + p.y);
+    /* 3.2.48: target/s 提到分支外, 供下面的日志共用; posOff 时用系统落点锚点(偏移 0)。 */
     CGFloat s = p.scale;
-    [CATransaction begin]; [CATransaction setDisableActions:YES];
-    for (UIView *v in stable) {
-        UIView *sv = v.superview;
-        NSDictionary *bd = objc_getAssociatedObject(v, &kDIExpBaseCenterKey);
-        CGPoint c0 = [bd[@"root"] CGPointValue];
-        CGPoint nRoot = CGPointMake(target.x + (c0.x - sysCenter.x) * s,
-                                    target.y + (c0.y - sysCenter.y) * s);
-        CGAffineTransform want = CGAffineTransformMakeScale(s, s);
-        CGPoint wantC = [root convertPoint:nRoot toView:sv];
-        BOOL sameT = CGAffineTransformEqualToTransform(v.transform, want);
-        BOOL sameC = (fabs(v.center.x - wantC.x) < 0.3 && fabs(v.center.y - wantC.y) < 0.3);
-        if (!sameT) v.transform = want;
-        if (!sameC) v.center = wantC;
-        [gDIActivityTexts addObject:v];
+    CGPoint target = CGPointMake(gDIExpAnchor.x + (posOff ? 0 : p.x),
+                                 gDIExpAnchor.y + (posOff ? 0 : p.y));
+    if (posOff) {
+        /* 3.2.48: 歌词位置开关关闭 —— 只把位置还原成系统原位, 颜色不在这里动,
+           继续走到下面由 ecOn 独立决定上色, 保证歌词仍跟随字体色。 */
+        diActivityTextRestore();
+    } else {
+        [CATransaction begin]; [CATransaction setDisableActions:YES];
+        for (UIView *v in stable) {
+            UIView *sv = v.superview;
+            NSDictionary *bd = objc_getAssociatedObject(v, &kDIExpBaseCenterKey);
+            CGPoint c0 = [bd[@"root"] CGPointValue];
+            CGPoint nRoot = CGPointMake(target.x + (c0.x - sysCenter.x) * s,
+                                        target.y + (c0.y - sysCenter.y) * s);
+            CGAffineTransform want = CGAffineTransformMakeScale(s, s);
+            CGPoint wantC = [root convertPoint:nRoot toView:sv];
+            BOOL sameT = CGAffineTransformEqualToTransform(v.transform, want);
+            BOOL sameC = (fabs(v.center.x - wantC.x) < 0.3 && fabs(v.center.y - wantC.y) < 0.3);
+            if (!sameT) v.transform = want;
+            if (!sameC) v.center = wantC;
+            [gDIActivityTexts addObject:v];
+        }
+        [CATransaction commit];
     }
-    [CATransaction commit];
-    /* 3.3.0/3.2.15: 开启「展开颜色」时按字体颜色上色; 布局回调不推进流光相位 */
+    /* 3.3.0/3.2.15 + 3.2.48: 上色只看 ecOn(展开颜色/字体颜色), 与歌词位置开关彻底解耦。
+       posOff 时 gDIActivityTexts 被还原清空不影响这里 —— stable 是本轮现收集的标签,
+       diActivityTextColorApply 用 stable 上色并把标签登记进 gDIExpColored。 */
     if (p.ecOn) diActivityTextColorApply(stable, NO);
     else diActivityTextColorRestore();
     static NSString *lastDump; static CFAbsoluteTime lastLogT;

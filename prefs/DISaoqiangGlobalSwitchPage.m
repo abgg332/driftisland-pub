@@ -16,17 +16,15 @@ static NSArray<NSDictionary *> *DISGThemeList(void) {
     static NSArray<NSDictionary *> *list = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        /* 3.2.47: 恢复骚强原版全部 19 套内置素材主题。
-           索引与 dylib 的 themeNames 数组顺序严格一致(已用 3.2.43 的 6 个既有映射逐项校验):
-           0 鸦群与白鸽 / 1 须佐与夜凯 / 2 彩虹云 / 3 极光 / 4 日落 / 5 萤火花园 / 6 荧光珊瑚 /
-           7 樱花 / 8 星云 / 9 写轮眼·紫 / 10 写轮眼·蓝 / 11 写轮眼·红 / 12 写轮眼·粉 /
-           13 写轮眼·绿 / 14 果冻 / 15 昼夜 / 16 鬼面封印 / 17 魔刀出鞘 / 18 冥龙锁链。 */
+        /* 3.2.48: 按用户划线/圈注删掉 6 套 —— 须佐与夜凯(1)/极光(3)/日落(4)/
+           鬼面封印(16)/魔刀出鞘(17)/冥龙锁链(18), 保留 13 套。
+           索引仍与 dylib 的 themeNames 数组顺序严格一致(不可改动索引值):
+           0 鸦群与白鸽 / 2 彩虹云 / 5 萤火花园 / 6 荧光珊瑚 / 7 樱花 / 8 星云 /
+           9 写轮眼·紫 / 10 写轮眼·蓝 / 11 写轮眼·红 / 12 写轮眼·粉 /
+           13 写轮眼·绿 / 14 果冻 / 15 昼夜。 */
         list = @[
             @{@"title": @"鸦群与白鸽", @"index": @0},
-            @{@"title": @"须佐与夜凯", @"index": @1},
             @{@"title": @"彩虹云",     @"index": @2},
-            @{@"title": @"极光",       @"index": @3},
-            @{@"title": @"日落",       @"index": @4},
             @{@"title": @"萤火花园",   @"index": @5},
             @{@"title": @"荧光珊瑚",   @"index": @6},
             @{@"title": @"樱花",       @"index": @7},
@@ -38,9 +36,6 @@ static NSArray<NSDictionary *> *DISGThemeList(void) {
             @{@"title": @"写轮眼·绿",  @"index": @13},
             @{@"title": @"果冻",       @"index": @14},
             @{@"title": @"昼夜",       @"index": @15},
-            @{@"title": @"鬼面封印",   @"index": @16},
-            @{@"title": @"魔刀出鞘",   @"index": @17},
-            @{@"title": @"冥龙锁链",   @"index": @18},
         ];
     });
     return list;
@@ -207,6 +202,7 @@ static UIColor *DISGColor(unsigned hex) {
 @property (nonatomic, strong) UILabel *themeNote;
 @property (nonatomic, assign) NSInteger themeIndex;
 @property (nonatomic, assign) BOOL previewOn;
+- (void)previewThemeAtIndex:(NSInteger)idx;
 @end
 
 @implementation DISaoqiangGlobalSwitchPage
@@ -516,26 +512,59 @@ static UIColor *DISGColor(unsigned hex) {
 
 - (void)rebuildThemeMenu {
     __weak typeof(self) weakSelf = self;
-    NSMutableArray<UIMenuElement *> *actions = [NSMutableArray array];
+    NSMutableArray<UIMenuElement *> *entries = [NSMutableArray array];
     for (NSDictionary *d in DISGThemeList()) {
         NSInteger idx = [d[@"index"] integerValue];
         NSString *name = d[@"title"];
-        UIAction *a = [UIAction actionWithTitle:name
-                                          image:nil
-                                     identifier:nil
-                                        handler:^(__kindof UIAction *action) {
+
+        /* 3.2.48: 每套主题名后加「预览」入口 —— 子菜单里两项:
+           ① 预览(只把上方预览控件临时切到该主题, 不写 builtinTheme、不动系统开关);
+           ② 应用(写 builtinTheme, 立即应用到系统开关)。 */
+        UIAction *previewAction = [UIAction actionWithTitle:@"预览"
+                                                      image:nil
+                                                 identifier:nil
+                                                    handler:^(__kindof UIAction *action) {
+            DISaoqiangGlobalSwitchPage *ss = weakSelf;
+            if (!ss) return;
+            [ss previewThemeAtIndex:idx];
+        }];
+        UIAction *applyAction = [UIAction actionWithTitle:@"应用"
+                                                    image:nil
+                                               identifier:nil
+                                                  handler:^(__kindof UIAction *action) {
             DISaoqiangGlobalSwitchPage *ss = weakSelf;
             if (!ss) return;
             ss.themeIndex = idx;
             [ss rewriteTheme];
             [ss reloadPreview];
         }];
-        if (idx == self.themeIndex) a.state = UIMenuElementStateOn;
-        [actions addObject:a];
+        if (idx == self.themeIndex) applyAction.state = UIMenuElementStateOn;
+        UIMenu *sub = [UIMenu menuWithTitle:name children:@[previewAction, applyAction]];
+        [entries addObject:sub];
     }
-    self.themeButton.menu = [UIMenu menuWithTitle:@"" children:actions];
+    self.themeButton.menu = [UIMenu menuWithTitle:@"" children:entries];
     self.themeButton.showsMenuAsPrimaryAction = YES;
     [self updateThemeButton];
+}
+
+/* 3.2.48: 只预览指定主题 —— 用完整偏好快照覆盖 builtinTheme 为预览索引,
+   只喂给上方原版预览控件, 不写偏好、不改 self.themeIndex、不动系统开关。 */
+- (void)previewThemeAtIndex:(NSInteger)idx {
+    if (!self.previewView) return;
+    SEL applySel = NSSelectorFromString(@"saoqiang_switchart_applyPreferences:");
+    if ([self.previewView respondsToSelector:applySel]) {
+        NSMutableDictionary *dict = [NSMutableDictionary dictionaryWithDictionary:DISGReadPrefsDict() ?: @{}];
+        dict[@"builtinTheme"] = @(idx);
+        if (!dict[@"animate"]) dict[@"animate"] = @YES;
+        if (!dict[@"rotate"]) dict[@"rotate"] = @YES;
+        if (!dict[@"rotationSeconds"]) dict[@"rotationSeconds"] = @2.4;
+        ((void (*)(id, SEL, id))objc_msgSend)(self.previewView, applySel, dict);
+    }
+    [self setPreviewOn:self.previewOn animated:NO];
+    SEL playSel = NSSelectorFromString(@"saoqiang_switchart_setPlaying:");
+    if ([self.previewView respondsToSelector:playSel]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(self.previewView, playSel, YES);
+    }
 }
 
 - (void)rewriteTheme {

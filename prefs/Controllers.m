@@ -1759,9 +1759,7 @@ static void diWriteColors(NSArray<NSString *> *colors) {
         DI_ADD([self linkSpec:@"专辑遮罩" detail:[DILyricsIslandSettings class]]);
         DI_ADD([self linkSpec:@"频谱颜色" detail:[MRWRWaveformSettingsController class]]);
         DI_ADD([self linkSpec:@"录屏功能" detail:[DIRecordEyeXPage class]]);
-        /* 2.8.88: 展开定义 —— 按用户要求做成独立入口, 就放在「专辑遮罩」下面;
-           页内上面是帧率, 下面是展开岛的歌词/歌名位置与大小 */
-        DI_ADD([self linkSpec:@"歌词位置" detail:[DIExpandDefinePage class]]);
+        /* 3.2.48: 删除原「歌词位置」独立入口 —— 其功能已整段搬到「专辑遮罩」页下面 */
         /* 2.8.41: 控制中心入口回归 */
         DI_ADD([self linkSpec:@"控制中心" detail:[DICCSettings class]]);
         /* 2.9.19: 组件隐藏 —— 按用户要求在「控制中心」下面新增入口 */
@@ -1828,16 +1826,17 @@ static NSDictionary *diHomeRowIconInfo(NSString *name) {
     static NSArray *titles = nil, *icons = nil, *colors = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
+        /* 3.2.48: 三个数组同步删掉「歌词位置」(原第 9 项), 保持 title/icon/color 下标一一对应 */
         titles = @[@"总开关", @"灵动背景", @"灵动通知", @"文字颜色", @"锁屏通知", @"专辑遮罩",
-                   @"频谱颜色", @"录屏功能", @"歌词位置", @"控制中心", @"组件隐藏", @"原生播放",
+                   @"频谱颜色", @"录屏功能", @"控制中心", @"组件隐藏", @"原生播放",
                    @"全局开关", @"录屏轨迹", @"跳转素材目录", @"跳转帧率目录", @"日志开关"];
         icons  = @[@"power", @"sparkles", @"bell.badge.fill", @"textformat", @"bell.fill", @"music.note",
-                   @"waveform", @"record.circle", @"quote.bubble", @"switch.2", @"square.grid.2x2",
+                   @"waveform", @"record.circle", @"switch.2", @"square.grid.2x2",
                    @"play.circle.fill", @"switch.2", @"scribble.variable", @"folder.fill",
                    @"folder.badge.gearshape", @"doc.text.fill"];
         colors = @[[UIColor systemBlueColor], [UIColor systemBlueColor], [UIColor systemPinkColor], [UIColor systemIndigoColor],
                    [UIColor systemPinkColor], [UIColor systemPurpleColor], [UIColor systemOrangeColor],
-                   [UIColor systemGreenColor], [UIColor systemTealColor], [UIColor systemBlueColor],
+                   [UIColor systemGreenColor], [UIColor systemBlueColor],
                    [UIColor systemPinkColor], [UIColor systemPurpleColor], [UIColor systemYellowColor],
                    [UIColor systemOrangeColor], [UIColor systemGreenColor], [UIColor systemOrangeColor], [UIColor systemTealColor],
                    [UIColor systemPurpleColor]];
@@ -5062,7 +5061,7 @@ static void diOpenHomeBarPickWindow(void) {
         @{@"title":@"专辑遮罩",   @"icon":@"music.note",                @"kind":@"page",   @"value":@"DILyricsIslandSettings"},
         @{@"title":@"频谱颜色",   @"icon":@"waveform",                  @"kind":@"page",   @"value":@"MRWRWaveformSettingsController"},
         @{@"title":@"录屏功能",   @"icon":@"record.circle",             @"kind":@"page",   @"value":@"DIRecordEyeXPage"},
-        @{@"title":@"歌词位置",   @"icon":@"quote.bubble",              @"kind":@"page",   @"value":@"DIExpandDefinePage"},
+        /* 3.2.48: 删除「歌词位置」九宫格入口 —— 功能已并入「专辑遮罩」页 */
         @{@"title":@"控制中心",   @"icon":@"switch.2",                  @"kind":@"page",   @"value":@"DICCSettings"},
         @{@"title":@"组件隐藏",   @"icon":@"square.grid.2x2",           @"kind":@"page",   @"value":@"DIWidgetHidePage"},
         @{@"title":@"原生播放",   @"icon":@"play.circle.fill",          @"kind":@"page",   @"value":@"DIPlayerEntryPage"},
@@ -6532,6 +6531,15 @@ static UIWindow *gEnhShadowWin = nil;
     [specs addObject:[self switchSpec:@"反向旋转" key:@"maskRotateReverse" def:@NO]];
     [specs addObject:[self numSlider:@"旋转速度" key:@"maskRotateSpeed" def:45 mn:0 mx:360]];
     /* Island beat/particle controls retired in 3.0.108; original mask controls above remain. */
+
+    /* 3.2.48: 歌词位置功能从原「歌词位置」独立页整段搬到这里(遮罩专辑页下面),
+       参数键/默认值/范围保持现状不变; 独立页入口已删除, 不再有重复。 */
+    [specs addObject:[self groupSpec:@"歌词位置" footer:nil]];
+    [specs addObject:[self switchSpec:@"开启位置" key:@"expandTextOn" def:@YES]];
+    [specs addObject:[self numSlider:@"左右位置" key:@"expandTextX2" def:0 mn:-200 mx:200]];
+    [specs addObject:[self numSlider:@"上下位置" key:@"expandTextY2" def:0 mn:-120 mx:120]];
+    [specs addObject:[self numSlider:@"文字大小" key:@"expandTextScale" def:100 mn:50 mx:200]];
+    [specs addObject:[self switchSpec:@"隐藏投送" key:@"hideRouteOn" def:@NO]];
     return specs;
 }
 
@@ -6632,16 +6640,8 @@ static NSString *gDIIslandColorKey = nil;
     PSSpecifier *animSet = [PSSpecifier preferenceSpecifierNamed:@"素材名称" target:self
         set:NULL get:@selector(readFrameName:) detail:[DIFrameFolders class] cell:PSLinkCell edit:nil];
     [specs addObject:animSet];
-    /* ---- 下: 歌词位置 ---- */
-    /* 2.8.92: 去掉说明文字; 左右/上下改成为"相对基准落点"的增量, 默认 0 就是
-       用户自己调好的那个位置(120,45), 左右范围放宽到 ±200 */
-    [specs addObject:[self groupSpec:@"歌词位置" footer:nil]];
-    [specs addObject:[self switchSpec:@"开启位置" key:@"expandTextOn" def:@YES]];
-    [specs addObject:[self numSlider:@"左右位置" key:@"expandTextX2" def:0 mn:-200 mx:200]];
-    [specs addObject:[self numSlider:@"上下位置" key:@"expandTextY2" def:0 mn:-120 mx:120]];
-    [specs addObject:[self numSlider:@"文字大小" key:@"expandTextScale" def:100 mn:50 mx:200]];
-    /* 2.8.93: 隐藏投送 —— 右下角那颗 AirPlay/输出按钮 */
-    [specs addObject:[self switchSpec:@"隐藏投送" key:@"hideRouteOn" def:@NO]];
+    /* 3.2.48: 原「歌词位置」整组(开启位置/左右/上下/文字大小/隐藏投送)已搬到
+       遮罩专辑页(歌词岛合并页)下面, 这里只保留帧率部分; 独立页入口也已删除。 */
     return specs;
 }
 @end
