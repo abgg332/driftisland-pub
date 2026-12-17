@@ -378,6 +378,7 @@ static CALayer *diFXImageLayer(UIImage *image) {
                rtl:(BOOL)rtl;
 - (void)setInteractiveProgress:(CGFloat)progress rtl:(BOOL)rtl;
 - (void)previewSetOn:(BOOL)on animated:(BOOL)animated;
+- (void)resizeToBounds:(CGRect)bounds;
 - (void)remove;
 @end
 
@@ -400,6 +401,7 @@ static CALayer *diFXImageLayer(UIImage *image) {
 }
 - (void)setInteractiveProgress:(CGFloat)progress rtl:(BOOL)rtl { (void)progress; (void)rtl; }
 - (void)previewSetOn:(BOOL)on animated:(BOOL)animated { (void)on; (void)animated; }
+- (void)resizeToBounds:(CGRect)bounds { (void)bounds; }
 - (void)remove {
     @try { [_root removeFromSuperlayer]; } @catch (NSException *e) { }
     for (CALayer *l in [_root.sublayers copy]) {
@@ -430,6 +432,7 @@ static CALayer *diFXImageLayer(UIImage *image) {
 @property (nonatomic, assign) BOOL lastRtl;
 @property (nonatomic, strong) NSArray *lastImages;
 @property (nonatomic, assign) double lastRotationSeconds;
+@property (nonatomic, assign) CFTimeInterval moveDuration;
 - (CGFloat)hostCornerRadiusForSlot:(NSUInteger)slot size:(CGSize)size;
 - (UIBezierPath *)thumbShadowPathForBounds:(CGRect)bounds;
 - (void)didChangeOn:(BOOL)on;
@@ -513,7 +516,7 @@ static CALayer *diFXImageLayer(UIImage *image) {
         CALayer *art = builtin ? [self builtinArtForSlot:i eye:(i >= 2) on:(i % 2 != 0)]
                                : diFXImageLayer((UIImage *)want);
         if (!art) art = builtin ? diFXDayNightKnobArt(i % 2 != 0) : diFXImageLayer((UIImage *)want);
-        host.masksToBounds = !builtin;
+        host.masksToBounds = (i < 2) ? YES : !builtin;
         [host addSublayer:art];
         self.slotIsBuiltin[i] = @(builtin);
     }
@@ -535,7 +538,9 @@ static CALayer *diFXImageLayer(UIImage *image) {
     CGFloat height = MAX(0, size.height);
     CGFloat height2 = MIN(height, width);   /* 轨道高度不超过宽度，防止极端尺寸 */
     CGRect track = CGRectMake(0, (height - height2) * .5, width, height2);
-    CGFloat inset = MIN(2.0, height2 * .1);
+    /* 3.2.40: 内边距按真实开关 51x31 的比例(2/31)随高度缩放, 这样预览放大后
+       拇指占比/行程与实机 51x31 完全一致(旧版固定 2pt 会让放大的预览拇指偏大)。 */
+    CGFloat inset = MIN(height2 * (2.0 / 31.0), height2 * .1);
     CGFloat diameter = MAX(0, height2 - 2 * inset);
     CGFloat physical = self.rtl ? 1 - self.progress : self.progress;
     CGFloat travel = MAX(0, width - diameter - 2 * inset);
@@ -546,6 +551,10 @@ static CALayer *diFXImageLayer(UIImage *image) {
     CGPoint newThumb = CGPointMake(inset + diameter * .5 + travel * physical, CGRectGetMidY(track));
     self.thumb.position = newThumb;
     self.thumb.shadowPath = [self thumbShadowPathForBounds:self.thumb.bounds].CGPath;
+    /* 3.2.40: 阴影随拇指尺寸等比缩放, 预览放大到 2.5x 时与真实 51x31 开关观感一致 */
+    CGFloat shadowScale = MAX(0.0, diameter / 27.0);
+    self.thumb.shadowRadius = 1.0 * shadowScale;
+    self.thumb.shadowOffset = CGSizeMake(0, 1.0 * shadowScale);
     /* 旋转层不可用 frame，只用 bounds + position */
     self.rotor.bounds = self.thumb.bounds;
     self.rotor.position = CGPointMake(diameter * .5, diameter * .5);
@@ -558,7 +567,9 @@ static CALayer *diFXImageLayer(UIImage *image) {
         host.cornerRadius = [self hostCornerRadiusForSlot:i size:host.bounds.size];
         host.opacity = (float)(i % 2 ? self.progress : 1 - self.progress);
         BOOL builtin = self.slotIsBuiltin.count == 4 ? [self.slotIsBuiltin[i] boolValue] : YES;
-        host.masksToBounds = !builtin;
+        /* 3.2.40: 轨道槽必须按 host.cornerRadius 裁切(否则内置渐变是直角矩形);
+           拇指槽内置画保留 masksToBounds=NO 以露出 L 形外发光。 */
+        host.masksToBounds = (i < 2) ? YES : !builtin;
         CALayer *art = host.sublayers.firstObject;
         if (!art) continue;
         if (builtin) {
@@ -576,12 +587,16 @@ static CALayer *diFXImageLayer(UIImage *image) {
     [CATransaction commit];
 
     if (allowAnim && self.motionOn) {
+        CFTimeInterval dur = self.moveDuration > 0.001 ? self.moveDuration : 0.22;
         if (oldThumb.x != 0 || oldThumb.y != 0) {
-            CABasicAnimation *move = [CABasicAnimation animationWithKeyPath:@"position"];
+            CASpringAnimation *move = [CASpringAnimation animationWithKeyPath:@"position"];
             move.fromValue = [NSValue valueWithCGPoint:oldThumb];
             move.toValue = [NSValue valueWithCGPoint:newThumb];
-            move.duration = .22;
-            move.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+            move.duration = MAX(0.34, dur);
+            move.damping = 15.0;
+            move.stiffness = 220.0;
+            move.mass = 1.0;
+            move.initialVelocity = 0.0;
             [self.thumb addAnimation:move forKey:@"fx_move"];
         }
         if (oldOpacities.count == 4) {
@@ -590,7 +605,7 @@ static CALayer *diFXImageLayer(UIImage *image) {
                 CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
                 fade.fromValue = oldOpacities[i];
                 fade.toValue = @(host.opacity);
-                fade.duration = .22;
+                fade.duration = dur;
                 fade.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
                 [host addAnimation:fade forKey:@"fx_state"];
             }
@@ -674,6 +689,9 @@ static CALayer *diFXImageLayer(UIImage *image) {
 
     self.progress = target;
     BOOL animate = changed && !sizeChanged && motion && allowAnim && transition >= 0;
+    CFTimeInterval dur = 0.22;
+    if (transition > 0.001) dur = MIN(0.5, MAX(0.12, transition));
+    self.moveDuration = dur;
     [self layoutArtworkAnimated:animate fromProgress:0 oldThumb:oldThumb oldOpacities:oldOpacities];
     [self syncRotation];
 
@@ -702,6 +720,14 @@ static CALayer *diFXImageLayer(UIImage *image) {
     [self applyStateOn:on enabled:self.lastEnabled motion:YES rotate:YES
             transition:(animated ? 0.28 : 0.0) images:self.lastImages
       rotationSeconds:self.lastRotationSeconds rtl:self.lastRtl allowAnim:animated bounds:bounds];
+}
+
+- (void)resizeToBounds:(CGRect)bounds {
+    if (CGRectIsEmpty(bounds)) return;
+    BOOL on = self.hasState ? self.lastOn : YES;
+    [self applyStateOn:on enabled:YES motion:YES rotate:YES transition:0
+                images:self.lastImages rotationSeconds:self.lastRotationSeconds rtl:self.lastRtl
+             allowAnim:NO bounds:bounds];
 }
 
 - (void)setInteractiveProgress:(CGFloat)progress rtl:(BOOL)rtl {
@@ -831,14 +857,21 @@ static Class diFXStyleClassForTheme(NSInteger theme) {
 
 #pragma mark - 设置页卡片预览视图（与系统开关共用同一渲染器）
 
+/* 3.2.40: 预览严格按真实系统开关 UISwitch 的 51:31 比例渲染(与实机同一套几何公式:
+   内边距/拇指直径/行程/圆角/阴影都随高度等比), 卡片里只做等比铺放, 不做拉伸变形,
+   所以预览与真实应用逐项同构。 */
+static const CGFloat kDIFXRealSwitchAspect = 51.0 / 31.0;
+
 @interface DIFXPreviewView : UIView
 @property (nonatomic, strong) DIFXStyleRenderer *renderer;
-@property (nonatomic, assign) CGRect artBounds;
+@property (nonatomic, assign) BOOL previewOn;
+@property (nonatomic, assign) CGSize appliedSize;
 - (instancetype)initWithFrame:(CGRect)frame theme:(long)theme;
 - (void)setPreviewOn:(BOOL)on animated:(BOOL)animated;
 @end
 
 @implementation DIFXPreviewView
+
 - (instancetype)initWithFrame:(CGRect)frame theme:(long)theme {
     Class cls = diFXStyleClassForTheme(theme);
     if (!cls) return nil;
@@ -846,18 +879,46 @@ static Class diFXStyleClassForTheme(NSInteger theme) {
     if (!self) return nil;
     self.backgroundColor = UIColor.clearColor;
     self.userInteractionEnabled = NO;
-    CGFloat w = frame.size.width, h = frame.size.height;
-    CGFloat width = MIN(342.0, MAX(0.0, w - 8.0));
-    CGFloat height = MIN(98.0, width * 0.30);
-    CGRect art = CGRectMake((w - width) / 2.0, (h - height) / 2.0, width, height);
-    self.artBounds = art;
+    self.previewOn = YES;
     self.renderer = [[cls alloc] initWithThemeIndex:(NSInteger)theme];
     [self.layer addSublayer:self.renderer.root];
-    [self.renderer updateWithBounds:art on:YES enabled:YES motion:YES rotate:YES
-                         transition:0.0 customImages:nil rotationSeconds:2.4 rtl:NO];
+    [self di_syncRenderer];
     return self;
 }
+
+- (CGRect)di_fitRect {
+    CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
+    if (w < 1.0 || h < 1.0) return CGRectZero;
+    CGFloat aw = w, ah = w / kDIFXRealSwitchAspect;
+    if (ah > h) { ah = h; aw = h * kDIFXRealSwitchAspect; }
+    return CGRectMake((w - aw) / 2.0, (h - ah) / 2.0, aw, ah);
+}
+
+- (void)di_syncRenderer {
+    CGRect rect = [self di_fitRect];
+    if (CGRectIsEmpty(rect)) return;
+    CGSize sz = rect.size;
+    if (self.renderer.hasState &&
+        fabs(sz.width - self.appliedSize.width) < 0.01 &&
+        fabs(sz.height - self.appliedSize.height) < 0.01) {
+        return;
+    }
+    self.appliedSize = sz;
+    if (!self.renderer.hasState) {
+        [self.renderer updateWithBounds:rect on:YES enabled:YES motion:YES rotate:YES
+                             transition:0.0 customImages:nil rotationSeconds:2.4 rtl:NO];
+    } else {
+        [self.renderer resizeToBounds:rect];
+    }
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    [self di_syncRenderer];
+}
+
 - (void)setPreviewOn:(BOOL)on animated:(BOOL)animated {
+    self.previewOn = on;
     [self.renderer previewSetOn:on animated:animated];
 }
 @end

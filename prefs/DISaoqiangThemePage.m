@@ -198,7 +198,8 @@ static void DISQWriteTheme(NSInteger idx) {
         typedef UIView *(*DIFXCreatePreviewFn)(CGRect, long);
         DIFXCreatePreviewFn createFn = (DIFXCreatePreviewFn)dlsym(RTLD_DEFAULT, "diFXCreatePreviewView");
         if (createFn) {
-            pv = createFn(CGRectMake(0.0, 0.0, 290.0, 132.0), (long)index);
+            /* 3.2.40: 预览按真实 UISwitch 51:31 比例创建, 卡片里等比放大显示 */
+            pv = createFn(CGRectMake(0.0, 0.0, 132.0, 80.0), (long)index);
             if (pv) _diPreviewIsCustom = YES;
         }
     }
@@ -299,12 +300,28 @@ static void DISQWriteTheme(NSInteger idx) {
     CGFloat w = self.bounds.size.width;
     CGFloat h = self.bounds.size.height;
     if (self.previewView) {
-        CGSize base = self.previewView.bounds.size;
-        if (base.width > 1.0 && base.height > 1.0) {
-            CGFloat s = MIN((w - 20.0) / base.width, (h * 0.54) / base.height);
-            if (s > 0.0) {
-                self.previewView.transform = CGAffineTransformMakeScale(s, s);
-                self.previewView.center = CGPointMake(w / 2.0, h * 0.34);
+        if (self.diPreviewIsCustom) {
+            /* 3.2.40: 卡片内等比铺放真实比例(51:31)开关预览, 不拉伸 */
+            CGFloat maxW = w - 28.0;
+            CGFloat maxH = h * 0.54;
+            CGFloat aspect = 51.0 / 31.0;
+            CGFloat pw = MIN(maxW, maxH * aspect);
+            CGFloat ph = pw / aspect;
+            self.previewView.transform = CGAffineTransformIdentity;
+            if (fabs(self.previewView.bounds.size.width - pw) > 0.01 ||
+                fabs(self.previewView.bounds.size.height - ph) > 0.01) {
+                self.previewView.bounds = CGRectMake(0.0, 0.0, pw, ph);
+                [self.previewView setNeedsLayout];
+            }
+            self.previewView.center = CGPointMake(w / 2.0, h * 0.34);
+        } else {
+            CGSize base = self.previewView.bounds.size;
+            if (base.width > 1.0 && base.height > 1.0) {
+                CGFloat s = MIN((w - 20.0) / base.width, (h * 0.54) / base.height);
+                if (s > 0.0) {
+                    self.previewView.transform = CGAffineTransformMakeScale(s, s);
+                    self.previewView.center = CGPointMake(w / 2.0, h * 0.34);
+                }
             }
         }
     }
