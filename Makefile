@@ -14,7 +14,7 @@ DriftIsland_CFLAGS += -DTHEOS_PACKAGE_SCHEME_ROOTHIDE=1
 DriftIsland_LIBRARIES += roothide
 endif
 
-# 3.2.44: 全局开关三套自绘动态款式(黑胶唱片/离子漩涡/双环轨道)的系统开关渲染层
+# 3.2.45: 三套款式高精度重画(橙黄黑胶唱针/青绿离子涡轮/紫青∞双环彩带), 贴近视频; 系统开关渲染层
 DISwitchFX_FILES = DISwitchFX.m
 DISwitchFX_CFLAGS = -fobjc-arc
 DISwitchFX_FRAMEWORKS = UIKit Foundation QuartzCore

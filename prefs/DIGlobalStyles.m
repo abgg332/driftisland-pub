@@ -8,17 +8,6 @@ static UIColor *digsColor(uint32_t rgb, CGFloat a) {
                            alpha:a];
 }
 
-static void digsSpin(CALayer *layer, NSString *key, CFTimeInterval duration, BOOL reverse) {
-    if (!layer || duration <= 0.05) return;
-    CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
-    spin.fromValue = @(0.0);
-    spin.toValue = @(reverse ? -M_PI * 2.0 : M_PI * 2.0);
-    spin.duration = duration;
-    spin.repeatCount = HUGE_VALF;
-    spin.removedOnCompletion = NO;
-    [layer addAnimation:spin forKey:key];
-}
-
 static void digsPulse(CALayer *layer, NSString *key, CGFloat minScale, CGFloat maxScale,
                       CFTimeInterval duration, NSString *path) {
     if (!layer) return;
@@ -52,14 +41,6 @@ static CAGradientLayer *digsRadialGradient(CGRect frame, NSArray *colors, NSArra
     g.startPoint = start;
     g.endPoint = end;
     return g;
-}
-
-static CAShapeLayer *digsCircle(CGRect frame, UIColor *color) {
-    CAShapeLayer *s = [CAShapeLayer layer];
-    s.frame = frame;
-    s.path = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(0, 0, frame.size.width, frame.size.height)].CGPath;
-    s.fillColor = color.CGColor;
-    return s;
 }
 
 #pragma mark - 渲染器基类
@@ -227,731 +208,406 @@ static CAShapeLayer *digsCircle(CGRect frame, UIColor *color) {
 }
 @end
 
-#pragma mark - 款式一：黑胶唱片（Vinyl Record）
+#pragma mark - 款式一：黑胶唱针（Vinyl Tonearm）—— 橙黄胶囊 + 唱针臂 + 旋转黑胶唱片
 
 @interface DIGSVinylRenderer : DIGSStyleRenderer
-@property (nonatomic, strong) CALayer *spinLayer;
-@property (nonatomic, strong) CAGradientLayer *discBg;
-@property (nonatomic, strong) NSMutableArray<CAShapeLayer *> *grooves;
-@property (nonatomic, strong) CAGradientLayer *labelLayer;
-@property (nonatomic, strong) CAShapeLayer *holeLayer;
-@property (nonatomic, strong) CAShapeLayer *highlightArc;
-@property (nonatomic, strong) CAShapeLayer *tintLayer;
-@property (nonatomic, strong) CAGradientLayer *glintLayer;
-@property (nonatomic, strong) CALayer *onArm;
-@property (nonatomic, strong) CALayer *offArm;
+@property (nonatomic, strong) CAGradientLayer *onBg;
+@property (nonatomic, strong) CAGradientLayer *offBg;
+@property (nonatomic, strong) CALayer *armPivot;      // 唱针臂（画在轨道上，转轴在左）
+@property (nonatomic, strong) CAShapeLayer *armShape;
+@property (nonatomic, strong) CAShapeLayer *armHead;
+@property (nonatomic, strong) CALayer *disc;          // 唱片（画在滑块上）
+@property (nonatomic, strong) CAShapeLayer *grooves;
+@property (nonatomic, strong) CAShapeLayer *discLabel;
+@property (nonatomic, strong) CAShapeLayer *spindle;
 @end
 
 @implementation DIGSVinylRenderer
 
 - (void)buildArt {
-    self.grooves = [NSMutableArray array];
+    // 开启态：橙黄→琥珀渐变轨道
+    self.onBg = digsLinearGradient(CGRectZero,
+        @[(__bridge id)digsColor(0xFFD24A,1).CGColor,
+          (__bridge id)digsColor(0xFFB020,1).CGColor,
+          (__bridge id)digsColor(0xF5770C,1).CGColor],
+        CGPointMake(0, 0), CGPointMake(1, 0.6));
+    [self.onTrack addSublayer:self.onBg];
 
-    /* 轨道 ON：暖金黑胶唱盘 */
-    CAGradientLayer *onBg = digsLinearGradient(CGRectZero,
-        @[(__bridge id)digsColor(0xFFE2A8, 1).CGColor,
-          (__bridge id)digsColor(0xF5B155, 1).CGColor,
-          (__bridge id)digsColor(0xDE8B30, 1).CGColor],
-        CGPointMake(0.5, 0.0), CGPointMake(0.5, 1.0));
-    onBg.name = @"deckOn";
-    [self.onTrack addSublayer:onBg];
+    // 关闭态：冷灰轨道
+    self.offBg = digsLinearGradient(CGRectZero,
+        @[(__bridge id)digsColor(0x9AA0A6,1).CGColor,
+          (__bridge id)digsColor(0x6B7075,1).CGColor],
+        CGPointMake(0, 0), CGPointMake(1, 1));
+    [self.offTrack addSublayer:self.offBg];
 
-    CAGradientLayer *onSheen = digsLinearGradient(CGRectZero,
-        @[(__bridge id)[UIColor colorWithWhite:1 alpha:0.50].CGColor,
-          (__bridge id)[UIColor colorWithWhite:1 alpha:0.0].CGColor],
-        CGPointMake(0.5, 0.0), CGPointMake(0.5, 1.0));
-    onSheen.name = @"sheenOn";
-    [self.onTrack addSublayer:onSheen];
+    // 唱针臂（两段：细长臂 + 针头），转轴在左端
+    self.armPivot = [CALayer layer];
+    self.armShape = [CAShapeLayer layer];
+    self.armShape.fillColor = digsColor(0x2B2B2E,1).CGColor;
+    self.armShape.strokeColor = digsColor(0x5A5A5E,1).CGColor;
+    self.armShape.lineWidth = 0.6;
+    [self.armPivot addSublayer:self.armShape];
+    self.armHead = [CAShapeLayer layer];
+    self.armHead.fillColor = digsColor(0xD9D9DE,1).CGColor;
+    [self.armPivot addSublayer:self.armHead];
+    [self.onTrack addSublayer:self.armPivot];
 
-    CAShapeLayer *onRim = [CAShapeLayer layer];
-    onRim.name = @"rimOn";
-    onRim.fillColor = [UIColor clearColor].CGColor;
-    onRim.strokeColor = digsColor(0xFFF3D2, 0.85).CGColor;
-    onRim.lineWidth = 1.0;
-    [self.onTrack addSublayer:onRim];
+    // 唱片：黑胶圆盘 + 纹路 + 橙红标签 + 中心孔
+    self.disc = [CALayer layer];
+    self.disc.masksToBounds = YES;
+    self.disc.backgroundColor = digsColor(0x141214,1).CGColor;
+    [self.thumb addSublayer:self.disc];
 
-    /* 轨道 OFF：深胡桃木色 */
-    CAGradientLayer *offBg = digsLinearGradient(CGRectZero,
-        @[(__bridge id)digsColor(0x4A3931, 1).CGColor,
-          (__bridge id)digsColor(0x2C211C, 1).CGColor,
-          (__bridge id)digsColor(0x17100D, 1).CGColor],
-        CGPointMake(0.5, 0.0), CGPointMake(0.5, 1.0));
-    offBg.name = @"deckOff";
-    [self.offTrack addSublayer:offBg];
+    self.grooves = [CAShapeLayer layer];
+    self.grooves.fillColor = [UIColor clearColor].CGColor;
+    self.grooves.strokeColor = digsColor(0x4A3A2E,0.85).CGColor;
+    self.grooves.lineWidth = 0.7;
+    [self.disc addSublayer:self.grooves];
 
-    CAGradientLayer *offSheen = digsLinearGradient(CGRectZero,
-        @[(__bridge id)[UIColor colorWithWhite:1 alpha:0.16].CGColor,
-          (__bridge id)[UIColor colorWithWhite:1 alpha:0.0].CGColor],
-        CGPointMake(0.5, 0.0), CGPointMake(0.5, 1.0));
-    offSheen.name = @"sheenOff";
-    [self.offTrack addSublayer:offSheen];
+    self.discLabel = [CAShapeLayer layer];
+    self.discLabel.fillColor = digsColor(0xFF5A2A,1).CGColor;
+    [self.disc addSublayer:self.discLabel];
 
-    CAShapeLayer *offRim = [CAShapeLayer layer];
-    offRim.name = @"rimOff";
-    offRim.fillColor = [UIColor clearColor].CGColor;
-    offRim.strokeColor = [UIColor colorWithWhite:1 alpha:0.14].CGColor;
-    offRim.lineWidth = 0.9;
-    [self.offTrack addSublayer:offRim];
-
-    /* 唱针臂：开=深铜色压在唱片上，关=浅色停在右侧 */
-    self.onArm = [self armLayerWithColor:digsColor(0x5A3315, 0.92)];
-    self.offArm = [self armLayerWithColor:digsColor(0xC9B69E, 0.55)];
-    [self.onTrack addSublayer:self.onArm];
-    [self.offTrack addSublayer:self.offArm];
-
-    /* 轨道滑过的高光扫光 */
-    self.glintLayer = digsLinearGradient(CGRectZero,
-        @[(__bridge id)[UIColor colorWithWhite:1 alpha:0.0].CGColor,
-          (__bridge id)[UIColor colorWithWhite:1 alpha:0.32].CGColor,
-          (__bridge id)[UIColor colorWithWhite:1 alpha:0.0].CGColor],
-        CGPointMake(0.0, 0.5), CGPointMake(1.0, 0.5));
-    [self.onTrack addSublayer:self.glintLayer];
-
-    /* 拇指：黑胶唱片 */
-    self.spinLayer = [CALayer layer];
-    self.spinLayer.masksToBounds = YES;
-    [self.thumb addSublayer:self.spinLayer];
-
-    self.discBg = digsRadialGradient(CGRectZero,
-        @[(__bridge id)digsColor(0x3C3C45, 1).CGColor,
-          (__bridge id)digsColor(0x18181D, 1).CGColor,
-          (__bridge id)digsColor(0x08080B, 1).CGColor],
-        @[@0.0, @0.62, @1.0], CGPointMake(0.38, 0.34), CGPointMake(1.0, 1.0));
-    self.discBg.masksToBounds = YES;
-    [self.spinLayer addSublayer:self.discBg];
-
-    for (int i = 0; i < 5; i++) {
-        CAShapeLayer *g = [CAShapeLayer layer];
-        g.fillColor = [UIColor clearColor].CGColor;
-        g.strokeColor = [UIColor colorWithWhite:1 alpha:(0.055 + i * 0.014)].CGColor;
-        g.lineWidth = 0.8;
-        [self.spinLayer addSublayer:g];
-        [self.grooves addObject:g];
-    }
-
-    self.labelLayer = digsRadialGradient(CGRectZero,
-        @[(__bridge id)digsColor(0xFFC066, 1).CGColor,
-          (__bridge id)digsColor(0xF05E32, 1).CGColor,
-          (__bridge id)digsColor(0xC2301D, 1).CGColor],
-        @[@0.0, @0.55, @1.0], CGPointMake(0.42, 0.36), CGPointMake(1.0, 1.0));
-    self.labelLayer.masksToBounds = YES;
-    [self.spinLayer addSublayer:self.labelLayer];
-
-    self.holeLayer = digsCircle(CGRectZero, digsColor(0x120D0B, 1.0));
-    [self.spinLayer addSublayer:self.holeLayer];
-
-    self.highlightArc = [CAShapeLayer layer];
-    self.highlightArc.fillColor = [UIColor clearColor].CGColor;
-    self.highlightArc.strokeColor = [UIColor colorWithWhite:1 alpha:0.42].CGColor;
-    self.highlightArc.lineCap = kCALineCapRound;
-    [self.spinLayer addSublayer:self.highlightArc];
-
-    self.tintLayer = digsCircle(CGRectZero, [[UIColor blackColor] colorWithAlphaComponent:0.22]);
-    [self.spinLayer addSublayer:self.tintLayer];
-
-    digsSpin(self.spinLayer, @"digs_vinyl_spin", 3.4, NO);
-    digsPulse(self.glintLayer, @"digs_vinyl_glint_pulse", 0.9, 1.1, 2.6, @"transform.scale.x");
-}
-
-- (CALayer *)armLayerWithColor:(UIColor *)color {
-    CALayer *holder = [CALayer layer];
-    holder.backgroundColor = [UIColor clearColor].CGColor;
-    CAShapeLayer *arm = [CAShapeLayer layer];
-    arm.name = @"arm";
-    arm.fillColor = [UIColor clearColor].CGColor;
-    arm.strokeColor = color.CGColor;
-    arm.lineWidth = 2.0;
-    arm.lineCap = kCALineCapRound;
-    [holder addSublayer:arm];
-    CAShapeLayer *pivot = [CAShapeLayer layer];
-    pivot.name = @"pivot";
-    pivot.fillColor = color.CGColor;
-    [holder addSublayer:pivot];
-    return holder;
+    self.spindle = [CAShapeLayer layer];
+    self.spindle.fillColor = digsColor(0xF6E7D8,1).CGColor;
+    [self.disc addSublayer:self.spindle];
 }
 
 - (void)layoutArt {
-    CGFloat w = self.boundsSize.width, h = self.boundsSize.height;
+    CGSize s = self.boundsSize;
+    CGFloat w = s.width, h = s.height;
+    self.onBg.frame = self.onTrack.bounds;
+    self.offBg.frame = self.offTrack.bounds;
+
+    // 唱针臂：转轴位于左侧 1/4 处，向右下指向唱片
+    CGPoint pivot = CGPointMake(w * 0.17, h * 0.30);
+    self.armPivot.anchorPoint = CGPointMake(0, 0);
+    self.armPivot.position = pivot;
+    CGFloat armLen = h * 0.72;
+    self.armShape.frame = CGRectMake(0, 0, armLen, h * 0.16);
+    UIBezierPath *arm = [UIBezierPath bezierPath];
+    [arm moveToPoint:CGPointMake(0, h*0.02)];
+    [arm addLineToPoint:CGPointMake(armLen*0.82, h*0.10)];
+    [arm addLineToPoint:CGPointMake(armLen, h*0.155)];
+    [arm addLineToPoint:CGPointMake(armLen*0.86, h*0.155)];
+    [arm addLineToPoint:CGPointMake(0, h*0.085)];
+    [arm closePath];
+    self.armShape.path = arm.CGPath;
+    self.armHead.frame = CGRectMake(armLen*0.84, h*0.11, h*0.16, h*0.16);
+    self.armHead.path = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(0,0,h*0.16,h*0.16)].CGPath;
+    self.armPivot.transform = CATransform3DMakeRotation(0.0, 0, 0, 1);
+
+    // 唱片盘铺满滑块
     CGFloat d = self.thumbD;
-
-    for (CALayer *track in @[self.onTrack, self.offTrack]) {
-        for (CALayer *l in track.sublayers) {
-            if ([l.name isEqualToString:@"deckOn"] || [l.name isEqualToString:@"deckOff"]) {
-                l.frame = CGRectMake(0, 0, w, h);
-            } else if ([l.name isEqualToString:@"sheenOn"] || [l.name isEqualToString:@"sheenOff"]) {
-                l.frame = CGRectMake(0, 0, w, h * 0.55);
-                if ([l isKindOfClass:[CAGradientLayer class]]) {
-                    ((CAGradientLayer *)l).cornerRadius = h * 0.275;
-                }
-            } else if ([l.name isEqualToString:@"rimOn"] || [l.name isEqualToString:@"rimOff"]) {
-                CAShapeLayer *s = (CAShapeLayer *)l;
-                s.frame = CGRectMake(0, 0, w, h);
-                s.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(CGRectMake(0, 0, w, h), 0.8, 0.8)
-                                                    cornerRadius:(h - 1.6) * 0.5].CGPath;
-            }
-        }
+    self.disc.frame = CGRectMake(0, 0, d, d);
+    self.disc.cornerRadius = d * 0.5;
+    UIBezierPath *gr = [UIBezierPath bezierPath];
+    for (NSInteger i = 1; i <= 4; i++) {
+        CGFloat r = d * (0.22 + i * 0.062);
+        [gr moveToPoint:CGPointMake(d*0.5 + r, d*0.5)];
+        [gr addArcWithCenter:CGPointMake(d*0.5, d*0.5) radius:r startAngle:0 endAngle:M_PI*2 clockwise:YES];
     }
-    self.glintLayer.frame = CGRectMake(-w * 0.35, 0, w * 0.35, h);
+    self.grooves.frame = self.disc.bounds;
+    self.grooves.path = gr.CGPath;
+    CGFloat lr = d * 0.20;
+    self.discLabel.frame = CGRectMake(0,0,d,d);
+    self.discLabel.path = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(d*0.5-lr, d*0.5-lr, lr*2, lr*2)].CGPath;
+    CGFloat sr = d * 0.045;
+    self.spindle.frame = CGRectMake(0,0,d,d);
+    self.spindle.path = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(d*0.5-sr, d*0.5-sr, sr*2, sr*2)].CGPath;
 
-    /* 唱臂几何 */
-    CGFloat pivotX = w - h * 0.24, pivotY = h * 0.26;
-    CGFloat armLen = h * 0.46;
-    [self layoutArm:self.onArm pivot:CGPointMake(pivotX, pivotY) length:armLen];
-    [self layoutArm:self.offArm pivot:CGPointMake(pivotX, pivotY) length:armLen * 0.86];
-
-    /* 拇指唱片 */
-    CGFloat r = d * 0.5;
-    self.spinLayer.bounds = CGRectMake(0, 0, d, d);
-    self.spinLayer.position = CGPointMake(r, r);
-    self.spinLayer.cornerRadius = r;
-    self.discBg.frame = CGRectMake(0, 0, d, d);
-    self.discBg.cornerRadius = r;
-    for (NSUInteger i = 0; i < self.grooves.count; i++) {
-        CAShapeLayer *g = self.grooves[i];
-        CGFloat inset = d * (0.055 + i * 0.032);
-        g.frame = CGRectInset(CGRectMake(0, 0, d, d), inset, inset);
-        CGFloat gd = d - inset * 2;
-        g.path = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(0.4, 0.4, gd - 0.8, gd - 0.8)].CGPath;
-    }
-    CGFloat labelD = d * 0.36;
-    self.labelLayer.frame = CGRectMake(r - labelD * 0.5, r - labelD * 0.5, labelD, labelD);
-    self.labelLayer.cornerRadius = labelD * 0.5;
-    CGFloat holeD = d * 0.075;
-    self.holeLayer.frame = CGRectMake(r - holeD * 0.5, r - holeD * 0.5, holeD, holeD);
-    self.holeLayer.path = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(0, 0, holeD, holeD)].CGPath;
-    self.highlightArc.frame = CGRectMake(0, 0, d, d);
-    UIBezierPath *arc = [UIBezierPath bezierPathWithArcCenter:CGPointMake(r, r)
-                                                       radius:d * 0.38
-                                                   startAngle:-2.35
-                                                     endAngle:-1.1
-                                                    clockwise:YES];
-    self.highlightArc.path = arc.CGPath;
-    self.highlightArc.lineWidth = MAX(1.0, d * 0.04);
-    self.tintLayer.frame = CGRectMake(0, 0, d, d);
-    self.tintLayer.path = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(0, 0, d, d)].CGPath;
-
-    /* 扫光动画根据宽度重建 */
-    [self.glintLayer removeAnimationForKey:@"digs_vinyl_glint_move"];
-    CABasicAnimation *move = [CABasicAnimation animationWithKeyPath:@"position.x"];
-    move.fromValue = @(-w * 0.2);
-    move.toValue = @(w * 1.2);
-    move.duration = 2.9;
-    move.repeatCount = HUGE_VALF;
-    move.removedOnCompletion = NO;
-    move.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-    [self.glintLayer addAnimation:move forKey:@"digs_vinyl_glint_move"];
-}
-
-- (void)layoutArm:(CALayer *)holder pivot:(CGPoint)pivot length:(CGFloat)length {
-    CGFloat box = MAX(12.0, length * 1.25);
-    holder.bounds = CGRectMake(0, 0, box, box);
-    holder.position = pivot;
-    CAShapeLayer *arm = nil;
-    CAShapeLayer *dot = nil;
-    for (CALayer *l in holder.sublayers) {
-        if ([l isKindOfClass:[CAShapeLayer class]] && [l.name isEqualToString:@"arm"]) arm = (CAShapeLayer *)l;
-        if ([l isKindOfClass:[CAShapeLayer class]] && [l.name isEqualToString:@"pivot"]) dot = (CAShapeLayer *)l;
-    }
-    if (!arm || !dot) return;
-    CGPoint c = CGPointMake(box * 0.5, box * 0.5);
-    CGFloat armLen = length * 0.86;
-    UIBezierPath *p = [UIBezierPath bezierPath];
-    [p moveToPoint:c];
-    [p addLineToPoint:CGPointMake(c.x - armLen, c.y - armLen * 0.16)];
-    arm.frame = CGRectMake(0, 0, box, box);
-    arm.path = p.CGPath;
-    arm.lineWidth = MAX(1.2, box * 0.055);
-    CGFloat pd = MAX(2.4, box * 0.14);
-    dot.frame = CGRectMake(c.x - pd * 0.5, c.y - pd * 0.5, pd, pd);
-    dot.path = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(0, 0, pd, pd)].CGPath;
-    [holder removeAnimationForKey:@"digs_arm_sway"];
-    CABasicAnimation *sway = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
-    sway.fromValue = @(-0.14);
-    sway.toValue = @(-0.02);
-    sway.autoreverses = YES;
-    sway.duration = 1.7;
-    sway.repeatCount = HUGE_VALF;
-    sway.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-    [holder addAnimation:sway forKey:@"digs_arm_sway"];
+    // 唱片持续旋转（实时动态）
+    [self.disc removeAnimationForKey:@"vinyl_spin"];
+    CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+    spin.fromValue = @0; spin.toValue = @(M_PI*2);
+    spin.duration = 2.6; spin.repeatCount = HUGE_VALF; spin.removedOnCompletion = NO;
+    [self.disc addAnimation:spin forKey:@"vinyl_spin"];
 }
 
 - (void)applyThumbProgress:(CGFloat)progress {
-    self.tintLayer.opacity = (float)(0.24 * (1.0 - progress));
+    // 音柱随滑动抬起：越接近关闭，唱针抬得越高
+    CGFloat angle = (1.0 - progress) * 0.22;
+    self.armPivot.transform = CATransform3DMakeRotation(angle, 0, 0, 1);
 }
 
 - (void)updateStateAppearance:(BOOL)on {
-    (void)on;
+    // 唱针落在唱片 / 抬起：轻微摆动
+    [self.armPivot removeAnimationForKey:@"arm_idle"];
+    CABasicAnimation *sway = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+    CGFloat base = on ? 0.0 : 0.22;
+    sway.fromValue = @(base - 0.02);
+    sway.toValue = @(base + 0.02);
+    sway.duration = on ? 0.9 : 1.6;
+    sway.autoreverses = YES; sway.repeatCount = HUGE_VALF; sway.removedOnCompletion = NO;
+    [self.armPivot addAnimation:sway forKey:@"arm_idle"];
 }
 @end
 
-#pragma mark - 款式二：离子漩涡（Ion Vortex）
-
-static void digsSpinFrom(CALayer *layer, NSString *key, CFTimeInterval duration, BOOL reverse, CGFloat startAngle) {
-    if (!layer || duration <= 0.05) return;
-    CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
-    spin.fromValue = @(startAngle);
-    spin.toValue = @(startAngle + (reverse ? -M_PI * 2.0 : M_PI * 2.0));
-    spin.duration = duration;
-    spin.repeatCount = HUGE_VALF;
-    spin.removedOnCompletion = NO;
-    [layer addAnimation:spin forKey:key];
-}
-
-static CGPathRef digsEllipsePath(CGFloat centerX, CGFloat centerY, CGFloat rw, CGFloat rh) {
-    return [UIBezierPath bezierPathWithOvalInRect:CGRectMake(centerX - rw * 0.5, centerY - rh * 0.5, rw, rh)].CGPath;
-}
+#pragma mark - 款式二：离子涡轮（Ion Turbine）—— 深青黑底 + ON 能量环 + 十二叶青绿涡轮
 
 @interface DIGSIonRenderer : DIGSStyleRenderer
-@property (nonatomic, strong) CALayer *onThumb;
-@property (nonatomic, strong) CALayer *offThumb;
+@property (nonatomic, strong) CAGradientLayer *onBg;
+@property (nonatomic, strong) CAGradientLayer *offBg;
+@property (nonatomic, strong) CATextLayer *stateLabel;   // ON / OFF
+@property (nonatomic, strong) CAShapeLayer *halo;         // 轨道里的能量环
+@property (nonatomic, strong) CALayer *turbine;          // 涡轮（滑块上）
+@property (nonatomic, strong) CAShapeLayer *blades;      // 十二叶片
+@property (nonatomic, strong) CAShapeLayer *ring;        // 外环
+@property (nonatomic, strong) CAGradientLayer *core;     // 发光核心
 @end
 
 @implementation DIGSIonRenderer
 
 - (void)buildArt {
-    [self buildVortexTrack:self.onTrack on:YES];
-    [self buildVortexTrack:self.offTrack on:NO];
-    self.onThumb = [self buildOrb:YES];
-    self.offThumb = [self buildOrb:NO];
-    self.offThumb.opacity = 0.0f;
-    [self.thumb addSublayer:self.offThumb];
-    [self.thumb addSublayer:self.onThumb];
-}
+    self.onBg = digsLinearGradient(CGRectZero,
+        @[(__bridge id)digsColor(0x0E2A2B,1).CGColor,
+          (__bridge id)digsColor(0x123C3A,1).CGColor,
+          (__bridge id)digsColor(0x0B2224,1).CGColor],
+        CGPointMake(0, 0), CGPointMake(1, 1));
+    [self.onTrack addSublayer:self.onBg];
 
-- (void)buildVortexTrack:(CALayer *)track on:(BOOL)on {
-    CAGradientLayer *bg = digsLinearGradient(CGRectMake(0, 0, 220, 100),
-        on ? @[(__bridge id)digsColor(0x0A1B44, 1).CGColor,
-               (__bridge id)digsColor(0x11225C, 1).CGColor,
-               (__bridge id)digsColor(0x050E24, 1).CGColor]
-           : @[(__bridge id)digsColor(0x070B18, 1).CGColor,
-               (__bridge id)digsColor(0x0B1024, 1).CGColor,
-               (__bridge id)digsColor(0x04060D, 1).CGColor],
-        CGPointMake(0.5, 0.0), CGPointMake(0.5, 1.0));
-    bg.name = @"ionBg";
-    [track addSublayer:bg];
+    self.offBg = digsLinearGradient(CGRectZero,
+        @[(__bridge id)digsColor(0x3A3F42,1).CGColor,
+          (__bridge id)digsColor(0x262B2D,1).CGColor],
+        CGPointMake(0, 0), CGPointMake(1, 1));
+    [self.offTrack addSublayer:self.offBg];
 
-    CALayer *vortex = [CALayer layer];
-    vortex.name = @"ionVortex";
-    [track addSublayer:vortex];
-    NSArray *colors = on ? @[digsColor(0x69F4FF, 0.92), digsColor(0x8E7BFF, 0.82), digsColor(0x47C8FF, 0.72)]
-                         : @[digsColor(0x5980C4, 0.55), digsColor(0x6A5BB0, 0.55), digsColor(0x4366A8, 0.5)];
-    for (int i = 0; i < 3; i++) {
-        CALayer *holder = [CALayer layer];
-        holder.name = [NSString stringWithFormat:@"ionRing%d", i];
-        CAShapeLayer *arc = [CAShapeLayer layer];
-        arc.name = @"ionArc";
-        arc.fillColor = [UIColor clearColor].CGColor;
-        arc.strokeColor = ((UIColor *)colors[i]).CGColor;
-        arc.lineCap = kCALineCapRound;
-        [holder addSublayer:arc];
-        [vortex addSublayer:holder];
-        digsSpin(holder, @"digs_vortex_spin", on ? (2.6 + i * 0.9) : (4.6 + i * 1.2), i % 2 == 1);
-    }
+    // ON / OFF 文字
+    self.stateLabel = [CATextLayer layer];
+    self.stateLabel.font = (__bridge CFTypeRef)@"Helvetica-Bold";
+    self.stateLabel.fontSize = 10;
+    self.stateLabel.alignmentMode = kCAAlignmentCenter;
+    self.stateLabel.contentsScale = [UIScreen mainScreen].scale;
+    [self.onTrack addSublayer:self.stateLabel];
 
-    CAShapeLayer *core = [CAShapeLayer layer];
-    core.name = @"ionCore";
-    core.fillColor = (on ? digsColor(0xD9FFFF, 0.95) : digsColor(0x88A8E8, 0.55)).CGColor;
-    core.shadowColor = (on ? digsColor(0x62EFFF, 1) : digsColor(0x5A7CE0, 1)).CGColor;
-    core.shadowOpacity = on ? 0.95f : 0.5f;
-    core.shadowOffset = CGSizeZero;
-    [track addSublayer:core];
-    digsPulse(core, @"digs_ion_core_pulse", 0.78, 1.16, on ? 1.15 : 2.1, @"transform.scale");
-    digsPulse(core, @"digs_ion_core_glow", 0.55, 0.95, on ? 1.5 : 2.4, @"opacity");
+    // 能量环（轨道内，绕文字）
+    self.halo = [CAShapeLayer layer];
+    self.halo.fillColor = [UIColor clearColor].CGColor;
+    self.halo.strokeColor = digsColor(0x2FE0C8,0.55).CGColor;
+    self.halo.lineWidth = 1.0;
+    self.halo.lineDashPattern = @[@2, @4];
+    [self.onTrack addSublayer:self.halo];
 
-    CALayer *spinners = [CALayer layer];
-    spinners.name = @"ionParticles";
-    [track addSublayer:spinners];
-    for (int i = 0; i < 6; i++) {
-        CAShapeLayer *dot = digsCircle(CGRectZero, (UIColor *)colors[i % 3]);
-        dot.name = @"ionDot";
-        [spinners addSublayer:dot];
-    }
-    digsSpin(spinners, @"digs_ion_particles_spin", on ? 3.6 : 5.8, NO);
-}
+    // 涡轮滑块
+    self.turbine = [CALayer layer];
+    [self.thumb addSublayer:self.turbine];
 
-- (CALayer *)buildOrb:(BOOL)on {
-    CALayer *art = [CALayer layer];
-    art.name = on ? @"orbOn" : @"orbOff";
+    self.ring = [CAShapeLayer layer];
+    self.ring.fillColor = digsColor(0x0A1E20,1).CGColor;
+    self.ring.strokeColor = digsColor(0x3FE6CE,0.9).CGColor;
+    self.ring.lineWidth = 1.6;
+    [self.turbine addSublayer:self.ring];
 
-    CAGradientLayer *glow = digsRadialGradient(CGRectZero,
-        @[(__bridge id)(on ? digsColor(0x66EEFF, 0.55) : digsColor(0x5E7CD8, 0.30)).CGColor,
-          (__bridge id)(on ? digsColor(0x7A6BFF, 0.22) : digsColor(0x4B4A9B, 0.10)).CGColor,
-          (__bridge id)[UIColor clearColor].CGColor],
-        @[@0.0, @0.55, @1.0], CGPointMake(0.5, 0.5), CGPointMake(1.0, 1.0));
-    glow.name = @"orbGlow";
-    [art addSublayer:glow];
-    digsPulse(glow, @"digs_orb_glow_pulse", 0.86, 1.12, on ? 1.4 : 2.3, @"transform.scale");
+    self.blades = [CAShapeLayer layer];
+    self.blades.fillColor = digsColor(0x3FE6CE,0.92).CGColor;
+    [self.turbine addSublayer:self.blades];
 
-    CAGradientLayer *body = digsRadialGradient(CGRectZero,
-        on ? @[(__bridge id)digsColor(0xF4FFFF, 1).CGColor,
-               (__bridge id)digsColor(0x62ECFF, 1).CGColor,
-               (__bridge id)digsColor(0x2F6DFF, 1).CGColor,
-               (__bridge id)digsColor(0x141A5E, 1).CGColor]
-           : @[(__bridge id)digsColor(0xB9D0FF, 1).CGColor,
-               (__bridge id)digsColor(0x5C8AE0, 1).CGColor,
-               (__bridge id)digsColor(0x2E3B8C, 1).CGColor,
-               (__bridge id)digsColor(0x11132E, 1).CGColor],
-        @[@0.0, @0.32, @0.72, @1.0], CGPointMake(0.36, 0.30), CGPointMake(1.0, 1.0));
-    body.name = @"orbBody";
-    body.masksToBounds = YES;
-    [art addSublayer:body];
-
-    CAShapeLayer *spec = digsCircle(CGRectZero, [UIColor colorWithWhite:1 alpha:(on ? 0.62 : 0.30)]);
-    spec.name = @"orbSpec";
-    [art addSublayer:spec];
-
-    for (int i = 0; i < 2; i++) {
-        CALayer *holder = [CALayer layer];
-        holder.name = [NSString stringWithFormat:@"orbRing%d", i];
-        CAShapeLayer *ring = [CAShapeLayer layer];
-        ring.name = @"orbRingPath";
-        ring.fillColor = [UIColor clearColor].CGColor;
-        ring.strokeColor = (i == 0
-            ? (on ? digsColor(0x7DF6FF, 0.95) : digsColor(0x6E8FD8, 0.65))
-            : (on ? digsColor(0xB28CFF, 0.92) : digsColor(0x7A6BC0, 0.60))).CGColor;
-        ring.lineCap = kCALineCapRound;
-        [holder addSublayer:ring];
-        CAShapeLayer *dot = digsCircle(CGRectZero, (i == 0
-            ? (on ? digsColor(0xC8FFFF, 1) : digsColor(0x9BB6EB, 0.8))
-            : (on ? digsColor(0xD8C4FF, 1) : digsColor(0xA79AD8, 0.8))));
-        dot.name = @"orbDot";
-        [holder addSublayer:dot];
-        [art addSublayer:holder];
-        CGFloat tilt = (i == 0 ? 0.55 : -0.62);
-        holder.transform = CATransform3DMakeRotation(tilt, 0, 0, 1);
-        digsSpinFrom(holder, @"digs_orb_ring_spin", on ? (2.2 + i * 1.1) : (3.8 + i * 1.4), i == 1, tilt);
-    }
-
-    digsPulse(body, @"digs_orb_body_pulse", 0.965, 1.035, on ? 1.25 : 2.0, @"transform.scale");
-    return art;
+    self.core = digsRadialGradient(CGRectZero,
+        @[(__bridge id)digsColor(0xE8FFFB,1).CGColor,
+          (__bridge id)digsColor(0x4FEAD2,1).CGColor,
+          (__bridge id)digsColor(0x1B8C86,0).CGColor],
+        @[@0, @0.35, @1], CGPointMake(0.5,0.5), CGPointMake(1,1));
+    [self.turbine addSublayer:self.core];
 }
 
 - (void)layoutArt {
-    CGFloat w = self.boundsSize.width, h = self.boundsSize.height, d = self.thumbD;
-    for (CALayer *track in @[self.onTrack, self.offTrack]) {
-        for (CALayer *l in track.sublayers) {
-            if ([l.name isEqualToString:@"ionBg"]) {
-                l.frame = CGRectMake(0, 0, w, h);
-            } else if ([l.name isEqualToString:@"ionVortex"]) {
-                l.frame = CGRectMake(0, 0, w, h);
-                NSUInteger idx = 0;
-                for (CALayer *holder in l.sublayers) {
-                    if ([holder.name hasPrefix:@"ionRing"]) {
-                        holder.bounds = CGRectMake(0, 0, w, h);
-                        holder.position = CGPointMake(w * 0.5, h * 0.5);
-                        CGFloat rd = h * (0.42 + idx * 0.17);
-                        CGFloat lw = MAX(1.0, h * 0.06);
-                        for (CALayer *sub in holder.sublayers) {
-                            if (![sub isKindOfClass:[CAShapeLayer class]]) continue;
-                            CAShapeLayer *arc = (CAShapeLayer *)sub;
-                            arc.bounds = CGRectMake(0, 0, rd, rd);
-                            arc.position = CGPointMake(w * 0.5, h * 0.5);
-                            arc.lineWidth = lw;
-                            arc.path = [UIBezierPath bezierPathWithArcCenter:CGPointMake(rd * 0.5, rd * 0.5)
-                                                                       radius:(rd - lw) * 0.5
-                                                                   startAngle:(CGFloat)(-0.4 + idx * 0.7)
-                                                                     endAngle:(CGFloat)(1.55 + idx * 0.35)
-                                                                    clockwise:YES].CGPath;
-                        }
-                        idx++;
-                    }
-                }
-            } else if ([l.name isEqualToString:@"ionCore"]) {
-                CAShapeLayer *core = (CAShapeLayer *)l;
-                CGFloat cd = h * 0.24;
-                core.bounds = CGRectMake(0, 0, cd, cd);
-                core.position = CGPointMake(w * 0.5, h * 0.5);
-                core.path = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(0, 0, cd, cd)].CGPath;
-                core.shadowRadius = h * 0.12;
-            } else if ([l.name isEqualToString:@"ionParticles"]) {
-                l.bounds = CGRectMake(0, 0, w, h);
-                l.position = CGPointMake(w * 0.5, h * 0.5);
-                NSUInteger di = 0;
-                for (CALayer *sub in l.sublayers) {
-                    if (![sub.name isEqualToString:@"ionDot"]) continue;
-                    CGFloat ang = (CGFloat)di * 1.047 + 0.4;
-                    CGFloat rad = h * (0.20 + 0.09 * (di % 3));
-                    CGFloat dd = MAX(1.4, h * (di % 2 ? 0.045 : 0.065));
-                    sub.bounds = CGRectMake(0, 0, dd, dd);
-                    sub.position = CGPointMake(w * 0.5 + cos(ang) * rad * 1.45, h * 0.5 + sin(ang) * rad);
-                    ((CAShapeLayer *)sub).path = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(0, 0, dd, dd)].CGPath;
-                    di++;
-                }
-            }
-        }
-    }
-    [self layoutOrb:self.onThumb diameter:d];
-    [self layoutOrb:self.offThumb diameter:d];
-}
+    CGSize s = self.boundsSize;
+    CGFloat w = s.width, h = s.height;
+    self.onBg.frame = self.onTrack.bounds;
+    self.offBg.frame = self.offTrack.bounds;
 
-- (void)layoutOrb:(CALayer *)art diameter:(CGFloat)d {
-    for (CALayer *l in art.sublayers) {
-        if ([l.name isEqualToString:@"orbGlow"]) {
-            l.bounds = CGRectMake(0, 0, d * 1.7, d * 1.7);
-            l.position = CGPointMake(d * 0.5, d * 0.5);
-        } else if ([l.name isEqualToString:@"orbBody"]) {
-            l.frame = CGRectMake(0, 0, d, d);
-            l.cornerRadius = d * 0.5;
-        } else if ([l.name isEqualToString:@"orbSpec"]) {
-            CGFloat sd = d * 0.28;
-            l.bounds = CGRectMake(0, 0, sd, sd);
-            l.position = CGPointMake(d * 0.36, d * 0.30);
-            ((CAShapeLayer *)l).path = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(0, 0, sd, sd)].CGPath;
-        } else if ([l.name hasPrefix:@"orbRing"]) {
-            BOOL second = [l.name isEqualToString:@"orbRing1"];
-            CGFloat box = d * 1.42;
-            CGFloat rw = d * (second ? 1.06 : 1.32);
-            CGFloat rh = d * (second ? 0.34 : 0.46);
-            l.bounds = CGRectMake(0, 0, box, box);
-            l.position = CGPointMake(d * 0.5, d * 0.5);
-            for (CALayer *sub in l.sublayers) {
-                if ([sub.name isEqualToString:@"orbRingPath"] && [sub isKindOfClass:[CAShapeLayer class]]) {
-                    CAShapeLayer *ring = (CAShapeLayer *)sub;
-                    ring.frame = CGRectMake(0, 0, box, box);
-                    ring.lineWidth = MAX(1.1, d * 0.05);
-                    ring.path = digsEllipsePath(box * 0.5, box * 0.5, rw, rh);
-                } else if ([sub.name isEqualToString:@"orbDot"]) {
-                    CGFloat dd = MAX(1.4, d * 0.085);
-                    sub.bounds = CGRectMake(0, 0, dd, dd);
-                    sub.position = CGPointMake(box * 0.5 + rw * 0.5, box * 0.5);
-                    ((CAShapeLayer *)sub).path = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(0, 0, dd, dd)].CGPath;
-                }
-            }
-        }
-    }
-}
+    // 左侧文字 + 能量环
+    CGFloat labelW = w * 0.34;
+    self.stateLabel.frame = CGRectMake(h*0.1, h*0.5-7, labelW, 14);
+    self.halo.frame = CGRectMake(h*0.12, h*0.5-h*0.30, h*0.60, h*0.60);
+    self.halo.path = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(0,0,h*0.60,h*0.60)].CGPath;
 
-- (void)applyThumbProgress:(CGFloat)progress {
-    self.onThumb.opacity = (float)progress;
-    self.offThumb.opacity = (float)(1.0 - progress);
+    // 涡轮铺满滑块
+    CGFloat d = self.thumbD;
+    self.turbine.frame = CGRectMake(0, 0, d, d);
+    self.ring.frame = self.turbine.bounds;
+    self.ring.path = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(0.8,0.8,d-1.6,d-1.6)].CGPath;
+
+    // 十二片涡轮叶片
+    UIBezierPath *bp = [UIBezierPath bezierPath];
+    NSInteger blades = 12;
+    CGFloat cx = d*0.5, cy = d*0.5;
+    CGFloat r0 = d*0.14, r1 = d*0.40;
+    for (NSInteger i = 0; i < blades; i++) {
+        CGFloat a = (CGFloat)i / blades * M_PI * 2.0;
+        CGFloat a2 = a + 0.34;
+        [bp moveToPoint:CGPointMake(cx + cos(a)*r0,  cy + sin(a)*r0)];
+        [bp addLineToPoint:CGPointMake(cx + cos(a)*r1,  cy + sin(a)*r1)];
+        [bp addQuadCurveToPoint:CGPointMake(cx + cos(a2)*r0, cy + sin(a2)*r0)
+                   controlPoint:CGPointMake(cx + cos(a+0.17)*r1*1.02, cy + sin(a+0.17)*r1*1.02)];
+        [bp closePath];
+    }
+    self.blades.frame = self.turbine.bounds;
+    self.blades.path = bp.CGPath;
+
+    CGFloat cr = d*0.20;
+    self.core.frame = CGRectMake(cx-cr, cy-cr, cr*2, cr*2);
+
+    // 涡轮持续旋转 + 核心呼吸（实时动态）
+    [self.blades removeAnimationForKey:@"ion_spin"];
+    CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+    spin.fromValue = @0; spin.toValue = @(M_PI*2);
+    spin.duration = 1.8; spin.repeatCount = HUGE_VALF; spin.removedOnCompletion = NO;
+    [self.blades addAnimation:spin forKey:@"ion_spin"];
+    [self.ring removeAnimationForKey:@"ion_ring"];
+    CABasicAnimation *rs = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+    rs.fromValue = @0; rs.toValue = @(-M_PI*2);
+    rs.duration = 4.0; rs.repeatCount = HUGE_VALF; rs.removedOnCompletion = NO;
+    [self.ring addAnimation:rs forKey:@"ion_ring"];
+    digsPulse(self.core, @"ion_core", 0.85, 1.12, 0.9, @"transform.scale");
 }
 
 - (void)updateStateAppearance:(BOOL)on {
-    (void)on;
+    self.stateLabel.string = on ? @"ON" : @"OFF";
+    self.stateLabel.foregroundColor = on ? digsColor(0x4FEAD2,1).CGColor : digsColor(0x8A9095,1).CGColor;
+    self.halo.opacity = on ? 1.0f : 0.0f;
+    self.blades.opacity = on ? 1.0f : 0.55f;
+    self.core.opacity = on ? 1.0f : 0.35f;
 }
 @end
 
-#pragma mark - 款式三：双环轨道（Dual Ring Orbit）
+#pragma mark - 款式三：双环轨道（Dual Ribbon Orbit）—— 纯黑底 + 紫青 ∞ 交织彩带 + 流光 + 银白球
 
 @interface DIGSOrbitRenderer : DIGSStyleRenderer
-@property (nonatomic, strong) CALayer *onThumb;
-@property (nonatomic, strong) CALayer *offThumb;
+@property (nonatomic, strong) CAGradientLayer *onBg;
+@property (nonatomic, strong) CAGradientLayer *offBg;
+@property (nonatomic, strong) CAShapeLayer *ribbonA;   // 紫色彩带 ∞
+@property (nonatomic, strong) CAShapeLayer *ribbonB;   // 青色彩带 ∞
+@property (nonatomic, strong) CAShapeLayer *glowA;
+@property (nonatomic, strong) CAShapeLayer *glowB;
+@property (nonatomic, strong) CALayer *flowDot;        // 沿环流动的流光点
+@property (nonatomic, strong) CALayer *ball;           // 银白球（滑块上）
+@property (nonatomic, strong) CAGradientLayer *ballGrad;
 @end
 
 @implementation DIGSOrbitRenderer
 
+static CGPathRef digsInfinityPath(CGRect rect) {
+    UIBezierPath *p = [UIBezierPath bezierPath];
+    NSInteger N = 260;
+    CGFloat cx = CGRectGetMidX(rect), cy = CGRectGetMidY(rect);
+    CGFloat a = rect.size.width * 0.48;
+    CGFloat b = rect.size.height * 0.86;
+    for (NSInteger i = 0; i <= N; i++) {
+        CGFloat t = (CGFloat)i / N * M_PI * 2.0;
+        CGFloat den = 1.0 + sin(t)*sin(t);
+        CGFloat x = cx + a * cos(t) / den;
+        CGFloat y = cy + b * sin(t) * cos(t) / den;
+        if (i == 0) [p moveToPoint:CGPointMake(x, y)];
+        else [p addLineToPoint:CGPointMake(x, y)];
+    }
+    return p.CGPath;
+}
+
 - (void)buildArt {
-    [self buildTrackArt:self.onTrack on:YES];
-    [self buildTrackArt:self.offTrack on:NO];
-    self.onThumb = [self buildPlanet:YES];
-    self.offThumb = [self buildPlanet:NO];
-    self.offThumb.opacity = 0.0f;
-    [self.thumb addSublayer:self.offThumb];
-    [self.thumb addSublayer:self.onThumb];
-}
+    self.onBg = digsLinearGradient(CGRectZero,
+        @[(__bridge id)digsColor(0x1A1A1C,1).CGColor,
+          (__bridge id)digsColor(0x0B0B0D,1).CGColor],
+        CGPointMake(0,0), CGPointMake(1,1));
+    [self.onTrack addSublayer:self.onBg];
 
-- (void)buildTrackArt:(CALayer *)track on:(BOOL)on {
-    CAGradientLayer *bg = digsLinearGradient(CGRectMake(0, 0, 220, 100),
-        on ? @[(__bridge id)digsColor(0x141D4A, 1).CGColor,
-               (__bridge id)digsColor(0x1F2E66, 1).CGColor,
-               (__bridge id)digsColor(0x090F26, 1).CGColor]
-           : @[(__bridge id)digsColor(0x0A0F24, 1).CGColor,
-               (__bridge id)digsColor(0x111A38, 1).CGColor,
-               (__bridge id)digsColor(0x05070F, 1).CGColor],
-        CGPointMake(0.5, 0.0), CGPointMake(0.5, 1.0));
-    bg.name = @"orbitBg";
-    [track addSublayer:bg];
+    self.offBg = digsLinearGradient(CGRectZero,
+        @[(__bridge id)digsColor(0x8C8C90,1).CGColor,
+          (__bridge id)digsColor(0x5E5E62,1).CGColor],
+        CGPointMake(0,0), CGPointMake(1,1));
+    [self.offTrack addSublayer:self.offBg];
 
-    /* 星空微粒 */
-    CALayer *stars = [CALayer layer];
-    stars.name = @"orbitStars";
-    [track addSublayer:stars];
-    for (int i = 0; i < 10; i++) {
-        CAShapeLayer *st = digsCircle(CGRectZero,
-            [UIColor colorWithWhite:1 alpha:on ? 0.75 : 0.35]);
-        st.name = @"orbitStar";
-        [stars addSublayer:st];
-        digsPulse(st, [NSString stringWithFormat:@"digs_star_%d", i],
-                  on ? 0.35 : 0.20, on ? 1.0 : 0.6, 1.2 + (i % 4) * 0.45, @"opacity");
-    }
+    self.glowA = [CAShapeLayer layer];
+    self.glowA.fillColor = [UIColor clearColor].CGColor;
+    self.glowA.strokeColor = digsColor(0xA24BFF,0.45).CGColor;
+    self.glowA.lineWidth = 5.0;
+    self.glowA.shadowColor = digsColor(0xA24BFF,0.9).CGColor;
+    self.glowA.shadowRadius = 6;
+    [self.onTrack addSublayer:self.glowA];
 
-    /* 两条轨道环 + 卫星 */
-    for (int i = 0; i < 2; i++) {
-        CALayer *holder = [CALayer layer];
-        holder.name = (i == 0 ? @"orbitRingCyan" : @"orbitRingViolet");
-        CAShapeLayer *ring = [CAShapeLayer layer];
-        ring.name = @"orbitRingPath";
-        ring.fillColor = [UIColor clearColor].CGColor;
-        ring.strokeColor = (i == 0
-            ? (on ? digsColor(0x62E8FF, 0.78) : digsColor(0x5A7BB8, 0.35))
-            : (on ? digsColor(0xC88BFF, 0.74) : digsColor(0x7B63B8, 0.32))).CGColor;
-        ring.lineWidth = 1.6;
-        [holder addSublayer:ring];
-        CAShapeLayer *sat = digsCircle(CGRectZero,
-            (i == 0 ? (on ? digsColor(0xD6FBFF, 1) : digsColor(0x9FB6E0, 0.7))
-                    : (on ? digsColor(0xF0DCFF, 1) : digsColor(0xB4A5D8, 0.7))));
-        sat.name = @"orbitSat";
-        [holder addSublayer:sat];
-        [track addSublayer:holder];
-        CGFloat tilt = (i == 0 ? 0.14 : -0.20);
-        holder.transform = CATransform3DMakeRotation(tilt, 0, 0, 1);
-        digsSpinFrom(holder, @"digs_orbit_spin", on ? (4.2 + i * 1.7) : (6.4 + i * 2.1), i == 1, tilt);
-    }
+    self.ribbonA = [CAShapeLayer layer];
+    self.ribbonA.fillColor = [UIColor clearColor].CGColor;
+    self.ribbonA.strokeColor = digsColor(0xB14CFF,1).CGColor;
+    self.ribbonA.lineWidth = 2.6;
+    self.ribbonA.lineCap = kCALineCapRound;
+    [self.onTrack addSublayer:self.ribbonA];
 
-    CAShapeLayer *core = [CAShapeLayer layer];
-    core.name = @"orbitCore";
-    core.fillColor = (on ? digsColor(0xE8F6FF, 0.95) : digsColor(0x9AA8D0, 0.5)).CGColor;
-    core.shadowColor = (on ? digsColor(0x7CC8FF, 1) : digsColor(0x6E7FC8, 1)).CGColor;
-    core.shadowOpacity = on ? 0.9f : 0.4f;
-    core.shadowRadius = 10.0;
-    core.shadowOffset = CGSizeZero;
-    [track addSublayer:core];
-    digsPulse(core, @"digs_orbit_core_pulse", 0.82, 1.14, on ? 1.4 : 2.3, @"transform.scale");
-}
+    self.glowB = [CAShapeLayer layer];
+    self.glowB.fillColor = [UIColor clearColor].CGColor;
+    self.glowB.strokeColor = digsColor(0x1FE0A8,0.45).CGColor;
+    self.glowB.lineWidth = 5.0;
+    self.glowB.shadowColor = digsColor(0x1FE0A8,0.9).CGColor;
+    self.glowB.shadowRadius = 6;
+    [self.onTrack addSublayer:self.glowB];
 
-- (CALayer *)buildPlanet:(BOOL)on {
-    CALayer *art = [CALayer layer];
-    art.name = on ? @"planetOn" : @"planetOff";
+    self.ribbonB = [CAShapeLayer layer];
+    self.ribbonB.fillColor = [UIColor clearColor].CGColor;
+    self.ribbonB.strokeColor = digsColor(0x2BE8B0,1).CGColor;
+    self.ribbonB.lineWidth = 2.6;
+    self.ribbonB.lineCap = kCALineCapRound;
+    [self.onTrack addSublayer:self.ribbonB];
 
-    CAGradientLayer *glow = digsRadialGradient(CGRectZero,
-        @[(__bridge id)(on ? digsColor(0x7FDBFF, 0.48) : digsColor(0x5D73C0, 0.25)).CGColor,
-          (__bridge id)(on ? digsColor(0xB07DFF, 0.22) : digsColor(0x5B4DA0, 0.10)).CGColor,
-          (__bridge id)[UIColor clearColor].CGColor],
-        @[@0.0, @0.55, @1.0], CGPointMake(0.5, 0.5), CGPointMake(1.0, 1.0));
-    glow.name = @"planetGlow";
-    [art addSublayer:glow];
-    digsPulse(glow, @"digs_planet_glow_pulse", 0.88, 1.1, on ? 1.5 : 2.4, @"transform.scale");
+    // 流光点
+    self.flowDot = [CALayer layer];
+    self.flowDot.backgroundColor = digsColor(0xFFFFFF,0.95).CGColor;
+    self.flowDot.shadowColor = digsColor(0x9FFFE0,1).CGColor;
+    self.flowDot.shadowRadius = 5;
+    [self.onTrack addSublayer:self.flowDot];
 
-    CAGradientLayer *body = digsRadialGradient(CGRectZero,
-        on ? @[(__bridge id)digsColor(0xC9DEFF, 1).CGColor,
-               (__bridge id)digsColor(0x4059B8, 1).CGColor,
-               (__bridge id)digsColor(0x172261, 1).CGColor,
-               (__bridge id)digsColor(0x080B20, 1).CGColor]
-           : @[(__bridge id)digsColor(0x9FB2DE, 1).CGColor,
-               (__bridge id)digsColor(0x2E3E82, 1).CGColor,
-               (__bridge id)digsColor(0x141A3F, 1).CGColor,
-               (__bridge id)digsColor(0x070914, 1).CGColor],
-        @[@0.0, @0.35, @0.75, @1.0], CGPointMake(0.36, 0.30), CGPointMake(1.0, 1.0));
-    body.name = @"planetBody";
-    body.masksToBounds = YES;
-    [art addSublayer:body];
-
-    for (int i = 0; i < 2; i++) {
-        CALayer *holder = [CALayer layer];
-        holder.name = (i == 0 ? @"planetRingCyan" : @"planetRingViolet");
-        CAShapeLayer *ring = [CAShapeLayer layer];
-        ring.name = @"planetRingPath";
-        ring.fillColor = [UIColor clearColor].CGColor;
-        ring.strokeColor = (i == 0
-            ? (on ? digsColor(0x79EEFF, 0.95) : digsColor(0x6C89C2, 0.55))
-            : (on ? digsColor(0xD29BFF, 0.92) : digsColor(0x8B78C4, 0.50))).CGColor;
-        ring.lineWidth = 1.7;
-        ring.lineCap = kCALineCapRound;
-        [holder addSublayer:ring];
-        CAShapeLayer *sat = digsCircle(CGRectZero, (i == 0
-            ? digsColor(0xE0FBFF, 1) : digsColor(0xF4E6FF, 1)));
-        sat.name = @"planetSat";
-        [holder addSublayer:sat];
-        [art addSublayer:holder];
-        CGFloat tilt = (i == 0 ? 0.62 : -0.58);
-        holder.transform = CATransform3DMakeRotation(tilt, 0, 0, 1);
-        digsSpinFrom(holder, @"digs_planet_ring_spin", on ? (2.6 + i * 1.3) : (4.4 + i * 1.7), i == 1, tilt);
-    }
-    digsPulse(body, @"digs_planet_body_pulse", 0.97, 1.03, on ? 1.4 : 2.2, @"transform.scale");
-    return art;
+    // 银白球
+    self.ball = [CALayer layer];
+    self.ball.masksToBounds = YES;
+    self.ballGrad = digsRadialGradient(CGRectZero,
+        @[(__bridge id)digsColor(0xFFFFFF,1).CGColor,
+          (__bridge id)digsColor(0xE4E6EA,1).CGColor,
+          (__bridge id)digsColor(0xA8ACB4,1).CGColor],
+        @[@0, @0.6, @1], CGPointMake(0.34,0.30), CGPointMake(0.7,0.75));
+    [self.ball addSublayer:self.ballGrad];
+    [self.thumb addSublayer:self.ball];
 }
 
 - (void)layoutArt {
-    CGFloat w = self.boundsSize.width, h = self.boundsSize.height, d = self.thumbD;
-    for (CALayer *track in @[self.onTrack, self.offTrack]) {
-        for (CALayer *l in track.sublayers) {
-            if ([l.name isEqualToString:@"orbitBg"]) {
-                l.frame = CGRectMake(0, 0, w, h);
-            } else if ([l.name isEqualToString:@"orbitStars"]) {
-                l.frame = CGRectMake(0, 0, w, h);
-                NSUInteger si = 0;
-                for (CALayer *st in l.sublayers) {
-                    if (![st.name isEqualToString:@"orbitStar"]) continue;
-                    CGFloat sx = w * (0.06 + 0.088 * ((si * 7 + 3) % 11));
-                    CGFloat sy = h * (0.14 + 0.24 * ((si * 5 + 1) % 4));
-                    CGFloat sd = MAX(1.0, h * ((si % 3 == 0) ? 0.04 : 0.026));
-                    st.bounds = CGRectMake(0, 0, sd, sd);
-                    st.position = CGPointMake(sx, sy);
-                    ((CAShapeLayer *)st).path = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(0, 0, sd, sd)].CGPath;
-                    si++;
-                }
-            } else if ([l.name isEqualToString:@"orbitRingCyan"] || [l.name isEqualToString:@"orbitRingViolet"]) {
-                BOOL cyan = [l.name isEqualToString:@"orbitRingCyan"];
-                CGFloat rw = w * (cyan ? 0.82 : 0.60);
-                CGFloat rh = h * (cyan ? 0.62 : 0.42);
-                l.bounds = CGRectMake(0, 0, rw, rh);
-                l.position = CGPointMake(w * 0.5, h * 0.5);
-                for (CALayer *sub in l.sublayers) {
-                    if ([sub.name isEqualToString:@"orbitRingPath"] && [sub isKindOfClass:[CAShapeLayer class]]) {
-                        CAShapeLayer *ring = (CAShapeLayer *)sub;
-                        ring.frame = CGRectMake(0, 0, rw, rh);
-                        ring.path = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(CGRectMake(0, 0, rw, rh), 1, 1)].CGPath;
-                        ring.lineWidth = MAX(1.0, h * 0.028);
-                    } else if ([sub.name isEqualToString:@"orbitSat"]) {
-                        CGFloat sd = MAX(2.2, h * 0.09);
-                        sub.bounds = CGRectMake(0, 0, sd, sd);
-                        sub.position = CGPointMake(rw, rh * 0.5);
-                        ((CAShapeLayer *)sub).path = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(0, 0, sd, sd)].CGPath;
-                    }
-                }
-            } else if ([l.name isEqualToString:@"orbitCore"]) {
-                CAShapeLayer *core = (CAShapeLayer *)l;
-                CGFloat cd = h * 0.20;
-                core.bounds = CGRectMake(0, 0, cd, cd);
-                core.position = CGPointMake(w * 0.5, h * 0.5);
-                core.path = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(0, 0, cd, cd)].CGPath;
-                core.shadowRadius = h * 0.10;
-            }
-        }
-    }
-    [self layoutPlanet:self.onThumb diameter:d];
-    [self layoutPlanet:self.offThumb diameter:d];
-}
+    CGSize s = self.boundsSize;
+    CGFloat w = s.width, h = s.height;
+    self.onBg.frame = self.onTrack.bounds;
+    self.offBg.frame = self.offTrack.bounds;
 
-- (void)layoutPlanet:(CALayer *)art diameter:(CGFloat)d {
-    for (CALayer *l in art.sublayers) {
-        if ([l.name isEqualToString:@"planetGlow"]) {
-            l.bounds = CGRectMake(0, 0, d * 1.7, d * 1.7);
-            l.position = CGPointMake(d * 0.5, d * 0.5);
-        } else if ([l.name isEqualToString:@"planetBody"]) {
-            l.frame = CGRectMake(0, 0, d, d);
-            l.cornerRadius = d * 0.5;
-        } else if ([l.name isEqualToString:@"planetRingCyan"] || [l.name isEqualToString:@"planetRingViolet"]) {
-            BOOL cyan = [l.name isEqualToString:@"planetRingCyan"];
-            CGFloat box = d * 1.62;
-            CGFloat rw = d * (cyan ? 1.36 : 1.12);
-            CGFloat rh = d * (cyan ? 0.50 : 0.36);
-            l.bounds = CGRectMake(0, 0, box, box);
-            l.position = CGPointMake(d * 0.5, d * 0.5);
-            for (CALayer *sub in l.sublayers) {
-                if ([sub.name isEqualToString:@"planetRingPath"] && [sub isKindOfClass:[CAShapeLayer class]]) {
-                    CAShapeLayer *ring = (CAShapeLayer *)sub;
-                    ring.frame = CGRectMake(0, 0, box, box);
-                    ring.path = digsEllipsePath(box * 0.5, box * 0.5, rw, rh);
-                    ring.lineWidth = MAX(1.1, d * 0.05);
-                } else if ([sub.name isEqualToString:@"planetSat"]) {
-                    CGFloat sd = MAX(1.6, d * 0.095);
-                    sub.bounds = CGRectMake(0, 0, sd, sd);
-                    sub.position = CGPointMake(box * 0.5 + rw * 0.5, box * 0.5);
-                    ((CAShapeLayer *)sub).path = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(0, 0, sd, sd)].CGPath;
-                }
-            }
-        }
+    CGRect infRect = CGRectMake(h*0.18, h*0.12, w*0.50, h*0.76);
+    CGPathRef inf = digsInfinityPath(infRect);
+    for (CAShapeLayer *l in @[self.glowA, self.ribbonA, self.glowB, self.ribbonB]) {
+        l.frame = self.onTrack.bounds;
+        l.path = inf;
     }
-}
+    // 两条彩带各微微反向缩放，营造"彩带交替"
+    [self.ribbonA removeAnimationForKey:@"rib_breathe_a"];
+    [self.ribbonB removeAnimationForKey:@"rib_breathe_b"];
+    digsPulse(self.ribbonA, @"rib_breathe_a", 0.96, 1.03, 1.6, @"transform.scale.y");
+    digsPulse(self.ribbonB, @"rib_breathe_b", 1.03, 0.96, 1.6, @"transform.scale.y");
 
-- (void)applyThumbProgress:(CGFloat)progress {
-    self.onThumb.opacity = (float)progress;
-    self.offThumb.opacity = (float)(1.0 - progress);
+    // 流光点沿 ∞ 路径循环
+    CGFloat dd = 3.2;
+    self.flowDot.bounds = CGRectMake(0, 0, dd, dd);
+    self.flowDot.cornerRadius = dd*0.5;
+    [self.flowDot removeAnimationForKey:@"orbit_flow"];
+    CAKeyframeAnimation *flow = [CAKeyframeAnimation animationWithKeyPath:@"position"];
+    flow.path = inf;
+    flow.duration = 3.2;
+    flow.repeatCount = HUGE_VALF;
+    flow.calculationMode = kCAAnimationPaced;
+    [self.flowDot addAnimation:flow forKey:@"orbit_flow"];
+
+    // 银白球铺满滑块
+    CGFloat d = self.thumbD;
+    self.ball.frame = CGRectMake(0, 0, d, d);
+    self.ball.cornerRadius = d*0.5;
+    self.ballGrad.frame = self.ball.bounds;
 }
 
 - (void)updateStateAppearance:(BOOL)on {
-    (void)on;
+    CGFloat op = on ? 1.0f : 0.0f;
+    self.glowA.opacity = op; self.ribbonA.opacity = op;
+    self.glowB.opacity = op; self.ribbonB.opacity = op;
+    self.flowDot.opacity = op;
 }
 @end
 
