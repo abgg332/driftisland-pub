@@ -259,6 +259,28 @@ static UIColor *DISGColor(unsigned hex) {
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     self.navigationController.navigationBar.tintColor = DISGColor(0x5B6CF0);
+    /* 3.2.43: 原版页面在 viewWillAppear 里 setPlaying:YES 才会跑实时动态, 之前漏了导致预览静止 */
+    [self reloadPreview];
+    SEL playSel = NSSelectorFromString(@"saoqiang_switchart_setPlaying:");
+    if (self.previewView && [self.previewView respondsToSelector:playSel]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(self.previewView, playSel, YES);
+    }
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    SEL playSel = NSSelectorFromString(@"saoqiang_switchart_setPlaying:");
+    if (self.previewView && [self.previewView respondsToSelector:playSel]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(self.previewView, playSel, YES);
+    }
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    SEL playSel = NSSelectorFromString(@"saoqiang_switchart_setPlaying:");
+    if (self.previewView && [self.previewView respondsToSelector:playSel]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(self.previewView, playSel, NO);
+    }
 }
 
 #pragma mark - 浅色卡片
@@ -391,12 +413,13 @@ static UIColor *DISGColor(unsigned hex) {
     if (!self.previewView) return;
     SEL applySel = NSSelectorFromString(@"saoqiang_switchart_applyPreferences:");
     if ([self.previewView respondsToSelector:applySel]) {
-        NSDictionary *dict = @{
-            @"builtinTheme": @(self.themeIndex),
-            @"animate": @YES,
-            @"rotate": @YES,
-            @"rotationSeconds": @4.8
-        };
+        /* 3.2.43: 和原版一样用完整偏好快照(含自定义素材槽/动画设置), 只覆盖当前主题索引,
+           这样预览的画面、动效、素材与之前原版页面完全一致, 不走简化参数。 */
+        NSMutableDictionary *dict = [NSMutableDictionary dictionaryWithDictionary:DISGReadPrefsDict() ?: @{}];
+        dict[@"builtinTheme"] = @(self.themeIndex);
+        if (!dict[@"animate"]) dict[@"animate"] = @YES;
+        if (!dict[@"rotate"]) dict[@"rotate"] = @YES;
+        if (!dict[@"rotationSeconds"]) dict[@"rotationSeconds"] = @2.4;
         ((void (*)(id, SEL, id))objc_msgSend)(self.previewView, applySel, dict);
     }
     [self setPreviewOn:self.previewOn animated:NO];
