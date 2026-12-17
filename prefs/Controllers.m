@@ -6540,7 +6540,7 @@ static UIWindow *gEnhShadowWin = nil;
     /* 3.2.49: 恢复「歌词位置」独立页原先在上方的「帧率」组(animFPS 等,
        控制展开素材的帧率加载)。3.2.48 搬歌词位置时只搬了下半组、并删了独立页入口,
        导致这组参数彻底失去入口; 现在并入遮罩专辑页、紧贴歌词位置组上方保留。 */
-    [specs addObject:[self groupSpec:@"帧率" footer:nil]];
+    [specs addObject:[self groupSpec:@"展开帧率" footer:nil]];
     [specs addObject:[self switchSpec:@"音频开关" key:@"spectrumOn" def:@NO]];
     [specs addObject:[self switchSpec:@"帧率开关" key:@"materialOn" def:@YES]];
     [specs addObject:[self numSlider:@"帧率速度" key:@"animFPS" def:50 mn:10 mx:200]];
@@ -6553,7 +6553,7 @@ static UIWindow *gEnhShadowWin = nil;
 
     /* 3.2.48: 歌词位置功能从原「歌词位置」独立页整段搬到这里(遮罩专辑页下面),
        参数键/默认值/范围保持现状不变; 独立页入口已删除, 不再有重复。 */
-    [specs addObject:[self groupSpec:@"歌词位置" footer:nil]];
+    [specs addObject:[self groupSpec:@"展开歌词" footer:nil]];
     [specs addObject:[self switchSpec:@"开启位置" key:@"expandTextOn" def:@YES]];
     [specs addObject:[self numSlider:@"左右位置" key:@"expandTextX2" def:0 mn:-200 mx:200]];
     [specs addObject:[self numSlider:@"上下位置" key:@"expandTextY2" def:0 mn:-120 mx:120]];
@@ -6648,8 +6648,8 @@ static NSString *gDIIslandColorKey = nil;
 }
 - (NSArray *)buildSpecifiers {
     NSMutableArray *specs = [NSMutableArray array];
-    /* ---- 上: 帧率 ---- */
-    [specs addObject:[self groupSpec:@"帧率" footer:nil]];
+    /* ---- 上: 展开帧率 ---- */
+    [specs addObject:[self groupSpec:@"展开帧率" footer:nil]];
     [specs addObject:[self switchSpec:@"音频开关" key:@"spectrumOn" def:@NO]];
     [specs addObject:[self switchSpec:@"帧率开关" key:@"materialOn" def:@YES]];
     [specs addObject:[self numSlider:@"帧率速度" key:@"animFPS" def:50 mn:10 mx:200]];

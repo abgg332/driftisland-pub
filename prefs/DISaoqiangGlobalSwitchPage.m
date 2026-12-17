@@ -202,6 +202,8 @@ static UIColor *DISGColor(unsigned hex) {
 @property (nonatomic, strong) UILabel *themeNote;
 @property (nonatomic, assign) NSInteger themeIndex;
 @property (nonatomic, assign) BOOL previewOn;
+/* 3.2.50: 每个内置主题名后面的开关缩略图 —— 用原版预览控件离屏渲染, 与原版设置页一致 */
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, UIImage *> *themeThumbs;
 @end
 
 @implementation DISaoqiangGlobalSwitchPage
@@ -286,6 +288,8 @@ static UIColor *DISGColor(unsigned hex) {
     if (self.previewView && [self.previewView respondsToSelector:playSel]) {
         ((void (*)(id, SEL, BOOL))objc_msgSend)(self.previewView, playSel, YES);
     }
+    /* 3.2.50: 用原版渲染器离屏生成每套主题的开关缩略图, 生成后刷新主题菜单(图一效果) */
+    [self generateThemeThumbs];
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
@@ -516,10 +520,10 @@ static UIColor *DISGColor(unsigned hex) {
         NSInteger idx = [d[@"index"] integerValue];
         NSString *name = d[@"title"];
 
-        /* 3.2.49: 回到原来的扁平菜单 —— 主题名后面直接带一个「预览」标注,
-           点一下即应用该主题并实时刷新上方预览。不再用「预览/应用」子菜单(多此一举)。 */
-        NSString *title = [NSString stringWithFormat:@"%@    预览", name];
-        UIAction *a = [UIAction actionWithTitle:title
+        /* 3.2.50: 还原原版设置页效果 —— 主题名后面跟一张该主题的开关缩略图(图一),
+           不再是「预览」文字。点一下即应用该主题并实时刷新上方预览。 */
+        UIImage *thumb = self.themeThumbs[@(idx)];
+        UIAction *a = [UIAction actionWithTitle:name
                                           image:nil
                                      identifier:nil
                                         handler:^(__kindof UIAction *action) {
@@ -529,12 +533,84 @@ static UIColor *DISGColor(unsigned hex) {
             [ss rewriteTheme];
             [ss reloadPreview];
         }];
+        if (thumb) {
+            /* 把缩略图拼到主题名"后面"(富文本附件), 还原图一右置小图布局。
+               KVC 设置 attributedTitle 并 @try 保护: iOS 15+ 生效, 老系统降级为左侧 image。 */
+            NSMutableAttributedString *rich = [[NSMutableAttributedString alloc] initWithString:name];
+            [rich appendAttributedString:[[NSAttributedString alloc] initWithString:@"  "]];
+            NSTextAttachment *attachment = [NSTextAttachment new];
+            attachment.image = thumb;
+            attachment.bounds = CGRectMake(0, -4, 36, 20);
+            [rich appendAttributedString:[NSAttributedString attributedStringWithAttachment:attachment]];
+            BOOL applied = NO;
+            @try {
+                [a setValue:rich forKey:@"attributedTitle"];
+                applied = YES;
+            } @catch (NSException *exception) {
+                applied = NO;
+            }
+            if (!applied) a.image = thumb;
+        }
         if (idx == self.themeIndex) a.state = UIMenuElementStateOn;
         [actions addObject:a];
     }
     self.themeButton.menu = [UIMenu menuWithTitle:@"" children:actions];
     self.themeButton.showsMenuAsPrimaryAction = YES;
     [self updateThemeButton];
+}
+
+/* 3.2.50: 用原版预览控件(SaoqiangSwitchArtPrefsPreview)逐个主题离屏渲染开关缩略图。
+   与主预览是同一套渲染器, 缩略图外观与原版设置页一致(图一)。素材加载异步, 故延迟截图。 */
+- (void)generateThemeThumbs {
+    if (self.themeThumbs) return;
+    self.themeThumbs = [NSMutableDictionary dictionary];
+    Class pvCls = NSClassFromString(@"SaoqiangSwitchArtPrefsPreview");
+    if (!pvCls) return;
+    [self renderThumbForPosition:0 ofClass:pvCls];
+}
+
+- (void)renderThumbForPosition:(NSInteger)pos ofClass:(Class)pvCls {
+    NSArray<NSDictionary *> *themes = DISGThemeList();
+    if (pos >= (NSInteger)themes.count) {
+        [self rebuildThemeMenu];
+        return;
+    }
+    NSInteger idx = [themes[(NSUInteger)pos][@"index"] integerValue];
+
+    UIView *pv = [[pvCls alloc] initWithFrame:CGRectMake(-2000, -2000, 120, 60)];
+    pv.backgroundColor = [UIColor clearColor];
+    [self.view addSubview:pv];
+
+    NSMutableDictionary *dict = [NSMutableDictionary dictionaryWithDictionary:DISGReadPrefsDict() ?: @{}];
+    dict[@"builtinTheme"] = @(idx);
+    dict[@"animate"] = @NO;
+    dict[@"rotate"] = @NO;
+    SEL applySel = NSSelectorFromString(@"saoqiang_switchart_applyPreferences:");
+    if ([pv respondsToSelector:applySel]) {
+        ((void (*)(id, SEL, id))objc_msgSend)(pv, applySel, dict);
+    }
+    SEL onSel = NSSelectorFromString(@"saoqiang_switchart_setOn:animated:");
+    if ([pv respondsToSelector:onSel]) {
+        ((void (*)(id, SEL, BOOL, BOOL))objc_msgSend)(pv, onSel, YES, NO);
+    }
+    [pv layoutIfNeeded];
+
+    /* 等待原版异步加载素材并渲染到 layer 后截图(缩略图为 ON 状态) */
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        DISaoqiangGlobalSwitchPage *ss = weakSelf;
+        if (!ss) { [pv removeFromSuperview]; return; }
+        UIImage *img = nil;
+        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithBounds:pv.bounds];
+        img = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            [pv.layer renderInContext:ctx.CGContext];
+        }];
+        if (img) ss.themeThumbs[@(idx)] = img;
+        [pv removeFromSuperview];
+        [ss rebuildThemeMenu];
+        [ss renderThumbForPosition:pos + 1 ofClass:pvCls];
+    });
 }
 
 - (void)rewriteTheme {
