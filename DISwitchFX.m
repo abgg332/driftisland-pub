@@ -86,236 +86,120 @@ static void diFXLoop(CALayer *layer, NSString *path, id from, id to,
     [layer addAnimation:animation forKey:key];
 }
 
-/* ============================ 粒子昼夜：矢量图标 ============================ */
+/* ============================ 粒子昼夜：矢量图标（按视频效果） ============================ */
 
-/* 点阵太阳：中心由小圆点聚成方阵 + 8 条点线射线 */
-static UIBezierPath *diFXSunDottedPath(CGFloat d) {
-    UIBezierPath *p = [UIBezierPath bezierPath];
-    CGFloat g = d * 0.48;
-    CGFloat c = d / 2.0;
-    CGFloat dotR = MAX(0.42, g * 0.045);
-    CGFloat step = g * 0.085;
-    for (NSInteger i = -2; i <= 2; i++) {
-        for (NSInteger j = -2; j <= 2; j++) {
-            if (labs(i) + labs(j) > 3) continue;
-            CGPoint pt = CGPointMake(c + i * step, c + j * step);
-            [p appendPath:[UIBezierPath bezierPathWithOvalInRect:CGRectMake(pt.x - dotR, pt.y - dotR, dotR * 2, dotR * 2)]];
-        }
-    }
-    CGFloat r0 = g * 0.30, r1 = g * 0.50;
-    for (int k = 0; k < 8; k++) {
-        CGFloat ang = (CGFloat)k * (CGFloat)M_PI / 4.0;
-        for (int s = 0; s < 3; s++) {
-            CGFloat r = r0 + (r1 - r0) * (CGFloat)s / 2.0;
-            CGPoint pt = CGPointMake(c + cos(ang) * r, c + sin(ang) * r);
-            CGFloat rr = dotR * (s == 2 ? 0.85 : 1.0);
-            [p appendPath:[UIBezierPath bezierPathWithOvalInRect:CGRectMake(pt.x - rr, pt.y - rr, rr * 2, rr * 2)]];
-        }
-    }
-    return p;
+/* 云朵路径：多个圆叠成的蓬松云 */
+static void diFXAppendPuff(UIBezierPath *path, CGFloat cx, CGFloat cy, CGFloat r) {
+    [path appendPath:[UIBezierPath bezierPathWithOvalInRect:CGRectMake(cx - r, cy - r, r * 2, r * 2)]];
 }
 
-/* 点阵弯月 + 星点 */
-static UIBezierPath *diFXMoonPixelPath(CGFloat d) {
-    UIBezierPath *p = [UIBezierPath bezierPath];
-    CGFloat g = d * 0.46;
-    CGFloat ox = (d - g) / 2.0, oy = (d - g) / 2.0;
-    CGFloat cell = g / 10.0;
-    CGFloat cx = ox + g * 0.47, cy = oy + g * 0.54;
-    CGFloat R = g * 0.46;
-    CGFloat cutX = cx + g * 0.30, cutY = cy - g * 0.24;
-    CGFloat cutR = g * 0.42;
-    for (int i = 0; i < 10; i++) {
-        for (int j = 0; j < 10; j++) {
-            CGPoint pt = CGPointMake(ox + (CGFloat)i * cell + cell / 2.0, oy + (CGFloat)j * cell + cell / 2.0);
-            CGFloat dx = pt.x - cx, dy = pt.y - cy;
-            CGFloat dx2 = pt.x - cutX, dy2 = pt.y - cutY;
-            BOOL inside = (dx * dx + dy * dy) <= R * R;
-            BOOL cut = (dx2 * dx2 + dy2 * dy2) <= cutR * cutR;
-            if (inside && !cut) {
-                CGFloat inset = cell * 0.13;
-                [p appendPath:[UIBezierPath bezierPathWithRoundedRect:CGRectMake(ox + i * cell + inset, oy + j * cell + inset, cell - inset * 2, cell - inset * 2) cornerRadius:cell * 0.12]];
-            }
-        }
-    }
-    CGFloat starCell = cell * 0.92;
-    CGPoint st = CGPointMake(ox + g * 0.82, oy + g * 0.16);
-    NSArray<NSValue *> *plus = @[[NSValue valueWithCGPoint:CGPointMake(0, 0)],
-                                 [NSValue valueWithCGPoint:CGPointMake(1, 0)],
-                                 [NSValue valueWithCGPoint:CGPointMake(-1, 0)],
-                                 [NSValue valueWithCGPoint:CGPointMake(0, 1)],
-                                 [NSValue valueWithCGPoint:CGPointMake(0, -1)]];
-    for (NSValue *v in plus) {
-        CGPoint o = v.CGPointValue;
-        CGRect rr = CGRectMake(st.x + o.x * starCell - starCell * 0.42, st.y + o.y * starCell - starCell * 0.42, starCell * 0.84, starCell * 0.84);
-        [p appendPath:[UIBezierPath bezierPathWithRoundedRect:rr cornerRadius:starCell * 0.14]];
-    }
-    NSArray<NSValue *> *dots = @[[NSValue valueWithCGPoint:CGPointMake(ox + g * 0.66, oy + g * 0.05)],
-                                 [NSValue valueWithCGPoint:CGPointMake(ox + g * 0.95, oy + g * 0.36)]];
-    for (NSValue *v in dots) {
-        CGPoint pt = v.CGPointValue;
-        CGFloat r = cell * 0.36;
-        [p appendPath:[UIBezierPath bezierPathWithOvalInRect:CGRectMake(pt.x - r, pt.y - r, r * 2, r * 2)]];
-    }
-    return p;
-}
-
-/* ============================ 粒子昼夜：四槽内置画 ============================ */
-
-/* 轨道画布 100x60：开=晨光暖白 + 浮尘，关=深夜蓝黑 + 星点 */
+/* 轨道画布 100x60：开=晨光暖白 + 橙色描边，关=深夜蓝黑 + 淡边，星河流淌微粒 */
 static CALayer *diFXDayNightTrackArt(BOOL on) {
     CALayer *canvas = [CALayer layer];
     canvas.bounds = CGRectMake(0, 0, 100, 60);
 
     CAGradientLayer *bg = [CAGradientLayer layer];
     bg.frame = canvas.bounds;
+    bg.cornerRadius = 30.0;
+    bg.masksToBounds = YES;
     bg.startPoint = CGPointMake(0.5, 0.0);
     bg.endPoint = CGPointMake(0.5, 1.0);
-    bg.colors = on ? @[(__bridge id)diFXC(0.992, 0.988, 0.980, 1).CGColor,
-                       (__bridge id)diFXC(0.905, 0.898, 0.882, 1).CGColor]
-                   : @[(__bridge id)diFXC(0.115, 0.115, 0.135, 1).CGColor,
-                       (__bridge id)diFXC(0.040, 0.040, 0.048, 1).CGColor];
+    bg.colors = on ? @[(__bridge id)diFXC(0.992, 0.988, 0.998, 1).CGColor,
+                       (__bridge id)diFXC(0.922, 0.914, 0.958, 1).CGColor]
+                   : @[(__bridge id)diFXC(0.125, 0.125, 0.158, 1).CGColor,
+                       (__bridge id)diFXC(0.032, 0.032, 0.048, 1).CGColor];
     [canvas addSublayer:bg];
 
-    if (on) {
-        /* 白天：暖金色浮尘粒子缓慢上浮 + 呼吸 */
-        for (NSUInteger i = 0; i < 14; i++) {
-            CGFloat x = 6 + (CGFloat)((i * 37) % 88);
-            CGFloat y = 8 + (CGFloat)((i * 23) % 44);
-            CGFloat diameter = (i % 4 == 0) ? 1.8 : 1.1;
-            CAShapeLayer *mote = diFXShape(
-                [UIBezierPath bezierPathWithOvalInRect:CGRectMake(x, y, diameter, diameter)].CGPath,
-                (i % 3 == 0) ? [UIColor colorWithWhite:1 alpha:1]
-                             : diFXC(1.0, 0.80, 0.46, 1), canvas);
-            mote.opacity = 0.25f;
-            diFXLoop(mote, @"opacity", @(0.18 + (i % 3) * 0.10), @(0.72 + (i % 2) * 0.18),
-                     1.3 + (i % 5) * 0.33, YES, @"fx_dust_glow");
-            diFXLoop(mote, @"position", [NSValue valueWithCGPoint:mote.position],
-                     [NSValue valueWithCGPoint:CGPointMake(mote.position.x + ((i % 2) ? 2.0 : -2.0),
-                                                           y - 5.0)],
-                     2.2 + (i % 4) * 0.45, YES, @"fx_dust_drift");
-        }
-    } else {
-        /* 夜晚：冷色星点闪烁 */
-        for (NSUInteger i = 0; i < 18; i++) {
-            CGFloat x = 4 + (CGFloat)((i * 41) % 92);
-            CGFloat y = 6 + (CGFloat)((i * 17) % 48);
-            CGFloat diameter = (i % 3 == 0) ? 1.5 : 0.9;
-            CAShapeLayer *star = diFXShape(
-                [UIBezierPath bezierPathWithOvalInRect:CGRectMake(x, y, diameter, diameter)].CGPath,
-                diFXC(0.82, 0.88, 1.0, 1), canvas);
-            star.opacity = 0.35f;
-            diFXLoop(star, @"opacity", @(0.25 + (i % 3) * 0.14), @(0.80 + (i % 4) * 0.05),
-                     0.9 + (i % 5) * 0.27, YES, @"fx_star_twinkle");
-        }
+    /* 顶部柔光 */
+    CAGradientLayer *sheen = [CAGradientLayer layer];
+    sheen.frame = CGRectMake(3, 1.5, 94, 24);
+    sheen.cornerRadius = 12;
+    sheen.startPoint = CGPointMake(0.5, 0.0);
+    sheen.endPoint = CGPointMake(0.5, 1.0);
+    sheen.colors = @[(__bridge id)[UIColor colorWithWhite:1 alpha:on ? 0.60 : 0.10].CGColor,
+                     (__bridge id)[UIColor colorWithWhite:1 alpha:0.0].CGColor];
+    [canvas addSublayer:sheen];
+
+    /* 星河流淌微粒：缓慢漂浮 + 呼吸闪烁 */
+    for (NSUInteger i = 0; i < 10; i++) {
+        CGFloat x = 6 + (CGFloat)((i * 37 + 11) % 88);
+        CGFloat y = 8 + (CGFloat)((i * 23 + 5) % 44);
+        CGFloat d = (i % 4 == 0) ? 1.5 : 0.9;
+        CAShapeLayer *mote = diFXShape(
+            [UIBezierPath bezierPathWithOvalInRect:CGRectMake(x, y, d, d)].CGPath,
+            (on ? diFXC(1.0, 0.86, 0.56, 1) : diFXC(0.78, 0.86, 1.0, 1)), canvas);
+        mote.opacity = 0.30f;
+        diFXLoop(mote, @"opacity", @(0.16 + (i % 3) * 0.08), @(0.55 + (i % 2) * 0.18),
+                 1.4 + (i % 5) * 0.37, YES, @"fx_dust_glow");
+        diFXLoop(mote, @"position", [NSValue valueWithCGPoint:mote.position],
+                 [NSValue valueWithCGPoint:CGPointMake(mote.position.x + ((i % 2) ? 2.4 : -2.4),
+                                                       y - 4.5)],
+                 2.4 + (i % 4) * 0.5, YES, @"fx_dust_drift");
     }
 
+    /* 外框描边：开=橙色发光边，关=淡冷光边 */
     CAShapeLayer *rim = [CAShapeLayer layer];
     rim.frame = canvas.bounds;
-    rim.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(canvas.bounds, 0.5, 0.5)
-                                         cornerRadius:29.5].CGPath;
+    rim.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(canvas.bounds, 1.0, 1.0)
+                                         cornerRadius:29.0].CGPath;
     rim.fillColor = [UIColor clearColor].CGColor;
-    rim.strokeColor = on ? [UIColor colorWithWhite:1 alpha:0.85].CGColor
-                         : [UIColor colorWithWhite:1 alpha:0.10].CGColor;
-    rim.lineWidth = 0.6;
+    rim.strokeColor = on ? diFXC(0.965, 0.720, 0.420, 0.95).CGColor
+                         : [UIColor colorWithWhite:1 alpha:0.13].CGColor;
+    rim.lineWidth = on ? 1.5 : 0.9;
     [canvas addSublayer:rim];
+
+    CAShapeLayer *inner = [CAShapeLayer layer];
+    inner.frame = canvas.bounds;
+    inner.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(canvas.bounds, 2.6, 2.6)
+                                          cornerRadius:27.4].CGPath;
+    inner.fillColor = [UIColor clearColor].CGColor;
+    inner.strokeColor = on ? [UIColor colorWithWhite:1 alpha:0.72].CGColor
+                           : [UIColor colorWithWhite:1 alpha:0.055].CGColor;
+    inner.lineWidth = 0.8;
+    [canvas addSublayer:inner];
     return canvas;
 }
 
-/* 拇指画布 100x100（圆角方形）：开=白瓷 + 点阵太阳 + 橙色光弧，关=墨黑 + 像素弯月 + 蓝色光弧 */
+/* 拇指画布 100x100（透明底）：开=灰色太阳符号，关=白色弯月+星点 */
 static CALayer *diFXDayNightKnobArt(BOOL on) {
     CALayer *canvas = [CALayer layer];
     canvas.bounds = CGRectMake(0, 0, 100, 100);
 
-    UIColor *accent = on ? diFXC(1.0, 0.66, 0.20, 1.0) : diFXC(0.46, 0.52, 1.0, 1.0);
-    UIColor *accentBright = on ? diFXC(1.0, 0.80, 0.42, 1.0) : diFXC(0.72, 0.77, 1.0, 1.0);
-
-    /* 左下 L 形呼吸光弧（路径沿用 3.2.36 粒子昼夜，100 坐标系） */
-    UIBezierPath *arc = [UIBezierPath bezierPath];
-    [arc moveToPoint:CGPointMake(-8.5, 48.0)];
-    [arc addLineToPoint:CGPointMake(-8.5, 78.5)];
-    [arc addArcWithCenter:CGPointMake(21.5, 78.5) radius:30.0
-                startAngle:(CGFloat)M_PI endAngle:(CGFloat)M_PI / 2.0 clockwise:NO];
-    [arc addLineToPoint:CGPointMake(52.0, 108.5)];
-
-    CAShapeLayer *glowWide = [CAShapeLayer layer];
-    glowWide.frame = canvas.bounds;
-    glowWide.path = arc.CGPath;
-    glowWide.fillColor = [UIColor clearColor].CGColor;
-    glowWide.strokeColor = accent.CGColor;
-    glowWide.lineCap = kCALineCapRound;
-    glowWide.lineJoin = kCALineJoinRound;
-    glowWide.lineWidth = 17.0;
-    glowWide.shadowColor = accent.CGColor;
-    glowWide.shadowOpacity = 0.95f;
-    glowWide.shadowRadius = 22.0;
-    glowWide.shadowOffset = CGSizeZero;
-    glowWide.opacity = on ? 0.42f : 0.55f;
-    [canvas addSublayer:glowWide];
-
-    CAShapeLayer *glowCore = [CAShapeLayer layer];
-    glowCore.frame = canvas.bounds;
-    glowCore.path = arc.CGPath;
-    glowCore.fillColor = [UIColor clearColor].CGColor;
-    glowCore.strokeColor = accentBright.CGColor;
-    glowCore.lineCap = kCALineCapRound;
-    glowCore.lineJoin = kCALineJoinRound;
-    glowCore.lineWidth = 4.5;
-    glowCore.shadowColor = accentBright.CGColor;
-    glowCore.shadowOpacity = 1.0f;
-    glowCore.shadowRadius = 12.0;
-    glowCore.shadowOffset = CGSizeZero;
-    glowCore.opacity = on ? 0.95f : 1.0f;
-    [canvas addSublayer:glowCore];
-    diFXLoop(glowCore, @"opacity", @(0.62), @(1.0), 1.35, YES, @"fx_glow_breathe");
-
-    /* 拇指主体渐变 + 圆角遮罩 */
-    CAGradientLayer *thumbGrad = [CAGradientLayer layer];
-    thumbGrad.frame = canvas.bounds;
-    thumbGrad.cornerRadius = 30.0;
-    thumbGrad.masksToBounds = YES;
-    thumbGrad.startPoint = CGPointMake(0.25, 0.0);
-    thumbGrad.endPoint = CGPointMake(0.75, 1.0);
-    thumbGrad.colors = on ? @[(__bridge id)diFXC(1.0, 1.0, 1.0, 1).CGColor,
-                              (__bridge id)diFXC(0.945, 0.940, 0.930, 1).CGColor]
-                          : @[(__bridge id)diFXC(0.215, 0.215, 0.240, 1).CGColor,
-                              (__bridge id)diFXC(0.105, 0.105, 0.120, 1).CGColor];
-    [canvas addSublayer:thumbGrad];
-
-    CAShapeLayer *rim = [CAShapeLayer layer];
-    rim.frame = canvas.bounds;
-    rim.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(canvas.bounds, 0.45, 0.45)
-                                         cornerRadius:29.5].CGPath;
-    rim.fillColor = [UIColor clearColor].CGColor;
-    rim.strokeColor = on ? [UIColor colorWithRed:0.84 green:0.84 blue:0.86 alpha:0.85].CGColor
-                         : [UIColor colorWithWhite:1 alpha:0.16].CGColor;
-    rim.lineWidth = 0.8;
-    [canvas addSublayer:rim];
-
-    /* 顶部玻璃高光 */
-    CAShapeLayer *sheen = [CAShapeLayer layer];
-    sheen.frame = canvas.bounds;
-    UIBezierPath *sheenPath = [UIBezierPath bezierPath];
-    [sheenPath moveToPoint:CGPointMake(22.0, 8.5)];
-    [sheenPath addQuadCurveToPoint:CGPointMake(78.0, 8.5) controlPoint:CGPointMake(50.0, 2.5)];
-    sheen.path = sheenPath.CGPath;
-    sheen.fillColor = [UIColor clearColor].CGColor;
-    sheen.strokeColor = on ? [UIColor colorWithWhite:1 alpha:0.95].CGColor
-                           : [UIColor colorWithWhite:1 alpha:0.22].CGColor;
-    sheen.lineCap = kCALineCapRound;
-    sheen.lineWidth = 4.2;
-    [canvas addSublayer:sheen];
-
-    /* 图标 */
     if (on) {
-        diFXShape(diFXSunDottedPath(100.0).CGPath, diFXC(0.20, 0.20, 0.23, 1.0), canvas);
+        UIColor *gray = diFXC(0.43, 0.45, 0.48, 1.0);
+        CAShapeLayer *disc = diFXShape(
+            [UIBezierPath bezierPathWithOvalInRect:CGRectMake(27.0, 27.0, 46.0, 46.0)].CGPath,
+            gray, canvas);
+        disc.name = @"fx_sun_disc";
+        UIBezierPath *rays = [UIBezierPath bezierPath];
+        for (int k = 0; k < 8; k++) {
+            CGFloat ang = (CGFloat)k * (CGFloat)M_PI / 4.0;
+            CGFloat ca = cos(ang), sa = sin(ang);
+            [rays moveToPoint:CGPointMake(50.0 + ca * 32.0, 50.0 + sa * 32.0)];
+            [rays addLineToPoint:CGPointMake(50.0 + ca * 45.0, 50.0 + sa * 45.0)];
+        }
+        CAShapeLayer *ray = [CAShapeLayer layer];
+        ray.frame = canvas.bounds;
+        ray.path = rays.CGPath;
+        ray.fillColor = [UIColor clearColor].CGColor;
+        ray.strokeColor = gray.CGColor;
+        ray.lineWidth = 8.0;
+        ray.lineCap = kCALineCapRound;
+        [canvas addSublayer:ray];
     } else {
-        CAShapeLayer *moon = diFXShape(diFXMoonPixelPath(100.0).CGPath,
-                                       diFXC(0.98, 0.98, 0.99, 1.0), canvas);
-        moon.shadowColor = diFXC(0.50, 0.56, 1.0, 0.9).CGColor;
-        moon.shadowOpacity = 0.75f;
-        moon.shadowRadius = 2.5;
-        moon.shadowOffset = CGSizeZero;
+        UIBezierPath *moon = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(20.0, 26.0, 56.0, 56.0)];
+        [moon appendPath:[UIBezierPath bezierPathWithOvalInRect:CGRectMake(36.0, 18.0, 44.0, 44.0)]];
+        moon.usesEvenOddFillRule = YES;
+        CAShapeLayer *ml = diFXShape(moon.CGPath, diFXC(0.985, 0.985, 0.995, 1.0), canvas);
+        ml.fillRule = kCAFillRuleEvenOdd;
+        ml.shadowColor = diFXC(0.55, 0.62, 1.0, 0.9).CGColor;
+        ml.shadowOpacity = 0.75f;
+        ml.shadowRadius = 4.0;
+        ml.shadowOffset = CGSizeZero;
+        CAShapeLayer *star = diFXShape(
+            [UIBezierPath bezierPathWithOvalInRect:CGRectMake(68.0, 23.0, 9.0, 9.0)].CGPath,
+            [UIColor colorWithWhite:1 alpha:1], canvas);
+        star.name = @"fx_moon_star";
     }
     return canvas;
 }
@@ -434,6 +318,7 @@ static CALayer *diFXImageLayer(UIImage *image) {
 @property (nonatomic, assign) double lastRotationSeconds;
 @property (nonatomic, assign) CFTimeInterval moveDuration;
 - (CGFloat)hostCornerRadiusForSlot:(NSUInteger)slot size:(CGSize)size;
+- (CGFloat)thumbDiameterForHeight:(CGFloat)height2;
 - (UIBezierPath *)thumbShadowPathForBounds:(CGRect)bounds;
 - (void)didChangeOn:(BOOL)on;
 - (void)previewSetOn:(BOOL)on animated:(BOOL)animated;
@@ -538,10 +423,11 @@ static CALayer *diFXImageLayer(UIImage *image) {
     CGFloat height = MAX(0, size.height);
     CGFloat height2 = MIN(height, width);   /* 轨道高度不超过宽度，防止极端尺寸 */
     CGRect track = CGRectMake(0, (height - height2) * .5, width, height2);
-    /* 3.2.40: 内边距按真实开关 51x31 的比例(2/31)随高度缩放, 这样预览放大后
-       拇指占比/行程与实机 51x31 完全一致(旧版固定 2pt 会让放大的预览拇指偏大)。 */
-    CGFloat inset = MIN(height2 * (2.0 / 31.0), height2 * .1);
-    CGFloat diameter = MAX(0, height2 - 2 * inset);
+    /* 假人昼夜: 拇指(太阳/月亮符号)直径可按款式覆盖; 默认沿用真实开关内边距(2/31)。 */
+    CGFloat diameter = [self thumbDiameterForHeight:height2];
+    if (diameter > height2) diameter = height2;
+    if (diameter < 0) diameter = 0;
+    CGFloat inset = (height2 - diameter) * .5;
     CGFloat physical = self.rtl ? 1 - self.progress : self.progress;
     CGFloat travel = MAX(0, width - diameter - 2 * inset);
 
@@ -634,6 +520,11 @@ static CALayer *diFXImageLayer(UIImage *image) {
 - (CGFloat)hostCornerRadiusForSlot:(NSUInteger)slot size:(CGSize)size {
     (void)slot;
     return MIN(size.width, size.height) * .5;
+}
+
+- (CGFloat)thumbDiameterForHeight:(CGFloat)height2 {
+    CGFloat inset = MIN(height2 * (2.0 / 31.0), height2 * .1);
+    return MAX(0, height2 - 2 * inset);
 }
 
 - (UIBezierPath *)thumbShadowPathForBounds:(CGRect)bounds {
@@ -743,34 +634,163 @@ static CALayer *diFXImageLayer(UIImage *image) {
 @end
 
 /* ==================== 新款式「粒子昼夜开关」 ==================== */
+/* 显示效果对齐视频：
+   - 轨道：开=晨光暖白+橙色发光描边，关=深夜蓝黑+淡冷光边，星河流淌微粒；
+   - 轨道中层：居中的蓝色天空胶囊（云朵 + 黄色太阳 + 呼吸光晕 + 漂浮云朵/星点），
+     开/关都常驻并持续播放动态；
+   - 拇指：开=灰色太阳符号（右），关=白色弯月+星点（左），随进度滑动/淡入淡出；
+   - 切换瞬间：粒子迸发。 */
 @interface DIFXDayNightStyle : DIFXSlotStyle
 @property (nonatomic, strong) CALayer *burstHost;
+@property (nonatomic, strong) CALayer *skyCapsule;
+@property (nonatomic, strong) CALayer *skyArt;
 @end
 @implementation DIFXDayNightStyle
+
 - (instancetype)initWithThemeIndex:(NSInteger)index {
     self = [super initWithThemeIndex:index];
     if (self) {
+        [self di_buildSkyCapsule];
         _burstHost = [CALayer layer];
         _burstHost.masksToBounds = NO;
         [self.root addSublayer:_burstHost];
     }
     return self;
 }
+
+- (void)di_buildSkyCapsule {
+    CALayer *cap = [CALayer layer];
+    cap.masksToBounds = YES;
+    cap.backgroundColor = [UIColor clearColor].CGColor;
+
+    CALayer *art = [CALayer layer];
+    art.bounds = CGRectMake(0, 0, 100, 60);
+
+    CAGradientLayer *sky = [CAGradientLayer layer];
+    sky.frame = art.bounds;
+    sky.startPoint = CGPointMake(0.5, 0.0);
+    sky.endPoint = CGPointMake(0.5, 1.0);
+    sky.colors = @[(__bridge id)diFXC(0.670, 0.892, 0.976, 1).CGColor,
+                   (__bridge id)diFXC(0.435, 0.784, 0.933, 1).CGColor];
+    [art addSublayer:sky];
+
+    /* 黄色太阳 + 光晕 + 顶部高光 */
+    CAShapeLayer *sunGlow = diFXShape(
+        [UIBezierPath bezierPathWithOvalInRect:CGRectMake(40.0, 8.0, 40.0, 40.0)].CGPath,
+        diFXC(1.0, 0.90, 0.52, 0.45), art);
+    sunGlow.name = @"fx_sun_glow";
+    diFXLoop(sunGlow, @"opacity", @(0.28), @(0.62), 1.6, YES, @"fx_sun_breath");
+    CAShapeLayer *sun = diFXShape(
+        [UIBezierPath bezierPathWithOvalInRect:CGRectMake(44.5, 12.5, 31.0, 31.0)].CGPath,
+        diFXC(1.0, 0.835, 0.290, 1.0), art);
+    sun.shadowColor = diFXC(1.0, 0.88, 0.40, 1.0).CGColor;
+    sun.shadowOpacity = 0.85f;
+    sun.shadowRadius = 5.0;
+    sun.shadowOffset = CGSizeZero;
+    diFXShape([UIBezierPath bezierPathWithOvalInRect:CGRectMake(50.0, 15.0, 16.0, 10.0)].CGPath,
+              diFXC(1.0, 0.925, 0.600, 0.85), art);
+    (void)sun;
+
+    /* 底部白云（固定云团：左下 + 中下） */
+    UIBezierPath *cloud = [UIBezierPath bezierPath];
+    diFXAppendPuff(cloud, 12.0, 48.0, 12.0);
+    diFXAppendPuff(cloud, 25.0, 50.0, 10.0);
+    diFXAppendPuff(cloud, 37.0, 55.0, 8.5);
+    diFXAppendPuff(cloud, 52.0, 58.0, 8.0);
+    (void)diFXShape(cloud.CGPath, [UIColor colorWithWhite:1 alpha:0.96], art);
+
+    /* 漂浮小云朵：缓慢左右漂移 */
+    UIBezierPath *floatCloud = [UIBezierPath bezierPath];
+    diFXAppendPuff(floatCloud, 0.0, 0.0, 6.5);
+    diFXAppendPuff(floatCloud, 8.0, 1.5, 5.0);
+    diFXAppendPuff(floatCloud, -7.5, 2.0, 4.2);
+    CAShapeLayer *drift = diFXShape(floatCloud.CGPath, [UIColor colorWithWhite:1 alpha:0.82], art);
+    drift.position = CGPointMake(25.0, 40.0);
+    diFXLoop(drift, @"position",
+             [NSValue valueWithCGPoint:CGPointMake(20.0, 40.0)],
+             [NSValue valueWithCGPoint:CGPointMake(42.0, 39.0)],
+             5.2, YES, @"fx_cloud_drift");
+    diFXLoop(drift, @"opacity", @(0.55), @(0.90), 2.6, YES, @"fx_cloud_fade");
+
+    /* 星河流淌：细小光点缓慢上浮/闪烁 */
+    for (NSUInteger i = 0; i < 7; i++) {
+        CGFloat x = 10.0 + (CGFloat)((i * 29 + 7) % 78);
+        CGFloat y = 14.0 + (CGFloat)((i * 17 + 3) % 34);
+        CGFloat d = (i % 3 == 0) ? 1.9 : 1.1;
+        CAShapeLayer *dot = diFXShape(
+            [UIBezierPath bezierPathWithOvalInRect:CGRectMake(x, y, d, d)].CGPath,
+            [UIColor colorWithWhite:1 alpha:0.95], art);
+        dot.opacity = 0.35f;
+        diFXLoop(dot, @"opacity", @(0.15), @(0.85), 1.1 + (i % 4) * 0.4, YES, @"fx_star_twinkle");
+        diFXLoop(dot, @"position", [NSValue valueWithCGPoint:dot.position],
+                 [NSValue valueWithCGPoint:CGPointMake(dot.position.x + ((i % 2) ? 3.0 : -3.0),
+                                                       dot.position.y - 5.0)],
+                 2.6 + (i % 3) * 0.7, YES, @"fx_star_drift");
+    }
+
+    /* 胶囊描边柔光 */
+    CAShapeLayer *rim = [CAShapeLayer layer];
+    rim.frame = art.bounds;
+    rim.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(art.bounds, 0.7, 0.7)
+                                         cornerRadius:29.3].CGPath;
+    rim.fillColor = [UIColor clearColor].CGColor;
+    rim.strokeColor = [UIColor colorWithWhite:1 alpha:0.42].CGColor;
+    rim.lineWidth = 1.0;
+    [art addSublayer:rim];
+
+    [cap addSublayer:art];
+    self.skyCapsule = cap;
+    self.skyArt = art;
+    [self.root insertSublayer:cap below:self.thumb];
+}
+
 - (CALayer *)builtinArtForSlot:(NSUInteger)slot eye:(BOOL)eye on:(BOOL)on {
     (void)eye;
     if (slot < 2) return diFXDayNightTrackArt(on);
     return diFXDayNightKnobArt(on);
 }
 - (CGFloat)hostCornerRadiusForSlot:(NSUInteger)slot size:(CGSize)size {
-    if (slot >= 2) return MIN(size.width, size.height) * .30;
+    if (slot >= 2) return 0.0;
     return size.height * .5;
 }
+- (CGFloat)thumbDiameterForHeight:(CGFloat)height2 {
+    /* 视频里的太阳/月亮是较小的符号拇指(约 62% 轨道高度) */
+    return height2 * 0.62;
+}
 - (UIBezierPath *)thumbShadowPathForBounds:(CGRect)bounds {
-    CGFloat cr = MIN(bounds.size.width, bounds.size.height) * .30;
-    return [UIBezierPath bezierPathWithRoundedRect:bounds cornerRadius:cr];
+    (void)bounds;
+    return [UIBezierPath bezierPath];   /* 透明底符号不做方形投影 */
+}
+- (void)layoutArtworkAnimated:(BOOL)allowAnim fromProgress:(CGFloat)oldProgress
+                     oldThumb:(CGPoint)oldThumb oldOpacities:(NSArray<NSNumber *> *)oldOpacities {
+    [super layoutArtworkAnimated:allowAnim fromProgress:oldProgress
+                        oldThumb:oldThumb oldOpacities:oldOpacities];
+    CGSize size = self.root.bounds.size;
+    CGFloat w = size.width, h = size.height;
+    if (w < 12 || h < 8 || !self.skyCapsule) {
+        if (self.skyCapsule) self.skyCapsule.opacity = 0.0f;
+        return;
+    }
+    CGFloat trackH = MIN(h, w);
+    CGFloat trackY = (h - trackH) * .5;
+    /* 窄比例(真实 UISwitch 51:31)下让天空胶囊落在左右两个拇指位置之间;
+       宽比例(设置页放大预览 / 宽屏)则用 54% 宽度, 与视频一致。 */
+    CGFloat skyW = MIN(w * 0.54, MAX(w * 0.34, w - trackH));
+    CGFloat skyH = trackH * 0.74;
+    CGRect skyRect = CGRectMake((w - skyW) * .5, trackY + (trackH - skyH) * .5, skyW, skyH);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.skyCapsule.frame = skyRect;
+    self.skyCapsule.cornerRadius = skyH * .5;
+    self.skyArt.anchorPoint = CGPointMake(0.5, 0.5);
+    self.skyArt.bounds = CGRectMake(0, 0, 100, 60);
+    self.skyArt.position = CGPointMake(skyW * .5, skyH * .5);
+    self.skyArt.transform = CATransform3DMakeScale(skyW / 100.0, skyH / 60.0, 1.0);
+    self.skyCapsule.opacity = 1.0f;
+    [CATransaction commit];
 }
 - (void)syncRotation {
-    /* 粒子昼夜的圆角方形拇指不旋转, 只有内部呼吸光弧/星点/浮尘在动 */
+    /* 粒子昼夜的太阳/月亮符号不旋转, 只有云朵/太阳光晕/星点粒子在动 */
     [self.rotor removeAnimationForKey:@"fx_rotation"];
 }
 - (void)didChangeOn:(BOOL)on {
@@ -784,15 +804,15 @@ static CALayer *diFXImageLayer(UIImage *image) {
     if (w < 14 || h < 10) return;
     self.burstHost.frame = self.root.bounds;
     CGFloat height2 = MIN(h, w);
-    CGFloat inset = MIN(2.0, height2 * .1);
-    CGFloat d = MAX(0, height2 - 2 * inset);
+    CGFloat d = [self thumbDiameterForHeight:height2];
+    CGFloat inset = (height2 - d) * .5;
     CGFloat physical = self.rtl ? 1 - self.progress : self.progress;
     CGFloat travel = MAX(0, w - d - 2 * inset);
     CGPoint c = CGPointMake(inset + d * .5 + travel * physical, h * .5);
     UIColor *accent = on ? diFXC(1.0, 0.70, 0.28, 1) : diFXC(0.58, 0.64, 1.0, 1);
-    for (NSInteger i = 0; i < 16; i++) {
+    for (NSInteger i = 0; i < 14; i++) {
         CAShapeLayer *dot = [CAShapeLayer layer];
-        CGFloat sz = MAX(1.8, d * ((i % 3 == 0) ? 0.075 : 0.05));
+        CGFloat sz = MAX(1.8, d * ((i % 3 == 0) ? 0.14 : 0.09));
         dot.bounds = CGRectMake(0, 0, sz, sz);
         dot.path = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, sz, sz)
                                               cornerRadius:sz * .3].CGPath;
@@ -800,8 +820,8 @@ static CALayer *diFXImageLayer(UIImage *image) {
         dot.fillColor = ((i % 4) == 0 ? [UIColor whiteColor] : accent).CGColor;
         dot.opacity = 0.0f;
         [self.burstHost addSublayer:dot];
-        CGFloat ang = ((CGFloat)i / 16.0) * (CGFloat)M_PI * 2.0 + (CGFloat)(i % 3) * 0.22;
-        CGFloat dist = d * (0.46 + (CGFloat)(i % 4) * 0.13);
+        CGFloat ang = ((CGFloat)i / 14.0) * (CGFloat)M_PI * 2.0 + (CGFloat)(i % 3) * 0.22;
+        CGFloat dist = d * (0.55 + (CGFloat)(i % 4) * 0.16);
         CGPoint end = CGPointMake(c.x + cos(ang) * dist, c.y + sin(ang) * dist * 0.9);
         CAAnimationGroup *grp = [CAAnimationGroup animation];
         CABasicAnimation *move = [CABasicAnimation animationWithKeyPath:@"position"];
@@ -993,6 +1013,96 @@ static void diFXSceneApply(id scene, CALayer *layer, long theme, CGRect bounds, 
                     transition:delay customImages:images rotationSeconds:rotationSeconds rtl:rtl];
 }
 
+
+#pragma mark - 引擎偏好（主题索引）读取
+
+static NSInteger gDIFXThemeCached = -2;   /* -2=未知, 否则为 builtinTheme */
+static BOOL gDIFXAnimateCached = YES;
+static BOOL gDIFXRotateCached = YES;
+static double gDIFXRotationCached = 2.4;
+
+static void diFXPrefsChangedCallback(CFNotificationCenterRef center, void *observer,
+                                     CFStringRef name, const void *object, CFDictionaryRef info) {
+    (void)center; (void)observer; (void)name; (void)object; (void)info;
+    gDIFXThemeCached = -2;
+}
+
+static void diFXClearPrefsCache(void) { gDIFXThemeCached = -2; }
+
+static NSDictionary *diFXReadPrefsPlist(void) {
+    NSMutableArray<NSString *> *paths = [NSMutableArray array];
+    uint32_t count = _dyld_image_count();
+    for (uint32_t i = 0; i < count; i++) {
+        const char *path = _dyld_get_image_name(i);
+        if (!path || !strstr(path, ".jbroot-")) continue;
+        NSString *ps = [NSString stringWithUTF8String:path];
+        NSRange r = [ps rangeOfString:@".jbroot-"];
+        if (r.location == NSNotFound) continue;
+        NSUInteger end = r.location;
+        while (end < ps.length) {
+            if ([ps characterAtIndex:end] == '/') break;
+            end++;
+        }
+        if (end <= r.location) continue;
+        NSString *root = [ps substringToIndex:end];
+        NSString *cand = [root stringByAppendingPathComponent:
+            @"var/mobile/Library/Preferences/com.saoqiang.switchart.plist"];
+        if (cand && ![paths containsObject:cand]) [paths addObject:cand];
+        NSString *cand2 = [root stringByAppendingPathComponent:
+            @"var/jb/var/mobile/Library/Preferences/com.saoqiang.switchart.plist"];
+        if (cand2 && ![paths containsObject:cand2]) [paths addObject:cand2];
+    }
+    [paths addObject:@"/var/jb/var/mobile/Library/Preferences/com.saoqiang.switchart.plist"];
+    [paths addObject:@"/var/mobile/Library/Preferences/com.saoqiang.switchart.plist"];
+    for (NSString *path in paths) {
+        NSData *data = [NSData dataWithContentsOfFile:path];
+        if (data.length < 8) continue;
+        id pl = nil;
+        @try {
+            pl = [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable
+                                                            format:NULL error:NULL];
+        } @catch (NSException *e) { pl = nil; }
+        if ([pl isKindOfClass:[NSDictionary class]]) return pl;
+    }
+    @try {
+        NSUserDefaults *d = [[NSUserDefaults alloc] initWithSuiteName:@"com.saoqiang.switchart"];
+        id s = [d persistentDomainForName:@"com.saoqiang.switchart"];
+        if ([s isKindOfClass:[NSDictionary class]]) return s;
+    } @catch (NSException *e) { }
+    return nil;
+}
+
+static void diFXEnsurePrefsLoaded(void) {
+    if (gDIFXThemeCached != -2) return;
+    NSDictionary *dict = diFXReadPrefsPlist();
+    NSInteger theme = 0;
+    BOOL animate = YES, rotate = YES;
+    double rs = 2.4;
+    if (dict) {
+        id v = dict[@"builtinTheme"];
+        if ([v respondsToSelector:@selector(integerValue)]) theme = [v integerValue];
+        id a = dict[@"animate"];
+        if ([a respondsToSelector:@selector(boolValue)]) animate = [a boolValue];
+        id r = dict[@"rotate"];
+        if ([r respondsToSelector:@selector(boolValue)]) rotate = [r boolValue];
+        id s = dict[@"rotationSeconds"];
+        if ([s respondsToSelector:@selector(doubleValue)]) {
+            double d = [s doubleValue];
+            if (d > 0.05 && d < 100.0) rs = d;
+        }
+    }
+    gDIFXThemeCached = theme;
+    gDIFXAnimateCached = animate;
+    gDIFXRotateCached = rotate;
+    gDIFXRotationCached = rs;
+}
+
+static NSInteger diFXCurrentTheme(void) {
+    diFXEnsurePrefsLoaded();
+    return gDIFXThemeCached;
+}
+
+
 #pragma mark - Scene 方法 Hook
 
 typedef void (*diFXSceneUpdateFn)(id, SEL, CALayer *, CGRect, long, BOOL, BOOL, BOOL, double, BOOL, BOOL, double);
@@ -1061,7 +1171,7 @@ static Method diFXOwnMethod(Class cls, SEL sel) {
     Method *list = class_copyMethodList(cls, &n);
     Method found = NULL;
     for (unsigned int i = 0; i < n; i++) {
-        if (method_getName(list[i]) == sel) { found = list[i]; break; }
+        if (sel_isEqual(method_getName(list[i]), sel)) { found = list[i]; break; }
     }
     if (list) free(list);
     return found;
@@ -1089,6 +1199,8 @@ static void diFXHookClassMethod(Class c, SEL sel, IMP hook,
     } @catch (NSException *e) { }
 }
 
+static void diFXHookArtViewClass(Class c, int *changed);
+
 static void diFXHookClass(Class c, int *changed) {
     diFXHookClassMethod(c, diFXUpdateSel, (IMP)diFXSceneUpdateHook,
                         gDIFXOrigUpdateIMPs, changed, "update");
@@ -1096,6 +1208,140 @@ static void diFXHookClass(Class c, int *changed) {
                         gDIFXOrigCustomIMPs, changed, "customImages");
     diFXHookClassMethod(c, diFXProgressSel, (IMP)diFXSetProgressHook,
                         gDIFXOrigProgressIMPs, changed, "progress");
+    const char *cname = class_getName(c);
+    if (cname && strcmp(cname, "SaoqiangSwitchArtView") == 0) {
+        diFXHookArtViewClass(c, changed);
+    }
+}
+
+static char kDIFXArtRendererKey;
+static SEL diFXViewLayoutSel, diFXViewUpdateOnSel, diFXViewSetProgressSel, diFXViewReloadSel;
+static CFMutableDictionaryRef gDIFXOrigViewLayoutIMPs, gDIFXOrigViewUpdateOnIMPs;
+static CFMutableDictionaryRef gDIFXOrigViewProgressIMPs, gDIFXOrigViewReloadIMPs;
+
+typedef void (*diFXViewVoidFn)(id, SEL);
+typedef void (*diFXViewUpdateOnFn)(id, SEL, BOOL, BOOL);
+typedef void (*diFXViewProgressFn)(id, SEL, double);
+
+static UISwitch *diFXFindSwitchForArtView(UIView *view) {
+    UIView *p = view.superview;
+    for (int i = 0; i < 5 && p; i++, p = p.superview) {
+        if ([p isKindOfClass:[UISwitch class]]) return (UISwitch *)p;
+    }
+    return nil;
+}
+
+static void diFXArtSyncView(id obj, BOOL hasOn, BOOL on, BOOL animated) {
+    if (![obj isKindOfClass:[UIView class]]) return;
+    UIView *view = (UIView *)obj;
+    NSInteger theme = diFXCurrentTheme();
+    DIFXSlotStyle *slot = objc_getAssociatedObject(view, &kDIFXArtRendererKey);
+    if (theme != kDIFXThemeParticle) {
+        if (slot) {
+            CALayer *root = slot.root;
+            @try { [slot remove]; } @catch (NSException *e) { }
+            objc_setAssociatedObject(view, &kDIFXArtRendererKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            (void)root;
+        }
+        for (CALayer *l in [view.layer.sublayers copy]) {
+            if (!slot || l != slot.root) l.hidden = NO;
+        }
+        return;
+    }
+    if (!slot) {
+        slot = [[DIFXDayNightStyle alloc] initWithThemeIndex:(NSInteger)kDIFXThemeParticle];
+        objc_setAssociatedObject(view, &kDIFXArtRendererKey, slot, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [view.layer addSublayer:slot.root];
+    }
+    /* 隐藏引擎自己的艺术层, 但保留其内部状态更新 */
+    for (CALayer *l in [view.layer.sublayers copy]) {
+        if (l != slot.root) l.hidden = YES;
+    }
+    if (view.layer.sublayers.lastObject != slot.root) [view.layer addSublayer:slot.root];
+
+    CGRect b = view.bounds;
+    if (b.size.width < 6.0 || b.size.height < 4.0) return;
+    CGRect rect = CGRectMake(0, 0, b.size.width, b.size.height);
+    BOOL state = on;
+    if (!hasOn) {
+        UISwitch *sw = diFXFindSwitchForArtView(view);
+        if (sw) state = sw.isOn;
+        else if (slot.hasState) state = slot.lastOn;
+        else state = YES;
+    }
+    BOOL motion = gDIFXAnimateCached;
+    BOOL rotate = gDIFXRotateCached;
+    double rs = gDIFXRotationCached;
+    BOOL needInit = !slot.hasState ||
+        fabs(slot.builtSize.width - rect.size.width) > 0.01 ||
+        fabs(slot.builtSize.height - rect.size.height) > 0.01;
+    if (needInit) {
+        [slot updateWithBounds:rect on:state enabled:YES motion:motion rotate:rotate
+                   transition:0.0 customImages:nil rotationSeconds:rs rtl:NO];
+    } else {
+        [slot previewSetOn:state animated:animated];
+    }
+}
+
+static void diFXArtLayoutHook(id self, SEL _cmd) {
+    IMP orig = diFXOrigIMPForClass(object_getClass(self), gDIFXOrigViewLayoutIMPs);
+    if (orig) ((diFXViewVoidFn)orig)(self, _cmd);
+    DIFXSlotStyle *slot = objc_getAssociatedObject(self, &kDIFXArtRendererKey);
+    if (slot || diFXCurrentTheme() == kDIFXThemeParticle) {
+        @try { diFXArtSyncView(self, NO, NO, NO); } @catch (NSException *e) { }
+    }
+}
+
+static void diFXArtUpdateOnHook(id self, SEL _cmd, BOOL on, BOOL animated) {
+    IMP orig = diFXOrigIMPForClass(object_getClass(self), gDIFXOrigViewUpdateOnIMPs);
+    if (orig) ((diFXViewUpdateOnFn)orig)(self, _cmd, on, animated);
+    if (diFXCurrentTheme() == kDIFXThemeParticle) {
+        @try { diFXArtSyncView(self, YES, on, animated); } @catch (NSException *e) { }
+    }
+}
+
+static void diFXArtProgressHook(id self, SEL _cmd, double progress) {
+    IMP orig = diFXOrigIMPForClass(object_getClass(self), gDIFXOrigViewProgressIMPs);
+    if (orig) ((diFXViewProgressFn)orig)(self, _cmd, progress);
+    if (diFXCurrentTheme() == kDIFXThemeParticle) {
+        @try {
+            DIFXSlotStyle *slot = objc_getAssociatedObject(self, &kDIFXArtRendererKey);
+            if (!slot) {
+                diFXArtSyncView(self, NO, NO, NO);
+                slot = objc_getAssociatedObject(self, &kDIFXArtRendererKey);
+            }
+            if (slot) [slot setInteractiveProgress:(CGFloat)progress rtl:NO];
+        } @catch (NSException *e) { }
+    }
+}
+
+static void diFXArtReloadMediaHook(id self, SEL _cmd) {
+    diFXClearPrefsCache();
+    IMP orig = diFXOrigIMPForClass(object_getClass(self), gDIFXOrigViewReloadIMPs);
+    if (orig) ((diFXViewVoidFn)orig)(self, _cmd);
+    @try { diFXArtSyncView(self, NO, NO, NO); } @catch (NSException *e) { }
+}
+
+static void diFXHookArtViewClass(Class c, int *changed) {
+    if (!c) return;
+    if (!diFXViewLayoutSel) {
+        diFXViewLayoutSel = NSSelectorFromString(@"layoutSubviews");
+        diFXViewUpdateOnSel = NSSelectorFromString(@"saoqiang_switchart_updateOn:animated:");
+        diFXViewSetProgressSel = NSSelectorFromString(@"saoqiang_switchart_setProgress:");
+        diFXViewReloadSel = NSSelectorFromString(@"saoqiang_switchart_reloadMedia");
+        gDIFXOrigViewLayoutIMPs = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, NULL, NULL);
+        gDIFXOrigViewUpdateOnIMPs = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, NULL, NULL);
+        gDIFXOrigViewProgressIMPs = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, NULL, NULL);
+        gDIFXOrigViewReloadIMPs = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, NULL, NULL);
+    }
+    diFXHookClassMethod(c, diFXViewLayoutSel, (IMP)diFXArtLayoutHook,
+                        gDIFXOrigViewLayoutIMPs, changed, "viewLayout");
+    diFXHookClassMethod(c, diFXViewUpdateOnSel, (IMP)diFXArtUpdateOnHook,
+                        gDIFXOrigViewUpdateOnIMPs, changed, "viewUpdateOn");
+    diFXHookClassMethod(c, diFXViewSetProgressSel, (IMP)diFXArtProgressHook,
+                        gDIFXOrigViewProgressIMPs, changed, "viewProgress");
+    diFXHookClassMethod(c, diFXViewReloadSel, (IMP)diFXArtReloadMediaHook,
+                        gDIFXOrigViewReloadIMPs, changed, "viewReload");
 }
 
 __attribute__((visibility("default")))
@@ -1132,7 +1378,8 @@ void diFXInstallSceneHooks(void) {
         "OBJC_CLASS_$_SaoqiangSwitchArtAnimeScene",
         "OBJC_CLASS_$_SaoqiangSwitchArtJellyDayNightScene",
         "OBJC_CLASS_$_SaoqiangSwitchArtSharinganScene",
-        "OBJC_CLASS_$_SaoqiangSwitchArtReferenceScene"
+        "OBJC_CLASS_$_SaoqiangSwitchArtReferenceScene",
+        "OBJC_CLASS_$_SaoqiangSwitchArtView"
     };
     uint32_t imageCount = _dyld_image_count();
     for (uint32_t i = 0; i < imageCount; i++) {
@@ -1140,7 +1387,7 @@ void diFXInstallSceneHooks(void) {
         if (!path || !strstr(path, "SaoqiangSwitchArt")) continue;
         void *handle = dlopen(path, RTLD_LAZY | RTLD_NOLOAD);
         if (!handle) continue;
-        for (int k = 0; k < 4; k++) {
+        for (int k = 0; k < 5; k++) {
             Class c = (__bridge Class)dlsym(handle, kSceneClassNames[k]);
             if (c) diFXHookClass(c, &changed);
         }
@@ -1153,6 +1400,9 @@ void diFXInstallSceneHooks(void) {
 __attribute__((constructor)) static void diFXInit(void) {
     @try {
         diFXLog(@"loaded pid=%d", getpid());
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
+            diFXPrefsChangedCallback, CFSTR("com.saoqiang.switchart.preferences-changed"),
+            NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
         dispatch_async(dispatch_get_main_queue(), ^{ diFXInstallSceneHooks(); });
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{ diFXInstallSceneHooks(); });
