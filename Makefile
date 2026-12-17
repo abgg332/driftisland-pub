@@ -3,7 +3,7 @@ ARCHS = arm64 arm64e
 
 include $(THEOS)/makefiles/common.mk
 
-TWEAK_NAME = DriftIsland DIWidgetHide DIAudio
+TWEAK_NAME = DriftIsland DIWidgetHide DIAudio DISwitchFX
 DriftIsland_FILES = Tweak.mm DIAlbumMask.mm DIRecordingFrames364.mm DIWaveColor370.mm
 DriftIsland_CFLAGS = -fobjc-arc -std=c++17
 
@@ -13,6 +13,12 @@ ifeq ($(THEOS_PACKAGE_SCHEME),roothide)
 DriftIsland_CFLAGS += -DTHEOS_PACKAGE_SCHEME_ROOTHIDE=1
 DriftIsland_LIBRARIES += roothide
 endif
+
+# 3.2.44: 全局开关三套自绘动态款式(黑胶唱片/离子漩涡/双环轨道)的系统开关渲染层
+DISwitchFX_FILES = DISwitchFX.m
+DISwitchFX_CFLAGS = -fobjc-arc
+DISwitchFX_FRAMEWORKS = UIKit Foundation QuartzCore
+DISwitchFX_LDFLAGS = -F$(THEOS_VENDOR_LIBRARY_PATH) -framework CydiaSubstrate
 
 # 2.9.19: 组件隐藏(移植 RemoveWidgetBackground 1.7) —— 单独一个 dylib,
 # 只注入 SpringBoard / chronod / WidgetRenderer, 与灵动岛那套互不干扰。
@@ -42,6 +48,7 @@ after-stage::
 	@cp DriftIsland.plist "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/DriftIsland.plist"
 	@cp DIWidgetHide.plist "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/DIWidgetHide.plist"
 	@cp DIAudio.plist "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/DIAudio.plist"
+	@cp DISwitchFX.plist "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/DISwitchFX.plist"
 	@echo "==> 3.0.3 捆绑原生播放器 (0.3.20 原版二进制 + 启动自禁用两条指令补丁; 保留 rootless/roothide 双 rpath)"
 	@mkdir -p "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/"
 	@mkdir -p "$(THEOS_STAGING_DIR)/Library/Application Support/NativePlayerOriginal/"

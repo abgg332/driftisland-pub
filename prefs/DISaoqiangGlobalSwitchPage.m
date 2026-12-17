@@ -1,4 +1,5 @@
 #import "DISaoqiangGlobalSwitchPage.h"
+#import "DIGlobalStyles.h"
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <CoreFoundation/CoreFoundation.h>
@@ -23,6 +24,9 @@ static NSArray<NSDictionary *> *DISGThemeList(void) {
             @{@"title": @"写轮眼·绿",  @"index": @13},
             @{@"title": @"果冻",       @"index": @14},
             @{@"title": @"昼夜",       @"index": @15},
+            @{@"title": @"黑胶唱片",   @"index": @(kDIGSThemeVinyl)},
+            @{@"title": @"离子漩涡",   @"index": @(kDIGSThemeIon)},
+            @{@"title": @"双环轨道",   @"index": @(kDIGSThemeOrbit)},
         ];
     });
     return list;
@@ -182,6 +186,7 @@ static UIColor *DISGColor(unsigned hex) {
 
 @interface DISaoqiangGlobalSwitchPage ()
 @property (nonatomic, strong) UIView *previewView;
+@property (nonatomic, strong) DIGSStylePreview *customPreview;
 @property (nonatomic, strong) UISwitch *enabledSwitch;
 @property (nonatomic, strong) UIButton *stateButton;
 @property (nonatomic, strong) UIButton *themeButton;
@@ -256,31 +261,29 @@ static UIColor *DISGColor(unsigned hex) {
     [self reloadPreview];
 }
 
+- (void)setOriginalPreviewPlaying:(BOOL)playing {
+    SEL playSel = NSSelectorFromString(@"saoqiang_switchart_setPlaying:");
+    if (self.previewView && [self.previewView respondsToSelector:playSel]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(self.previewView, playSel, playing);
+    }
+}
+
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     self.navigationController.navigationBar.tintColor = DISGColor(0x5B6CF0);
     /* 3.2.43: 原版页面在 viewWillAppear 里 setPlaying:YES 才会跑实时动态, 之前漏了导致预览静止 */
     [self reloadPreview];
-    SEL playSel = NSSelectorFromString(@"saoqiang_switchart_setPlaying:");
-    if (self.previewView && [self.previewView respondsToSelector:playSel]) {
-        ((void (*)(id, SEL, BOOL))objc_msgSend)(self.previewView, playSel, YES);
-    }
+    if (!DIGSIsCustomTheme(self.themeIndex)) [self setOriginalPreviewPlaying:YES];
 }
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
-    SEL playSel = NSSelectorFromString(@"saoqiang_switchart_setPlaying:");
-    if (self.previewView && [self.previewView respondsToSelector:playSel]) {
-        ((void (*)(id, SEL, BOOL))objc_msgSend)(self.previewView, playSel, YES);
-    }
+    if (!DIGSIsCustomTheme(self.themeIndex)) [self setOriginalPreviewPlaying:YES];
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
-    SEL playSel = NSSelectorFromString(@"saoqiang_switchart_setPlaying:");
-    if (self.previewView && [self.previewView respondsToSelector:playSel]) {
-        ((void (*)(id, SEL, BOOL))objc_msgSend)(self.previewView, playSel, NO);
-    }
+    [self setOriginalPreviewPlaying:NO];
 }
 
 #pragma mark - 浅色卡片
@@ -353,6 +356,31 @@ static UIColor *DISGColor(unsigned hex) {
     self.previewView = pv ?: [UIView new];
     if (!pv) [self.previewView.heightAnchor constraintEqualToConstant:144.0].active = YES;
 
+    /* 3.2.44: 原版预览与三套自绘款式预览叠在同一个 144pt 容器里，按当前主题切换显示 */
+    UIView *pvHost = [UIView new];
+    pvHost.translatesAutoresizingMaskIntoConstraints = NO;
+    [pvHost.heightAnchor constraintEqualToConstant:144.0].active = YES;
+    self.previewView.translatesAutoresizingMaskIntoConstraints = NO;
+    [pvHost addSubview:self.previewView];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.previewView.leadingAnchor constraintEqualToAnchor:pvHost.leadingAnchor],
+        [self.previewView.trailingAnchor constraintEqualToAnchor:pvHost.trailingAnchor],
+        [self.previewView.topAnchor constraintEqualToAnchor:pvHost.topAnchor],
+        [self.previewView.bottomAnchor constraintEqualToAnchor:pvHost.bottomAnchor],
+    ]];
+    self.customPreview = [[DIGSStylePreview alloc] initWithFrame:CGRectMake(0.0, 0.0, 290.0, 144.0)
+                                                                  theme:self.themeIndex];
+    self.customPreview.translatesAutoresizingMaskIntoConstraints = NO;
+    self.customPreview.hidden = YES;
+    [self.customPreview addTarget:self action:@selector(previewChanged) forControlEvents:UIControlEventValueChanged];
+    [pvHost addSubview:self.customPreview];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.customPreview.leadingAnchor constraintEqualToAnchor:pvHost.leadingAnchor],
+        [self.customPreview.trailingAnchor constraintEqualToAnchor:pvHost.trailingAnchor],
+        [self.customPreview.topAnchor constraintEqualToAnchor:pvHost.topAnchor],
+        [self.customPreview.bottomAnchor constraintEqualToAnchor:pvHost.bottomAnchor],
+    ]];
+
     UILabel *gesture = [self label:@"轻点切换，或左右拖动\n拇指 · 独立旋转    /    轨道 · 双态流星"
                              size:11 weight:UIFontWeightRegular color:muted];
     gesture.textAlignment = NSTextAlignmentCenter;
@@ -373,7 +401,7 @@ static UIColor *DISGColor(unsigned hex) {
         ((void (*)(id, SEL, id))objc_msgSend)(pv, issueSel, issueBlock);
     }
 
-    UIStackView *card = [self cardWithViews:@[header, disclaimer, self.previewView, gesture, self.previewNote]];
+    UIStackView *card = [self cardWithViews:@[header, disclaimer, pvHost, gesture, self.previewNote]];
     return card;
 }
 
@@ -387,7 +415,9 @@ static UIColor *DISGColor(unsigned hex) {
 
 - (void)setPreviewOn:(BOOL)on animated:(BOOL)animated {
     _previewOn = on;
-    if (self.previewView) {
+    if (DIGSIsCustomTheme(self.themeIndex)) {
+        [self.customPreview setOn:on animated:animated];
+    } else if (self.previewView) {
         SEL setOnSel = NSSelectorFromString(@"saoqiang_switchart_setOn:animated:");
         if ([self.previewView respondsToSelector:setOnSel]) {
             ((void (*)(id, SEL, BOOL, BOOL))objc_msgSend)(self.previewView, setOnSel, on, animated);
@@ -401,6 +431,11 @@ static UIColor *DISGColor(unsigned hex) {
 }
 
 - (void)previewChanged {
+    if (DIGSIsCustomTheme(self.themeIndex)) {
+        self.previewOn = self.customPreview.isOn;
+        [self updateStateButton];
+        return;
+    }
     if (!self.previewView) return;
     SEL getter = NSSelectorFromString(@"saoqiang_switchart_on");
     if ([self.previewView respondsToSelector:getter]) {
@@ -410,6 +445,20 @@ static UIColor *DISGColor(unsigned hex) {
 }
 
 - (void)reloadPreview {
+    BOOL custom = DIGSIsCustomTheme(self.themeIndex);
+    if (custom && self.customPreview) {
+        [self setOriginalPreviewPlaying:NO];
+        self.previewView.hidden = YES;
+        self.customPreview.hidden = NO;
+        [self.customPreview setTheme:self.themeIndex];
+        [self.customPreview setOn:self.previewOn animated:NO];
+        [self.customPreview setNeedsLayout];
+        [self.customPreview layoutIfNeeded];
+        [self updateThemeButton];
+        return;
+    }
+    if (self.customPreview) self.customPreview.hidden = YES;
+    if (self.previewView) self.previewView.hidden = NO;
     if (!self.previewView) return;
     SEL applySel = NSSelectorFromString(@"saoqiang_switchart_applyPreferences:");
     if ([self.previewView respondsToSelector:applySel]) {
@@ -423,6 +472,7 @@ static UIColor *DISGColor(unsigned hex) {
         ((void (*)(id, SEL, id))objc_msgSend)(self.previewView, applySel, dict);
     }
     [self setPreviewOn:self.previewOn animated:NO];
+    if (self.isViewLoaded && self.view.window) [self setOriginalPreviewPlaying:YES];
     [self updateThemeButton];
 }
 
