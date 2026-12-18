@@ -1093,31 +1093,17 @@ static void diPrefsReloadCB(CFNotificationCenterRef center, void *observer, CFSt
     diStep(@"[设置] DIPrefsController viewDidLoad (类=%@)", NSStringFromClass(self.class));
     [super viewDidLoad];
     if (!self.title.length) self.title = @"漂流岛";
-    /* 3.2.53: 导航栏标题由文字「漂流岛」改为插件图标; self.title 保留给子页面的返回按钮用 */
+    /* 3.2.54: 导航栏恢复显示文字「漂流岛」 */
     [self diInstallIconTitle];
     /* 3.1.90: 右上角不再放切换按钮 —— 布局切换改为点击页头「Custom made」文字（与参考视频一致）。 */
 }
 
-/* 3.2.53: 导航栏居中显示插件图标(而不是「漂流岛」文字) */
+/* 3.2.54: 导航栏恢复文字「漂流岛」(3.2.53 的图标效果不好看, 撤回) */
 - (void)diInstallIconTitle {
     if (![self isMemberOfClass:[DIPrefsController class]]) return;
-    NSBundle *b = [NSBundle bundleForClass:self.class];
-    NSString *p = [b pathForResource:@"icon_hd" ofType:@"png"] ?: [b pathForResource:@"icon" ofType:@"png"];
-    UIImage *img = p ? [UIImage imageWithContentsOfFile:p] : nil;
-    if (!img) return;
-    UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(0, 0, 28.0, 28.0)];
-    iv.image = img;
-    iv.contentMode = UIViewContentModeScaleAspectFit;
-    iv.layer.cornerRadius = 7.0;
-    iv.layer.cornerCurve = kCACornerCurveContinuous;
-    iv.clipsToBounds = YES;
-    iv.backgroundColor = [UIColor systemBlueColor];
-    UIView *wrap = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 28.0, 28.0)];
-    wrap.backgroundColor = [UIColor clearColor];
-    wrap.accessibilityLabel = @"漂流岛";
-    wrap.isAccessibilityElement = YES;
-    [wrap addSubview:iv];
-    self.navigationItem.titleView = wrap;
+    self.navigationItem.titleView = nil;
+    self.navigationItem.title = @"漂流岛";
+    self.title = @"漂流岛";
 }
 
 /* 3.1.90: 根主页布局切换 —— 原版列表 / 九宫格卡片。返回主页时保持当前样式。 */
@@ -1550,12 +1536,12 @@ static void diPrefsReloadCB(CFNotificationCenterRef center, void *observer, CFSt
         if (s == 6) s = 4;        /* 原萤火 -> 现4 */
         else if (s == 8) s = 5;   /* 原光尘 -> 现5 */
         else if (s == 4 || s == 5 || s == 7) s = 3;  /* 删掉的款 -> 星空闪烁 */
-        if (s < 1 || s > 5) s = 1;
+        if (s < 1 || s > 15) s = 1;
         CFPreferencesSetAppValue(CFSTR("starBgStyle"), (__bridge CFPropertyListRef)@(s), (__bridge CFStringRef)kDomain);
         CFPreferencesSetAppValue(CFSTR("starBgStyleV"), (__bridge CFPropertyListRef)@2, (__bridge CFStringRef)kDomain);
         CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
     }
-    return (s >= 1 && s <= 5) ? s : 1;
+    return (s >= 1 && s <= 15) ? s : 1;
 }
 - (void)applyStarStyle:(NSInteger)style {
     CFPreferencesSetAppValue(CFSTR("starBgStyle"), (__bridge CFPropertyListRef)@(style), (__bridge CFStringRef)kDomain);
@@ -1570,6 +1556,11 @@ static void diPrefsReloadCB(CFNotificationCenterRef center, void *observer, CFSt
 - (void)onStarStyleThree:(PSSpecifier *)s { [self applyStarStyle:3]; }
 - (void)onStarStyleFour:(PSSpecifier *)s { [self applyStarStyle:4]; }
 - (void)onStarStyleFive:(PSSpecifier *)s { [self applyStarStyle:5]; }
+/* 3.2.54: 款式 6~15 粒子背景 */
+- (void)onParticleStyle:(PSSpecifier *)s {
+    NSInteger st = [[s propertyForKey:@"diParticleStyle"] integerValue];
+    if (st >= 6 && st <= 15) [self applyStarStyle:st];
+}
 
 - (PSSpecifier *)groupSpec:(NSString *)header footer:(NSString *)footer {
     PSSpecifier *s = [PSSpecifier preferenceSpecifierNamed:header target:nil
@@ -5368,45 +5359,56 @@ static void diBannerUpdateFlowRing(UIButton *btn, UIColor *accent, BOOL on) {
                   (id)[UIColor colorWithRed:0.99 green:0.76 blue:0.89 alpha:1.0].CGColor];
     [card.layer addSublayer:gl];
 
-    CGFloat cw = card.bounds.size.width;
-    UIImage *iconImg = nil;
-    NSBundle *b = [NSBundle bundleForClass:self.class];
-    NSString *p = [b pathForResource:@"icon_hd" ofType:@"png"] ?: [b pathForResource:@"icon" ofType:@"png"];
-    if (p) iconImg = [UIImage imageWithContentsOfFile:p];
-    UIImageView *icon = [[UIImageView alloc] initWithFrame:CGRectMake(14, (H - 52) / 2.0, 52, 52)];
-    icon.image = iconImg;
-    icon.contentMode = UIViewContentModeScaleAspectFill;
-    icon.layer.cornerRadius = 13;
-    icon.layer.cornerCurve = kCACornerCurveContinuous;
-    icon.clipsToBounds = YES;
-    icon.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.22];
-    [card addSubview:icon];
+    /* 3.2.54: 淡色流光动态 —— 两条白色柔光带从左右对称反向缓慢扫过, 与页面浅色背景呼应 */
+    CGFloat cw0 = card.bounds.size.width;
+    for (int i = 0; i < 2; i++) {
+        CAGradientLayer *sheen = [CAGradientLayer layer];
+        sheen.frame = CGRectMake(0, 0, cw0 * 0.62, H);
+        sheen.colors = @[(id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
+                         (id)[UIColor colorWithWhite:1.0 alpha:0.30].CGColor,
+                         (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor];
+        sheen.locations = @[@0.0, @0.5, @1.0];
+        sheen.startPoint = CGPointMake(0.0, 0.25);
+        sheen.endPoint = CGPointMake(1.0, 0.75);
+        sheen.position = CGPointMake(cw0 * 0.5, H * 0.5);
+        [card.layer addSublayer:sheen];
+        CABasicAnimation *mv = [CABasicAnimation animationWithKeyPath:@"position.x"];
+        if (i == 0) { mv.fromValue = @(-cw0 * 0.36); mv.toValue = @(cw0 * 1.16); }
+        else        { mv.fromValue = @(cw0 * 1.16); mv.toValue = @(-cw0 * 0.36); }
+        mv.duration = i ? 8.2 : 7.0;
+        mv.autoreverses = YES;
+        mv.repeatCount = HUGE_VALF;
+        mv.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        [sheen addAnimation:mv forKey:@"diBannerSheen"];
+    }
 
+    CGFloat cw = card.bounds.size.width;
     CGFloat btnW = 54.0, btnGap = 14.0, rightPad = 14.0;
     CGFloat ctl1X = cw - rightPad - btnW * 2 - btnGap;
-    CGFloat textX = 14 + 52 + 10;
-    CGFloat textW = MAX(60.0, ctl1X - textX - 8);
+    /* 3.2.54: 按用户要求去掉左侧插件图标, 文字放大并居中(在控制按钮左侧的整块区域内居中) */
+    CGFloat textX = 14.0;
+    CGFloat textW = MAX(100.0, ctl1X - textX - 10.0);
 
     UIButton *title = [UIButton buttonWithType:UIButtonTypeCustom];
-    title.frame = CGRectMake(textX, 41, textW, 28);
+    title.frame = CGRectMake(textX, 36, textW, 34);
     [title setTitle:@"Custom made" forState:UIControlStateNormal];
     [title setTitleColor:[UIColor colorWithRed:0.10 green:0.12 blue:0.18 alpha:1.0] forState:UIControlStateNormal];
-    title.titleLabel.font = [UIFont systemFontOfSize:19 weight:UIFontWeightBold];
+    title.titleLabel.font = [UIFont systemFontOfSize:23 weight:UIFontWeightBold];
     title.titleLabel.adjustsFontSizeToFitWidth = YES;
     title.titleLabel.minimumScaleFactor = 0.75;
-    title.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+    title.contentHorizontalAlignment = UIControlContentHorizontalAlignmentCenter;
     [title addTarget:self action:@selector(diToggleGridMode:) forControlEvents:UIControlEventTouchUpInside];
     title.accessibilityHint = @"点击切换布局";
     [card addSubview:title];
 
     UIButton *welcome = [UIButton buttonWithType:UIButtonTypeCustom];
-    welcome.frame = CGRectMake(textX, 69, textW, 20);
+    welcome.frame = CGRectMake(textX, 74, textW, 24);
     [welcome setTitle:[self diWelcomeText] forState:UIControlStateNormal];
-    [welcome setTitleColor:[UIColor colorWithWhite:0.36 alpha:1.0] forState:UIControlStateNormal];
-    welcome.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightRegular];
+    [welcome setTitleColor:[UIColor colorWithWhite:0.34 alpha:1.0] forState:UIControlStateNormal];
+    welcome.titleLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightRegular];
     welcome.titleLabel.adjustsFontSizeToFitWidth = YES;
     welcome.titleLabel.minimumScaleFactor = 0.75;
-    welcome.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+    welcome.contentHorizontalAlignment = UIControlContentHorizontalAlignmentCenter;
     [welcome addTarget:self action:@selector(diEditWelcomeTapped:) forControlEvents:UIControlEventTouchUpInside];
     welcome.accessibilityHint = @"点击修改欢迎语";
     [card addSubview:welcome];
@@ -5732,6 +5734,16 @@ static UIWindow *gEnhShadowWin = nil;
             DI_SUB([self buttonSpec:(cur==3 ? @"✓ 星空闪烁" : @"星空闪烁") action:@selector(onStarStyleThree:)]);
             DI_SUB([self buttonSpec:(cur==4 ? @"✓ 萤火微光" : @"萤火微光") action:@selector(onStarStyleFour:)]);
             DI_SUB([self buttonSpec:(cur==5 ? @"✓ 光尘流动" : @"光尘流动") action:@selector(onStarStyleFive:)]);
+            /* 3.2.54: 新增粒子背景 10 款(移植 Particles): 点按钮即切换 */
+            NSArray<NSString *> *pNames = @[@"黑色星空", @"星云漫游", @"旋涡星系", @"云霞渐变", @"青岚晨光",
+                                            @"紫绯暮色", @"雨夜车窗", @"熔金星雨", @"暮色星环", @"流星雨"];
+            for (NSUInteger i = 0; i < pNames.count; i++) {
+                NSInteger st = (NSInteger)i + 6;
+                PSSpecifier *sp = [self buttonSpec:(cur==st ? [@"✓ " stringByAppendingString:pNames[i]] : pNames[i])
+                                            action:@selector(onParticleStyle:)];
+                [sp setProperty:@(st) forKey:@"diParticleStyle"];
+                DI_SUB(sp);
+            }
         }
 
         /* ---- 灵动岛增强(3.2.11): 渐变边框 + 边框流光 + 背部发光(仅音乐岛) ---- */
