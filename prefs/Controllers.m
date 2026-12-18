@@ -887,23 +887,18 @@ static Class diStepSliderClass(void) {
     return NSClassFromString(@"PSSliderCell");
 }
 
-/* 3.2.57: 九宫格顶部「Custom made」标题 —— 按用户提供的参考图改为
-   连笔花体英文(系统内置 Snell Roundhand Bold, 与图中 WangHe TongKai 一类手写花体) + 流光动态:
-   · 文字内部填充一条横向彩色渐变带(深蓝紫 → 亮靛 → 粉 → 青白 → 深蓝紫),
-     渐变层做成两倍宽、匀速横向平移循环, 颜色在字内持续流动(流光);
-   · 文字背后垫一层蓝紫柔和外发光(投影模糊), 浅色背景上也有轻盈发光感;
-   · 整体带轻微透视 3D 摆动 + 上下浮动(幅度收敛, 不打乱花体笔势)。
+/* 3.2.58: 按用户要求去掉标题全部动态 ——
+   只保留连笔花体英文(系统内置 Snell Roundhand Bold), 纯黑色、静态;
+   去掉横向流光渐变与外发光, 也去掉 3D 摆动。
    点击仍由上方透明按钮接收。 */
 @interface DI3DTitleView : UIView
 - (instancetype)initWithText:(NSString *)text fontSize:(CGFloat)size maxWidth:(CGFloat)maxW;
 @end
 
-@implementation DI3DTitleView {
-    UIView *_stage;
-}
+@implementation DI3DTitleView
 
 static UIFont *DI3DTitleFont(CGFloat size) {
-    /* 3.2.57: 参考图同款连笔花体 —— 系统内置 Snell Roundhand(粗), 依次回退 */
+    /* 与参考图同类的连笔花体 —— 系统内置 Snell Roundhand(粗), 依次回退 */
     NSArray<NSString *> *names = @[@"SnellRoundhand-Bold", @"SnellRoundhand", @"SavoyeLETPlain", @"Zapfino"];
     for (NSString *n in names) {
         UIFont *f = [UIFont fontWithName:n size:size];
@@ -933,82 +928,15 @@ static UIFont *DI3DTitleFont(CGFloat size) {
     CGFloat h = ceil(sz.height) + 16.0;
     self.frame = CGRectMake(0, 0, w, h);
 
-    _stage = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, h)];
-    _stage.backgroundColor = [UIColor clearColor];
-    _stage.userInteractionEnabled = NO;
-    _stage.layer.allowsGroupOpacity = NO;
-    _stage.layer.allowsEdgeAntialiasing = YES;
-    [self addSubview:_stage];
-
-    UILabel *(^makeLabel)(CGFloat, CGFloat, UIColor *) = ^UILabel *(CGFloat dx, CGFloat dy, UIColor *color) {
-        UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(dx, dy, w, h)];
-        l.text = text;
-        l.font = font;
-        l.textAlignment = NSTextAlignmentCenter;
-        l.backgroundColor = [UIColor clearColor];
-        l.userInteractionEnabled = NO;
-        l.textColor = color;
-        l.layer.allowsEdgeAntialiasing = YES;
-        return l;
-    };
-
-    /* 1) 底层外发光: 蓝紫色文字 + 同色系模糊投影, 被上层渐变字盖住本体只露柔和光晕 */
-    UILabel *glow = makeLabel(0.0, 0.0, [UIColor colorWithRed:0.36 green:0.42 blue:1.0 alpha:1.0]);
-    glow.layer.shadowColor = [UIColor colorWithRed:0.42 green:0.50 blue:1.0 alpha:1.0].CGColor;
-    glow.layer.shadowOpacity = 0.80;
-    glow.layer.shadowRadius = 5.0;
-    glow.layer.shadowOffset = CGSizeZero;
-    [_stage addSubview:glow];
-
-    /* 2) 正面: 横向流光渐变(两倍宽, 两个完整周期, 平移一个周期宽后无缝衔接) */
-    UILabel *face = makeLabel(0.0, 0.0, [UIColor blackColor]);
-    CAGradientLayer *grad = [CAGradientLayer layer];
-    grad.frame = CGRectMake(0, 0, w * 2.0, h);
-    grad.startPoint = CGPointMake(0.0, 0.5);
-    grad.endPoint = CGPointMake(1.0, 0.5);
-    grad.colors = @[
-        (id)[UIColor colorWithRed:0.24 green:0.31 blue:0.78 alpha:1.0].CGColor,
-        (id)[UIColor colorWithRed:0.43 green:0.42 blue:1.00 alpha:1.0].CGColor,
-        (id)[UIColor colorWithRed:1.00 green:0.56 blue:0.84 alpha:1.0].CGColor,
-        (id)[UIColor colorWithRed:0.50 green:0.91 blue:1.00 alpha:1.0].CGColor,
-        (id)[UIColor colorWithRed:0.24 green:0.31 blue:0.78 alpha:1.0].CGColor,
-        (id)[UIColor colorWithRed:0.43 green:0.42 blue:1.00 alpha:1.0].CGColor,
-        (id)[UIColor colorWithRed:1.00 green:0.56 blue:0.84 alpha:1.0].CGColor,
-        (id)[UIColor colorWithRed:0.50 green:0.91 blue:1.00 alpha:1.0].CGColor,
-        (id)[UIColor colorWithRed:0.24 green:0.31 blue:0.78 alpha:1.0].CGColor,
-    ];
-    grad.locations = @[@0.0, @0.125, @0.25, @0.375, @0.5, @0.625, @0.75, @0.875, @1.0];
-    grad.mask = face.layer;
-    [_stage.layer addSublayer:grad];
-
-    CABasicAnimation *flow = [CABasicAnimation animationWithKeyPath:@"position.x"];
-    flow.fromValue = @(w);        /* 视口看到左半个渐变(一个周期) */
-    flow.toValue = @(0.0);        /* 平移到右半个渐变(同一周期) -> 无缝循环 */
-    flow.duration = 4.2;
-    flow.repeatCount = HUGE_VALF;
-    flow.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
-    [grad addAnimation:flow forKey:@"di3dFlow"];
-
-    /* 3) 轻微 3D 摆动: 幅度收敛, 保持花体笔势稳定 */
-    CATransform3D persp = CATransform3DIdentity;
-    persp.m34 = -1.0 / 520.0;
-    CATransform3D (^compose)(CGFloat, CGFloat, CGFloat) = ^CATransform3D(CGFloat rotY, CGFloat lift, CGFloat scale) {
-        CATransform3D t = CATransform3DConcat(persp, CATransform3DMakeRotation(rotY, 0, 1, 0));
-        t = CATransform3DConcat(t, CATransform3DMakeScale(scale, scale, 1.0));
-        return CATransform3DConcat(t, CATransform3DMakeTranslation(0, lift, 0));
-    };
-    CAKeyframeAnimation *sway = [CAKeyframeAnimation animationWithKeyPath:@"transform"];
-    sway.values = @[
-        [NSValue valueWithCATransform3D:compose(-0.075, -0.6, 0.995)],
-        [NSValue valueWithCATransform3D:compose( 0.000,  0.7, 1.020)],
-        [NSValue valueWithCATransform3D:compose( 0.075, -0.6, 0.995)],
-    ];
-    sway.keyTimes = @[@0.0, @0.5, @1.0];
-    sway.duration = 3.6;
-    sway.autoreverses = YES;
-    sway.repeatCount = HUGE_VALF;
-    sway.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-    [_stage.layer addAnimation:sway forKey:@"di3dSway"];
+    UILabel *lab = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, w, h)];
+    lab.text = text;
+    lab.font = font;
+    lab.textAlignment = NSTextAlignmentCenter;
+    lab.backgroundColor = [UIColor clearColor];
+    lab.userInteractionEnabled = NO;
+    lab.textColor = [UIColor colorWithRed:0.07 green:0.07 blue:0.08 alpha:1.0];   /* 近纯黑 */
+    lab.layer.allowsEdgeAntialiasing = YES;
+    [self addSubview:lab];
     return self;
 }
 
@@ -5480,37 +5408,19 @@ static void diBannerUpdateFlowRing(UIButton *btn, UIColor *accent, BOOL on) {
     card.layer.cornerCurve = kCACornerCurveContinuous;
     card.clipsToBounds = YES;
 
-    /* 3.2.55: 背景改用现有淡蓝→淡紫→淡粉配色, 做慢速流光 ——
-       渐变层做成两倍宽, 图案左右两半完全一致, 匀速横向缓慢平移, 循环无缝。 */
-    CGFloat cw0 = card.bounds.size.width;
+    /* 3.2.58: 按用户要求背景不做动态 —— 恢复为静态渐变(淡蓝 → 淡紫 → 淡粉), 颜色与之前一致 */
     CAGradientLayer *gl = [CAGradientLayer layer];
-    gl.frame = CGRectMake(0, 0, cw0 * 2.0, H);
+    gl.frame = card.bounds;
     gl.cornerRadius = 22;
     gl.cornerCurve = kCACornerCurveContinuous;
-    gl.startPoint = CGPointMake(0.0, 0.10);
-    gl.endPoint = CGPointMake(1.0, 0.90);
-    gl.position = CGPointMake(cw0, H * 0.5);   /* 左半屏正好显示图案前半段(蓝→紫→粉→紫→蓝) */
+    gl.startPoint = CGPointMake(0.0, 0.2);
+    gl.endPoint = CGPointMake(1.0, 0.85);
     gl.colors = @[
         (id)[UIColor colorWithRed:0.70 green:0.83 blue:0.99 alpha:1.0].CGColor,
         (id)[UIColor colorWithRed:0.81 green:0.77 blue:0.99 alpha:1.0].CGColor,
         (id)[UIColor colorWithRed:0.99 green:0.76 blue:0.89 alpha:1.0].CGColor,
-        (id)[UIColor colorWithRed:0.81 green:0.77 blue:0.99 alpha:1.0].CGColor,
-        (id)[UIColor colorWithRed:0.70 green:0.83 blue:0.99 alpha:1.0].CGColor,
-        (id)[UIColor colorWithRed:0.81 green:0.77 blue:0.99 alpha:1.0].CGColor,
-        (id)[UIColor colorWithRed:0.99 green:0.76 blue:0.89 alpha:1.0].CGColor,
-        (id)[UIColor colorWithRed:0.81 green:0.77 blue:0.99 alpha:1.0].CGColor,
-        (id)[UIColor colorWithRed:0.70 green:0.83 blue:0.99 alpha:1.0].CGColor,
     ];
-    gl.locations = @[@0.0, @0.125, @0.25, @0.375, @0.5, @0.625, @0.75, @0.875, @1.0];
     [card.layer addSublayer:gl];
-
-    CABasicAnimation *flow = [CABasicAnimation animationWithKeyPath:@"position.x"];
-    flow.fromValue = @(cw0);
-    flow.toValue = @(0.0);
-    flow.duration = 15.0;
-    flow.repeatCount = HUGE_VALF;
-    flow.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
-    [gl addAnimation:flow forKey:@"diBannerFlow"];
 
     CGFloat cw = card.bounds.size.width;
     CGFloat btnW = 54.0, btnGap = 14.0, rightPad = 14.0;
@@ -5519,7 +5429,7 @@ static void diBannerUpdateFlowRing(UIButton *btn, UIColor *accent, BOOL on) {
     CGFloat textX = 14.0;
     CGFloat textW = MAX(100.0, ctl1X - textX - 10.0);
 
-    /* 3.2.57: 标题改为连笔花体英文 + 横向流光(见 DI3DTitleView), 上面盖透明按钮接收点击 */
+    /* 3.2.58: 标题为静态黑色连笔花体英文(见 DI3DTitleView), 上面盖透明按钮接收点击 */
     CGFloat titleH = 52.0;
     DI3DTitleView *title3D = [[DI3DTitleView alloc] initWithText:@"Custom made" fontSize:31.0 maxWidth:textW - 4.0];
     CGRect t3f = title3D.frame;
