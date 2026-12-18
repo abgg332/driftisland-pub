@@ -8249,6 +8249,15 @@ static BOOL diBarStyleOK(int s) {
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:picker];
     nav.modalPresentationStyle = UIModalPresentationFullScreen;
     nav.navigationBarHidden = NO;
+    /* ===== 3.2.61: 全屏呈现时补回系统背景色 =====
+       系统 UIColorPickerViewController 的 view 本来是透明的(平时依赖 sheet 容器自带的
+       systemBackground); 3.2.18 强行改成 FullScreen + 包一层 UINavigationController 后
+       没有容器铺底色, 于是露出 UIWindow 的黑色底: light 模式下控件是浅色、文字是黑色,
+       背景却是纯黑 —— 标签(红色/绿色/蓝色/网格/光谱)几乎看不见。
+       这里给导航控制器与取色盘都铺上动态 systemBackground(浅色白/深色黑),
+       文字颜色随 trait 自动适配, 外观恢复成系统取色页。 */
+    nav.view.backgroundColor = [UIColor systemBackgroundColor];
+    picker.view.backgroundColor = [UIColor systemBackgroundColor];
     DIColorPickerDoneProxy *proxy = [DIColorPickerDoneProxy new];
     proxy.picker = picker;
     objc_setAssociatedObject(nav, &kDIColorPickerDoneProxyKey, proxy, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
