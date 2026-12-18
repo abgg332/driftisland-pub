@@ -193,17 +193,188 @@ static UIColor *DISGColor(unsigned hex) {
                            alpha:1.0];
 }
 
-/* 3.2.51: 1x1 全透明图, 配合 NSTextAttachment.bounds 作菜单里的精确占位宽度,
-   把每一行的缩略图推到同一条右边界上 */
-static UIImage *DISGClearImage(void) {
-    static UIImage *img = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(1, 1)];
-        img = [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) { }];
-    });
-    return img;
+/* 3.2.52: 主题选择菜单改为自绘弹出卡片 —— 系统 UIMenu 的卡片比内容宽,
+   缩略图只能排在名字后面、右边总留一大块空白; 自绘列表才能把缩略图统一贴到最右边。 */
+@interface DISGThemeCell : UITableViewCell
+@property (nonatomic, strong) UIImageView *checkView;
+@property (nonatomic, strong) UILabel *nameLabel;
+@property (nonatomic, strong) UIImageView *thumbView;
+@end
+
+@implementation DISGThemeCell
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
+    self = [super initWithStyle:style reuseIdentifier:reuseIdentifier];
+    if (self) {
+        self.backgroundColor = [UIColor whiteColor];
+        self.contentView.backgroundColor = [UIColor clearColor];
+        self.selectionStyle = UITableViewCellSelectionStyleDefault;
+
+        _checkView = [UIImageView new];
+        _checkView.translatesAutoresizingMaskIntoConstraints = NO;
+        _checkView.contentMode = UIViewContentModeScaleAspectFit;
+        _checkView.image = [UIImage systemImageNamed:@"checkmark"
+                                withConfiguration:[UIImageSymbolConfiguration
+                                    configurationWithPointSize:13.0 weight:UIImageSymbolWeightSemibold]];
+        _checkView.tintColor = [UIColor colorWithRed:0.11 green:0.11 blue:0.12 alpha:1.0];
+
+        _nameLabel = [UILabel new];
+        _nameLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        _nameLabel.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightRegular];
+        _nameLabel.textColor = [UIColor colorWithRed:0.11 green:0.11 blue:0.12 alpha:1.0];
+        _nameLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+
+        _thumbView = [UIImageView new];
+        _thumbView.translatesAutoresizingMaskIntoConstraints = NO;
+        _thumbView.contentMode = UIViewContentModeScaleAspectFit;
+
+        [self.contentView addSubview:_checkView];
+        [self.contentView addSubview:_nameLabel];
+        [self.contentView addSubview:_thumbView];
+        [NSLayoutConstraint activateConstraints:@[
+            [_checkView.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:12.0],
+            [_checkView.centerYAnchor constraintEqualToAnchor:self.contentView.centerYAnchor],
+            [_checkView.widthAnchor constraintEqualToConstant:18.0],
+            [_checkView.heightAnchor constraintEqualToConstant:18.0],
+            [_nameLabel.leadingAnchor constraintEqualToAnchor:_checkView.trailingAnchor constant:4.0],
+            [_nameLabel.centerYAnchor constraintEqualToAnchor:self.contentView.centerYAnchor],
+            [_thumbView.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-16.0],
+            [_thumbView.centerYAnchor constraintEqualToAnchor:self.contentView.centerYAnchor],
+            [_thumbView.widthAnchor constraintEqualToConstant:36.0],
+            [_thumbView.heightAnchor constraintEqualToConstant:18.0],
+            [_nameLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_thumbView.leadingAnchor constant:-10.0]
+        ]];
+    }
+    return self;
 }
+- (void)configureTitle:(NSString *)title thumb:(UIImage *)thumb selected:(BOOL)selected {
+    self.nameLabel.text = title;
+    self.thumbView.image = thumb;
+    self.checkView.hidden = !selected;
+}
+@end
+
+@interface DISGThemePickerController : UIViewController <UITableViewDataSource, UITableViewDelegate>
+@property (nonatomic, copy) NSArray<NSDictionary *> *themes;
+@property (nonatomic, assign) NSInteger selectedIndex;
+@property (nonatomic, copy) void (^onSelect)(NSInteger idx);
+@property (nonatomic, copy) NSDictionary *(^thumbProvider)(void);
+@property (nonatomic, strong) UIView *shadowView;
+@property (nonatomic, strong) UIView *cardView;
+@property (nonatomic, strong) UITableView *tableView;
+@property (nonatomic, assign) CGFloat maxTitleW;
+@end
+
+@implementation DISGThemePickerController
+- (instancetype)initWithThemes:(NSArray<NSDictionary *> *)themes selectedIndex:(NSInteger)selected {
+    self = [super initWithNibName:nil bundle:nil];
+    if (self) {
+        _themes = [themes copy];
+        _selectedIndex = selected;
+        self.modalPresentationStyle = UIModalPresentationOverFullScreen;
+        self.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
+    }
+    return self;
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor clearColor];
+
+    UIView *dim = [UIView new];
+    dim.translatesAutoresizingMaskIntoConstraints = NO;
+    dim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.16];
+    [self.view addSubview:dim];
+    [NSLayoutConstraint activateConstraints:@[
+        [dim.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [dim.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [dim.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+        [dim.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor]
+    ]];
+    [dim addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(dismissSelf)]];
+
+    UIFont *measureFont = [UIFont systemFontOfSize:17.0 weight:UIFontWeightRegular];
+    CGFloat maxW = 0.0;
+    for (NSDictionary *d in self.themes) {
+        CGFloat w = [d[@"title"] sizeWithAttributes:@{NSFontAttributeName: measureFont}].width;
+        if (w > maxW) maxW = w;
+    }
+    self.maxTitleW = maxW;
+
+    UIView *shadow = [UIView new];
+    shadow.backgroundColor = [UIColor clearColor];
+    shadow.layer.shadowColor = [UIColor blackColor].CGColor;
+    shadow.layer.shadowOpacity = 0.18;
+    shadow.layer.shadowRadius = 22.0;
+    shadow.layer.shadowOffset = CGSizeMake(0.0, 8.0);
+    [self.view addSubview:shadow];
+    self.shadowView = shadow;
+
+    UIView *card = [UIView new];
+    card.backgroundColor = [UIColor whiteColor];
+    card.layer.cornerRadius = 14.0;
+    card.layer.cornerCurve = kCACornerCurveContinuous;
+    card.clipsToBounds = YES;
+    [shadow addSubview:card];
+    self.cardView = card;
+
+    UITableView *table = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
+    table.dataSource = self;
+    table.delegate = self;
+    table.backgroundColor = [UIColor whiteColor];
+    table.separatorColor = [UIColor colorWithWhite:0.0 alpha:0.10];
+    table.separatorInset = UIEdgeInsetsMake(0.0, 16.0, 0.0, 0.0);
+    table.rowHeight = 46.0;
+    table.estimatedRowHeight = 46.0;
+    table.scrollEnabled = YES;
+    table.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    table.alwaysBounceVertical = NO;
+    table.tableFooterView = [UIView new];
+    table.indicatorStyle = UIScrollViewIndicatorStyleDefault;
+    [table registerClass:DISGThemeCell.class forCellReuseIdentifier:@"ThemeCell"];
+    [card addSubview:table];
+    self.tableView = table;
+}
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    CGSize size = self.view.bounds.size;
+    CGFloat rowsH = (CGFloat)self.themes.count * 46.0;
+    CGFloat cardW = MIN(MAX(214.0, 104.0 + self.maxTitleW), size.width - 56.0);
+    CGFloat cardH = MIN(rowsH, size.height - 170.0);
+    CGFloat x = (size.width - cardW) / 2.0;
+    CGFloat y = MAX(70.0, (size.height - cardH) / 2.0 - 24.0);
+    self.shadowView.frame = CGRectMake(x, y, cardW, cardH);
+    self.cardView.frame = self.shadowView.bounds;
+    self.tableView.frame = self.cardView.bounds;
+    self.shadowView.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:self.shadowView.bounds
+                                                                  cornerRadius:14.0].CGPath;
+}
+- (void)dismissSelf {
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+- (void)reloadData {
+    [self.tableView reloadData];
+}
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    (void)tableView; (void)section;
+    return (NSInteger)self.themes.count;
+}
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    DISGThemeCell *cell = [tableView dequeueReusableCellWithIdentifier:@"ThemeCell" forIndexPath:indexPath];
+    NSDictionary *d = self.themes[(NSUInteger)indexPath.row];
+    NSInteger idx = [d[@"index"] integerValue];
+    NSDictionary<NSNumber *, UIImage *> *thumbs = self.thumbProvider ? self.thumbProvider() : nil;
+    UIImage *thumb = [thumbs[@(idx)] isKindOfClass:UIImage.class] ? thumbs[@(idx)] : nil;
+    [cell configureTitle:d[@"title"] thumb:thumb selected:(idx == self.selectedIndex)];
+    return cell;
+}
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    NSDictionary *d = self.themes[(NSUInteger)indexPath.row];
+    NSInteger idx = [d[@"index"] integerValue];
+    void (^cb)(NSInteger) = self.onSelect;
+    if (cb) cb(idx);
+    [self dismissSelf];
+}
+@end
 
 @interface DISaoqiangGlobalSwitchPage ()
 @property (nonatomic, strong) UIView *previewView;
@@ -516,83 +687,36 @@ static UIImage *DISGClearImage(void) {
     button.layer.cornerCurve = kCACornerCurveContinuous;
     [button.heightAnchor constraintEqualToConstant:46.0].active = YES;
     [button setTitleColor:accent forState:UIControlStateNormal];
-    button.showsMenuAsPrimaryAction = YES;
+    /* 3.2.52: 不再用系统 UIMenu(其卡片比内容宽, 缩略图右侧永远留白), 改为自绘弹出列表 */
+    button.showsMenuAsPrimaryAction = NO;
+    [button addTarget:self action:@selector(showThemeMenu) forControlEvents:UIControlEventTouchUpInside];
     button.accessibilityLabel = @"内置主题";
     self.themeButton = button;
 
     self.themeNote = [self label:@"切换后立即应用到系统开关。" size:12 weight:UIFontWeightRegular color:muted];
 
-    [self rebuildThemeMenu];
+    [self updateThemeButton];
 
     UIStackView *card = [self cardWithViews:@[title, button, self.themeNote]];
     return card;
 }
 
-- (void)rebuildThemeMenu {
+- (void)showThemeMenu {
+    DISGThemePickerController *picker = [[DISGThemePickerController alloc] initWithThemes:DISGThemeList()
+                                                                           selectedIndex:self.themeIndex];
     __weak typeof(self) weakSelf = self;
-    NSMutableArray<UIMenuElement *> *actions = [NSMutableArray array];
-    /* 3.2.51: 统一右对齐 —— 先量出最长主题名的宽度, 短名字用透明占位附件补齐,
-       这样每一行的缩略图都落在同一条右边界上(不再跟着文字长短左右浮动)。 */
-    UIFont *measureFont = [UIFont systemFontOfSize:17.0 weight:UIFontWeightRegular];
-    CGFloat maxTitleW = 0.0;
-    for (NSDictionary *d in DISGThemeList()) {
-        CGFloat w = [d[@"title"] sizeWithAttributes:@{NSFontAttributeName: measureFont}].width;
-        if (w > maxTitleW) maxTitleW = w;
-    }
-    for (NSDictionary *d in DISGThemeList()) {
-        NSInteger idx = [d[@"index"] integerValue];
-        NSString *name = d[@"title"];
-
-        /* 3.2.50: 还原原版设置页效果 —— 主题名后面跟一张该主题的开关缩略图(图一),
-           不再是「预览」文字。点一下即应用该主题并实时刷新上方预览。 */
-        UIImage *thumb = self.themeThumbs[@(idx)];
-        UIAction *a = [UIAction actionWithTitle:name
-                                          image:nil
-                                     identifier:nil
-                                        handler:^(__kindof UIAction *action) {
-            DISaoqiangGlobalSwitchPage *ss = weakSelf;
-            if (!ss) return;
-            ss.themeIndex = idx;
-            [ss rewriteTheme];
-            [ss reloadPreview];
-        }];
-        if (thumb) {
-            /* 把缩略图拼到主题名"后面"(富文本附件), 右侧对齐: 名字 + 透明占位补到最长名宽度
-               + 固定间距 + 缩略图。KVC 设置 attributedTitle 并 @try 保护: iOS 15+ 生效,
-               老系统降级为左侧 image。 */
-            NSMutableAttributedString *rich = [[NSMutableAttributedString alloc] initWithString:name
-                attributes:@{NSFontAttributeName: measureFont}];
-            CGFloat nameW = [name sizeWithAttributes:@{NSFontAttributeName: measureFont}].width;
-            CGFloat padW = MAX(0.0, maxTitleW - nameW);
-            if (padW > 0.5) {
-                NSTextAttachment *pad = [NSTextAttachment new];
-                pad.image = DISGClearImage();
-                pad.bounds = CGRectMake(0, 0, padW, 20);
-                [rich appendAttributedString:[NSAttributedString attributedStringWithAttachment:pad]];
-            }
-            NSTextAttachment *gap = [NSTextAttachment new];
-            gap.image = DISGClearImage();
-            gap.bounds = CGRectMake(0, 0, 8, 20);
-            [rich appendAttributedString:[NSAttributedString attributedStringWithAttachment:gap]];
-            NSTextAttachment *attachment = [NSTextAttachment new];
-            attachment.image = thumb;
-            attachment.bounds = CGRectMake(0, -4, 36, 20);
-            [rich appendAttributedString:[NSAttributedString attributedStringWithAttachment:attachment]];
-            BOOL applied = NO;
-            @try {
-                [a setValue:rich forKey:@"attributedTitle"];
-                applied = YES;
-            } @catch (NSException *exception) {
-                applied = NO;
-            }
-            if (!applied) a.image = thumb;
-        }
-        if (idx == self.themeIndex) a.state = UIMenuElementStateOn;
-        [actions addObject:a];
-    }
-    self.themeButton.menu = [UIMenu menuWithTitle:@"" children:actions];
-    self.themeButton.showsMenuAsPrimaryAction = YES;
-    [self updateThemeButton];
+    picker.thumbProvider = ^NSDictionary *{
+        DISaoqiangGlobalSwitchPage *ss = weakSelf;
+        return ss ? (ss.themeThumbs ?: @{}) : @{};
+    };
+    picker.onSelect = ^(NSInteger idx) {
+        DISaoqiangGlobalSwitchPage *ss = weakSelf;
+        if (!ss) return;
+        ss.themeIndex = idx;
+        [ss rewriteTheme];
+        [ss reloadPreview];
+    };
+    [self presentViewController:picker animated:YES completion:nil];
 }
 
 /* 3.2.50/3.2.51: 用原版预览控件(SaoqiangSwitchArtPrefsPreview)离屏渲染开关缩略图。
@@ -650,13 +774,18 @@ static UIImage *DISGClearImage(void) {
             }
             [pv removeFromSuperview];
         }
-        if (ss) [ss rebuildThemeMenu];
+        if (ss) {
+            [ss updateThemeButton];
+            if ([ss.presentedViewController isKindOfClass:[DISGThemePickerController class]]) {
+                [(DISGThemePickerController *)ss.presentedViewController reloadData];
+            }
+        }
     });
 }
 
 - (void)rewriteTheme {
     DISGWritePrefsChanges(@{@"builtinTheme": @(self.themeIndex)});
-    [self rebuildThemeMenu];
+    [self updateThemeButton];
 }
 
 @end

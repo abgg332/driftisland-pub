@@ -250,14 +250,7 @@
     self.tableView.sectionHeaderTopPadding = 10;
     [self.tableView registerClass:MRWRModeSegmentCell.class forCellReuseIdentifier:@"Mode"];
     [self.tableView registerClass:MRWRConfigRowCell.class forCellReuseIdentifier:@"Config"];
-    /* 3.2.50: 图二底部版权脚注 */
-    UILabel *foot = [UILabel new];
-    foot.text = @"MRUWaveColor | Copyright © 兔子坦克";
-    foot.font = [UIFont systemFontOfSize:13 weight:UIFontWeightRegular];
-    foot.textColor = [UIColor secondaryLabelColor];
-    foot.textAlignment = NSTextAlignmentCenter;
-    foot.frame = CGRectMake(0, 0, 0, 46);
-    self.tableView.tableFooterView = foot;
+    /* 3.2.52: 删除底部版权脚注(用户要求) */
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
@@ -383,7 +376,7 @@
                           bg:[UIColor colorWithRed:0.96 green:0.90 blue:1.00 alpha:1.0]
                           fg:[UIColor colorWithRed:0.60 green:0.30 blue:0.85 alpha:1.0]];
         NSInteger dir = [self.values[@"gradientDirection"] integerValue];
-        NSArray *labels = @[@"水平渐变（左 → 右）", @"垂直渐变（上 → 下）", @"对角线（左上 → 右下）"];
+        NSArray *labels = @[@"水平渐变", @"垂直渐变", @"左右对角"];
         [cell configureDirectionValue:labels[(NSUInteger)MIN(MAX(dir,0),2)]];
     }
     return cell;
@@ -423,7 +416,7 @@
 - (void)showDirectionPicker {
     UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"渐变方向"
         message:nil preferredStyle:UIAlertControllerStyleActionSheet];
-    NSArray *labels = @[@"水平渐变（左 → 右）", @"垂直渐变（上 → 下）", @"对角线（左上 → 右下）"];
+    NSArray *labels = @[@"水平渐变", @"垂直渐变", @"左右对角"];
     NSInteger current = [self.values[@"gradientDirection"] integerValue];
     for (NSInteger i = 0; i < 3; i++) {
         NSString *title = labels[(NSUInteger)i];
