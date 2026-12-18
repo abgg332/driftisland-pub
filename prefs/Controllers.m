@@ -6687,7 +6687,7 @@ static NSString *gDIIslandColorKey = nil;
     p.selectedColor = diColorFromHexStr([sp propertyForKey:@"hex"] ?: @"#FFFFFF", UIColor.whiteColor);
     p.supportsAlpha = YES;
     p.delegate = self;
-    p.modalPresentationStyle = UIModalPresentationFullScreen;
+    p.modalPresentationStyle = UIModalPresentationPageSheet;
     [self presentViewController:p animated:YES completion:nil];
 }
 - (void)colorPickerViewControllerDidSelectColor:(UIColorPickerViewController *)vc {
@@ -7966,7 +7966,7 @@ static BOOL diBarStyleOK(int s) {
         b.page = self;
         gDIFxColorBridge = b;
         p.delegate = b;
-        p.modalPresentationStyle = UIModalPresentationFullScreen;
+        p.modalPresentationStyle = UIModalPresentationPageSheet;
         [self presentViewController:p animated:YES completion:nil];
     } else {
         [self diOpenFxPickerKeyA:key keyB:nil title:@"颜色"];
@@ -8195,82 +8195,26 @@ static BOOL diBarStyleOK(int s) {
 @end
 
 
-/* ===== 3.2.18: 取色盘不再弹出黑色遮罩 =====
-   系统 UIColorPickerViewController 默认按 pageSheet/formSheet 弹出时，会把背后的
-   Settings 页面缩成圆角卡片并铺满一层黑色背景（灵动通知内嵌设置页的 o2ColorCell
-   还显式写了 UIModalPresentationFormSheet）—— 这就是用户看到的「通知时的黑块」，
-   它覆盖状态栏/其他岛区域。这里在 Settings 进程内拦一层 presentViewController:，
-   凡是我们的设置页（o2ColorCell / DriftIsland 控制器）弹出的系统取色盘，一律改成
-   全屏呈现：不缩小背后的页面、不产生黑色遮罩。 */
-/* ===== 3.2.25.1 (iOS 17 修复): 全屏取色盘补回右上角「完成」按钮 =====
-   3.2.18 起把系统取色盘强制改成 UIModalPresentationFullScreen(避免 pageSheet 背后的
-   黑色遮罩)。但 UIColorPickerViewController 自身不带关闭按钮: pageSheet 时靠下滑手势
-   退出, 全屏后没有任何退出入口, iOS 17 上「灵动通知 → 修改颜色」进去就出不来。
-   这里仍然全屏呈现(保留无黑色遮罩), 但把取色盘嵌入 UINavigationController, 右上角加
-   「完成」: 先回调 delegate 的 colorPickerViewControllerDidFinish: 保存颜色, 再关闭整页。 */
-@interface DIColorPickerDoneProxy : NSObject
-@property (nonatomic, weak) UIViewController *picker;
+/* ===== 3.2.62: 取色盘恢复原生弹窗卡片(不再变成全屏二级页) =====
+   3.2.18~3.2.61 为了避开 sheet 弹出时的黑色遮罩/补背景色, 把系统取色盘
+   UIColorPickerViewController 强行改成 FullScreen 并包了一层 UINavigationController
+   + 右上角「完成」, 结果点颜色行像"进入了一个新的二级页", 和系统/以前的行为不一样。
+   现在恢复原生弹窗: 保持 pageSheet/formSheet 的底部卡片, 可下滑关闭, delegate 回调
+   colorPickerViewControllerDidFinish: 照常收尾; 为了不回到当年的黑色遮罩, 把
+   largestUndimmedDetentIdentifier 设为 Large(面板背后不再铺黑色暗化层, 背景页仍可见),
+   并显示顶部抓手提示可下拉关闭。不包裹导航控制器, 也不改任何布局。 */
+@interface UIViewController (DIColorPickerSheet)
 @end
-@implementation DIColorPickerDoneProxy
-- (void)di_doneTapped:(id)sender {
-    UIViewController *picker = self.picker;
-    if ([picker isKindOfClass:UIColorPickerViewController.class]) {
-        id<UIColorPickerViewControllerDelegate> del = ((UIColorPickerViewController *)picker).delegate;
-        if ([del respondsToSelector:@selector(colorPickerViewControllerDidFinish:)]) {
-            @try {
-                [del colorPickerViewControllerDidFinish:(UIColorPickerViewController *)picker];
-            } @catch (NSException *e) { }
-        }
-    }
-    UIViewController *nav = picker.navigationController ?: picker;
-    UIViewController *presenter = nav.presentingViewController;
-    if (presenter) {
-        [presenter dismissViewControllerAnimated:YES completion:nil];
-    } else {
-        [nav dismissViewControllerAnimated:YES completion:nil];
-    }
-}
-@end
-
-@interface UIViewController (DIColorPickerFullScreen)
-@end
-@implementation UIViewController (DIColorPickerFullScreen)
+@implementation UIViewController (DIColorPickerSheet)
 + (void)load {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         Method a = class_getInstanceMethod(self, @selector(presentViewController:animated:completion:));
-        Method b = class_getInstanceMethod(self, @selector(di_presentViewControllerFullScreen:animated:completion:));
+        Method b = class_getInstanceMethod(self, @selector(di_presentViewControllerSheet:animated:completion:));
         if (a && b) method_exchangeImplementations(a, b);
     });
 }
-- (UIViewController *)di_colorPickerNavWithDone:(UIViewController *)picker {
-    static char kDIColorPickerDoneProxyKey;
-    picker.modalPresentationStyle = UIModalPresentationFullScreen;
-    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:picker];
-    nav.modalPresentationStyle = UIModalPresentationFullScreen;
-    nav.navigationBarHidden = NO;
-    /* ===== 3.2.61: 全屏呈现时补回系统背景色 =====
-       系统 UIColorPickerViewController 的 view 本来是透明的(平时依赖 sheet 容器自带的
-       systemBackground); 3.2.18 强行改成 FullScreen + 包一层 UINavigationController 后
-       没有容器铺底色, 于是露出 UIWindow 的黑色底: light 模式下控件是浅色、文字是黑色,
-       背景却是纯黑 —— 标签(红色/绿色/蓝色/网格/光谱)几乎看不见。
-       这里给导航控制器与取色盘都铺上动态 systemBackground(浅色白/深色黑),
-       文字颜色随 trait 自动适配, 外观恢复成系统取色页。 */
-    nav.view.backgroundColor = [UIColor systemBackgroundColor];
-    picker.view.backgroundColor = [UIColor systemBackgroundColor];
-    DIColorPickerDoneProxy *proxy = [DIColorPickerDoneProxy new];
-    proxy.picker = picker;
-    objc_setAssociatedObject(nav, &kDIColorPickerDoneProxyKey, proxy, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    UIBarButtonItem *done = [[UIBarButtonItem alloc] initWithTitle:@"完成"
-                                                             style:UIBarButtonItemStyleDone
-                                                            target:proxy
-                                                            action:@selector(di_doneTapped:)];
-    done.accessibilityIdentifier = @"DIColorPickerDone";
-    picker.navigationItem.rightBarButtonItem = done;
-    return nav;
-}
-- (void)di_presentViewControllerFullScreen:(UIViewController *)vc animated:(BOOL)animated completion:(void (^)(void))completion {
-    UIViewController *toPresent = vc;
+- (void)di_presentViewControllerSheet:(UIViewController *)vc animated:(BOOL)animated completion:(void (^)(void))completion {
     if ([vc isKindOfClass:UIColorPickerViewController.class]) {
         id del = ((UIColorPickerViewController *)vc).delegate;
         NSString *dn = del ? NSStringFromClass([del class]) : @"";
@@ -8280,12 +8224,17 @@ static BOOL diBarStyleOK(int s) {
             if ([sn containsString:@"o2"] || [sn hasPrefix:@"DI"] || [sn containsString:@"DriftIsland"]) ours = YES;
         }
         if (ours) {
-            vc.modalPresentationStyle = UIModalPresentationFullScreen;
-            if (!vc.navigationController && ![vc isKindOfClass:UINavigationController.class]) {
-                toPresent = [self di_colorPickerNavWithDone:vc];
+            if (vc.modalPresentationStyle == UIModalPresentationFullScreen)
+                vc.modalPresentationStyle = UIModalPresentationPageSheet;
+            if (@available(iOS 15.0, *)) {
+                UISheetPresentationController *sh = vc.sheetPresentationController;
+                if (sh) {
+                    sh.prefersGrabberVisible = YES;
+                    sh.largestUndimmedDetentIdentifier = UISheetPresentationControllerDetentIdentifierLarge;
+                }
             }
         }
     }
-    [self di_presentViewControllerFullScreen:toPresent animated:animated completion:completion];
+    [self di_presentViewControllerSheet:vc animated:animated completion:completion];
 }
 @end
