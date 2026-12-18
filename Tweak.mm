@@ -8083,15 +8083,29 @@ static void diFireHookedLayout(id self, SEL _cmd) {
     @try { diFireReorder((UIView *)self); } @catch (__unused NSException *e) {}
 }
 
-/* ===== 3.2.59: 天照「喷射距离」参数 =====
-   原版 O2POFireEffectView 在 setupFireEffect 里把粒子速度写死成 velocity=80 /
-   velocityRange=20 (寿命 2s), 所以火焰大概只能喷 160pt, 用户反馈偏短。
-   这里在它的 setupFireEffect 之后按偏好里的 FireDistanceRatio 等比放大
-   velocity / velocityRange, 距离随之变远; 偏好页 Root.plist 已加同名滑块。
-   1.0 = 原版距离, 默认 1.5 (比原版远一半), 可调 0.5~3.0。
-   设置改动时由 diFireReapplyAll 对现存火焰视图即时重算。 */
-static char kDIFireBaseVel, kDIFireBaseVelRange, kDIFireBaseLife;
+/* ===== 3.2.59/3.2.60: 天照「喷射距离」+「渐变火焰」 =====
+   原版 O2POFireEffectView:
+     setupFireEffect 里建一个 CAEmitterLayer + 一个 CAEmitterCell:
+       velocity=80 / velocityRange=20 / lifetime=2 / lifetimeRange=0.5
+       birthRate=150 / emissionLongitude=-pi/2 / emissionRange=pi/6
+       scale=0.5 / scaleSpeed=-0.2 / spin=0.3
+       color=effectiveFireColor(alpha 0.6), contents=用 effectiveFireColor 画的 10x10 实心圆
+     applyFireColor 只改那唯一一个 cell 的 color 与 contents。
+   3.2.59: 按 FireDistanceRatio 等比放大所有 cell 的 velocity / velocityRange。
+   3.2.60: 新增「渐变色」模式(FireColorMode=2) + FireGradColorA/B。
+     CAEmitterCell 每个 cell 只有一个纯色, 没有「粒子随年龄变色」的接口;
+     所以从喷射出口入手, 用多组发射 cell 做空间分层着色:
+       起色 cell 速度慢/寿命短, 粒子只飞近处(喷嘴附近);
+       终色 cell 速度快/寿命长, 飞到火焰尖端;
+       中间 3 组按 A→B 采样颜色, 速度/寿命/出生率平滑过渡;
+       近处粒子密度高(起色占主), 越往远端只剩远色 cell, 整体呈现
+       喷嘴 → 尖端的渐变火焰, 且完全不改动图层结构, 就是粒子本身着色。
+     非渐变模式(0/1)仍只用原版那一个 base cell, 颜色/贴图交给原版 applyFireColor。 */
+static id diTimerPref(NSString *key);
+
+static char kDIFireBaseCellKey, kDIFireBasePropsKey, kDIFireGradSigKey;
 static void (*gDIFireOrigSetup)(id, SEL) = NULL;
+static void (*gDIFireOrigApplyColor)(id, SEL) = NULL;
 
 static double diFireDistanceFactor(void) {
     CFPreferencesAppSynchronize(CFSTR("xc.lzsxcl.dynamic.prefs"));
@@ -8105,10 +8119,114 @@ static double diFireDistanceFactor(void) {
     return f;
 }
 
-static void diFireApplyDistance(UIView *fire) {
-    if (!fire) return;
-    Class caEmitterLayerCls = NSClassFromString(@"CAEmitterLayer");
+static BOOL diFireGradientMode(void) {
+    id v = diTimerPref(@"FireColorMode");
+    NSInteger m = [v respondsToSelector:@selector(integerValue)] ? [v integerValue] : 0;
+    return m == 2;
+}
+
+static UIColor *diFireLerpColor(UIColor *a, UIColor *b, CGFloat t) {
+    CGFloat r1 = 1, g1 = 1, b1 = 1, a1 = 1, r2 = 1, g2 = 1, b2 = 1, a2 = 1;
+    if (![a getRed:&r1 green:&g1 blue:&b1 alpha:&a1]) { r1 = g1 = b1 = 1; a1 = 1; }
+    if (![b getRed:&r2 green:&g2 blue:&b2 alpha:&a2]) { r2 = g2 = b2 = 1; a2 = 1; }
+    return [UIColor colorWithRed:r1 + (r2 - r1) * t
+                           green:g1 + (g2 - g1) * t
+                            blue:b1 + (b2 - b1) * t
+                           alpha:a1 + (a2 - a1) * t];
+}
+
+/* 与原版 createParticleImage 相同的 10x10 实心圆粒子贴图, 只是颜色可指定 */
+static UIImage *diFireParticleImage(UIColor *color) {
+    if (!color) return nil;
+    UIGraphicsBeginImageContextWithOptions(CGSizeMake(10.0, 10.0), NO, 0.0);
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    if (ctx) {
+        CGContextSetFillColorWithColor(ctx, color.CGColor);
+        CGContextFillEllipseInRect(ctx, CGRectMake(0.0, 0.0, 10.0, 10.0));
+    }
+    UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return img;
+}
+
+static NSDictionary *diFireBaseProps(CAEmitterCell *cell) {
+    NSDictionary *p = objc_getAssociatedObject(cell, &kDIFireBasePropsKey);
+    if (!p) {
+        p = @{@"velocity": @(cell.velocity),
+              @"velocityRange": @(cell.velocityRange),
+              @"lifetime": @(cell.lifetime),
+              @"lifetimeRange": @(cell.lifetimeRange),
+              @"birthRate": @(cell.birthRate),
+              @"emissionLongitude": @(cell.emissionLongitude),
+              @"emissionRange": @(cell.emissionRange),
+              @"scale": @(cell.scale),
+              @"scaleRange": @(cell.scaleRange),
+              @"scaleSpeed": @(cell.scaleSpeed),
+              @"spin": @(cell.spin),
+              @"spinRange": @(cell.spinRange)};
+        objc_setAssociatedObject(cell, &kDIFireBasePropsKey, p, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return p;
+}
+
+static NSArray *diFireBuildGradientCells(CAEmitterCell *base, double f) {
+    NSDictionary *p = diFireBaseProps(base);
+    UIColor *ca = diColorFromHex([diTimerPref(@"FireGradColorA") isKindOfClass:NSString.class] ? diTimerPref(@"FireGradColorA") : nil)
+                  ?: [UIColor colorWithRed:1.00 green:0.84 blue:0.04 alpha:1.0];
+    UIColor *cb = diColorFromHex([diTimerPref(@"FireGradColorB") isKindOfClass:NSString.class] ? diTimerPref(@"FireGradColorB") : nil)
+                  ?: [UIColor colorWithRed:1.00 green:0.23 blue:0.19 alpha:1.0];
+    /* 5 组发射层: t=0 起色(喷嘴) → t=1 终色(火焰尖端)
+       vf 速度倍率(决定最远能飞多远), lf 寿命倍率, d 粒子密度权重(近处起色占主) */
+    const int N = 5;
+    const double vf[N] = {0.40, 0.55, 0.70, 0.85, 1.00};
+    const double lf[N] = {0.50, 0.625, 0.75, 0.875, 1.00};
+    const double d[N]  = {1.00, 0.55, 0.32, 0.20, 0.12};
+    double sum = 0.0;
+    for (int i = 0; i < N; i++) sum += d[i] * vf[i];
+    if (sum <= 0.0) sum = 1.0;
+    double totalBirth = 190.0;
+    double bv = [p[@"velocity"] doubleValue];
+    double bvr = [p[@"velocityRange"] doubleValue];
+    double bl = [p[@"lifetime"] doubleValue];
+    double blr = [p[@"lifetimeRange"] doubleValue];
+    double bEmitLon = [p[@"emissionLongitude"] doubleValue];
+    double bEmitRng = [p[@"emissionRange"] doubleValue];
+    double bScale = [p[@"scale"] doubleValue];
+    double bScaleRng = [p[@"scaleRange"] doubleValue];
+    double bScaleSpd = [p[@"scaleSpeed"] doubleValue];
+    double bSpin = [p[@"spin"] doubleValue];
+    double bSpinRng = [p[@"spinRange"] doubleValue];
+    NSMutableArray *out = [NSMutableArray arrayWithCapacity:N];
+    for (int i = 0; i < N; i++) {
+        double t = (double)i / (double)(N - 1);
+        UIColor *c = diFireLerpColor(ca, cb, (CGFloat)t);
+        CAEmitterCell *cell = [CAEmitterCell emitterCell];
+        cell.name = [NSString stringWithFormat:@"diFireGrad%d", i];
+        UIImage *img = diFireParticleImage(c);
+        if (img.CGImage) cell.contents = (__bridge id)img.CGImage;
+        cell.color = [c colorWithAlphaComponent:0.6].CGColor;
+        cell.birthRate = (float)(totalBirth * d[i] * vf[i] / sum);
+        cell.lifetime = (float)(bl * lf[i]);
+        cell.lifetimeRange = (float)(blr * lf[i]);
+        cell.velocity = (CGFloat)(bv * vf[i] * f);
+        cell.velocityRange = (CGFloat)(bvr * vf[i] * f);
+        cell.emissionLongitude = (CGFloat)bEmitLon;
+        cell.emissionRange = (CGFloat)bEmitRng;
+        cell.scale = (CGFloat)bScale;
+        cell.scaleRange = (CGFloat)bScaleRng;
+        cell.scaleSpeed = (CGFloat)bScaleSpd;
+        cell.spin = (CGFloat)bSpin;
+        cell.spinRange = (CGFloat)bSpinRng;
+        /* 短寿命的近色粒子在消失前淡出, 避免硬切边界 */
+        cell.alphaSpeed = (float)(-0.85 / (cell.lifetime > 0.1 ? cell.lifetime : 0.1));
+        [out addObject:cell];
+    }
+    return out;
+}
+
+static CAEmitterLayer *diFireEmitterLayer(UIView *fire) {
     CAEmitterLayer *layer = nil;
+    Class caEmitterLayerCls = NSClassFromString(@"CAEmitterLayer");
     @try {
         Ivar iv = class_getInstanceVariable([fire class], "_fireEmitter");
         if (iv) {
@@ -8120,33 +8238,67 @@ static void diFireApplyDistance(UIView *fire) {
             if ([obj isKindOfClass:caEmitterLayerCls]) layer = (CAEmitterLayer *)obj;
         }
     } @catch (__unused NSException *e) {}
+    return layer;
+}
+
+static void diFireApplyVisuals(UIView *fire, BOOL refreshBaseColor) {
+    if (!fire) return;
+    CAEmitterLayer *layer = diFireEmitterLayer(fire);
     if (!layer) return;
-    double f = diFireDistanceFactor();
-    for (id obj in layer.emitterCells) {
-        if (![obj isKindOfClass:NSClassFromString(@"CAEmitterCell")]) continue;
-        CAEmitterCell *cell = (CAEmitterCell *)obj;
-        NSNumber *bv = objc_getAssociatedObject(cell, &kDIFireBaseVel);
-        if (!bv) {
-            bv = @(cell.velocity);
-            objc_setAssociatedObject(cell, &kDIFireBaseVel, bv, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            objc_setAssociatedObject(cell, &kDIFireBaseVelRange, @(cell.velocityRange), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            objc_setAssociatedObject(cell, &kDIFireBaseLife, @(cell.lifetime), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    CAEmitterCell *base = objc_getAssociatedObject(fire, &kDIFireBaseCellKey);
+    if (!base) {
+        for (id obj in layer.emitterCells) {
+            if ([obj isKindOfClass:NSClassFromString(@"CAEmitterCell")]) { base = (CAEmitterCell *)obj; break; }
         }
-        NSNumber *br = objc_getAssociatedObject(cell, &kDIFireBaseVelRange);
-        cell.velocity = (CGFloat)(bv.doubleValue * f);
-        cell.velocityRange = (CGFloat)((br ? br.doubleValue : cell.velocityRange) * f);
+        if (!base) return;
+        objc_setAssociatedObject(fire, &kDIFireBaseCellKey, base, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    diFireBaseProps(base);
+    double f = diFireDistanceFactor();
+    if (diFireGradientMode()) {
+        NSString *ha = [diTimerPref(@"FireGradColorA") isKindOfClass:NSString.class] ? diTimerPref(@"FireGradColorA") : @"";
+        NSString *hb = [diTimerPref(@"FireGradColorB") isKindOfClass:NSString.class] ? diTimerPref(@"FireGradColorB") : @"";
+        NSString *sig = [NSString stringWithFormat:@"G|%@|%@|%.3f", ha, hb, f];
+        NSString *last = objc_getAssociatedObject(fire, &kDIFireGradSigKey);
+        if (last && [last isEqualToString:sig]) return;
+        NSArray *cells = diFireBuildGradientCells(base, f);
+        if (cells.count) {
+            layer.emitterCells = cells;
+            objc_setAssociatedObject(fire, &kDIFireGradSigKey, sig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return;
+    }
+    objc_setAssociatedObject(fire, &kDIFireGradSigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSArray *cur = layer.emitterCells;
+    if (!(cur.count == 1 && cur.firstObject == base)) {
+        layer.emitterCells = @[base];
+        refreshBaseColor = YES;
+    }
+    if (refreshBaseColor && gDIFireOrigApplyColor) {
+        @try { gDIFireOrigApplyColor(fire, NSSelectorFromString(@"applyFireColor")); } @catch (__unused NSException *e) {}
+    }
+    NSDictionary *p = diFireBaseProps(base);
+    base.velocity = (CGFloat)([p[@"velocity"] doubleValue] * f);
+    base.velocityRange = (CGFloat)([p[@"velocityRange"] doubleValue] * f);
 }
 
 static void diFireHookedSetup(id self, SEL _cmd) {
     if (gDIFireOrigSetup) gDIFireOrigSetup(self, _cmd);
-    @try { diFireApplyDistance((UIView *)self); } @catch (__unused NSException *e) {}
+    @try { diFireApplyVisuals((UIView *)self, NO); } @catch (__unused NSException *e) {}
+}
+
+static void diFireHookedApplyColor(id self, SEL _cmd) {
+    if (diFireGradientMode()) {
+        @try { diFireApplyVisuals((UIView *)self, NO); } @catch (__unused NSException *e) {}
+        return;
+    }
+    @try { diFireApplyVisuals((UIView *)self, YES); } @catch (__unused NSException *e) {}
 }
 
 static void diFireScanView(UIView *v) {
     if (!v) return;
     if ([NSStringFromClass(v.class) isEqualToString:@"O2POFireEffectView"]) {
-        @try { diFireApplyDistance(v); } @catch (__unused NSException *e) {}
+        @try { diFireApplyVisuals(v, YES); } @catch (__unused NSException *e) {}
         return;
     }
     for (UIView *s in v.subviews) diFireScanView(s);
@@ -8174,9 +8326,14 @@ static void diFireInstallHooks(void) {
     if (!gDIFireOrigSetup && class_getInstanceMethod(c, selSetup)) {
         MSHookMessageEx(c, selSetup, (IMP)diFireHookedSetup, (IMP *)&gDIFireOrigSetup);
     }
+    SEL selApply = NSSelectorFromString(@"applyFireColor");
+    if (!gDIFireOrigApplyColor && class_getInstanceMethod(c, selApply)) {
+        MSHookMessageEx(c, selApply, (IMP)diFireHookedApplyColor, (IMP *)&gDIFireOrigApplyColor);
+    }
     done = YES;
-    RLog(@"[天照] hook 已装 (%@ layout=%@ setup=%@)", NSStringFromClass(c),
-         gDIFireOrigLayout ? @"有" : @"无", gDIFireOrigSetup ? @"有" : @"无");
+    RLog(@"[天照] hook 已装 (%@ layout=%@ setup=%@ apply=%@)", NSStringFromClass(c),
+         gDIFireOrigLayout ? @"有" : @"无", gDIFireOrigSetup ? @"有" : @"无",
+         gDIFireOrigApplyColor ? @"有" : @"无");
 }
 
 /* ===== hook SBSystemApertureContainerView: layoutSubviews + _updateKeyLineStyle + layoutSublayers ===== */
@@ -8246,6 +8403,138 @@ static BOOL diTimerGradientOn(void) {
     return m == 2;
 }
 
+/* ===== 3.2.60: 倒计时数字跟随框渐变 + 数字加粗 =====
+   - TimerNumberFollow(默认开): 当倒计时处于「渐变色」模式时, 用与圆环相同的 A→B→C→D
+     渐变(含流光)渲染 countLabel 文字; 文字本体设为透明, 由覆盖在 label 位置上的
+     CAGradientLayer + 文字 alpha 蒙版绘制。
+   - TimerNumberBold(默认开): 覆盖原版 layoutSubviews 里写死的 systemFontOfSize:,
+     改成 boldSystemFontOfSize: (同一字号)。
+   - 两个开关都加了 Root.plist 的滑块/开关项; 0.4s 同步 + startCountTimer hook 保证
+     每秒数字变化时蒙版里的文字立即跟着换。 */
+static char kDITimerNumGradKey, kDITimerNumGradSigKey, kDITimerNumMaskSigKey;
+
+static void diTimerSetupFlow(CAGradientLayer *g, BOOL flow, NSString *prefix) {
+    if (!g || prefix.length == 0) return;
+    NSString *k1 = [prefix stringByAppendingString:@"Start"];
+    NSString *k2 = [prefix stringByAppendingString:@"End"];
+    [g removeAnimationForKey:k1];
+    [g removeAnimationForKey:k2];
+    if (!flow) return;
+    NSMutableArray *sp = [NSMutableArray array], *ep = [NSMutableArray array];
+    const int N = 24;
+    for (int i = 0; i <= N; i++) {
+        double th = 2.0 * M_PI * (double)i / (double)N;
+        [sp addObject:[NSValue valueWithCGPoint:CGPointMake(0.5 + 0.5 * cos(th), 0.5 + 0.5 * sin(th))]];
+        [ep addObject:[NSValue valueWithCGPoint:CGPointMake(0.5 - 0.5 * cos(th), 0.5 - 0.5 * sin(th))]];
+    }
+    CAKeyframeAnimation *a1 = [CAKeyframeAnimation animationWithKeyPath:@"startPoint"];
+    a1.values = sp; a1.duration = 2.0; a1.repeatCount = HUGE_VALF;
+    CAKeyframeAnimation *a2 = [CAKeyframeAnimation animationWithKeyPath:@"endPoint"];
+    a2.values = ep; a2.duration = 2.0; a2.repeatCount = HUGE_VALF;
+    [g addAnimation:a1 forKey:k1];
+    [g addAnimation:a2 forKey:k2];
+}
+
+static UIImage *diTimerTextMaskImage(UILabel *lbl) {
+    if (!lbl) return nil;
+    CGSize sz = lbl.bounds.size;
+    if (sz.width < 1 || sz.height < 1) return nil;
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+    fmt.opaque = NO;
+    fmt.scale = 2.0;
+    UIGraphicsImageRenderer *ren = [[UIGraphicsImageRenderer alloc] initWithSize:sz format:fmt];
+    return [ren imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        UILabel *tmp = [[UILabel alloc] initWithFrame:CGRectMake(0.0, 0.0, sz.width, sz.height)];
+        tmp.text = lbl.text ?: @"";
+        tmp.font = lbl.font;
+        tmp.textAlignment = lbl.textAlignment;
+        tmp.textColor = UIColor.whiteColor;
+        tmp.backgroundColor = UIColor.clearColor;
+        tmp.adjustsFontSizeToFitWidth = lbl.adjustsFontSizeToFitWidth;
+        tmp.minimumScaleFactor = lbl.minimumScaleFactor;
+        tmp.numberOfLines = lbl.numberOfLines;
+        tmp.baselineAdjustment = lbl.baselineAdjustment;
+        [tmp.layer renderInContext:ctx.CGContext];
+    }];
+}
+
+static void diTimerStyleLabel(UIView *v, UILabel *lbl, BOOL gradientOn,
+                              UIColor *ca, UIColor *cb, UIColor *cc, UIColor *cd, BOOL flow) {
+    if (!v || !lbl) return;
+    /* 数字字体加粗 */
+    BOOL bold = YES;
+    id bv = diTimerPref(@"TimerNumberBold");
+    if ([bv respondsToSelector:@selector(boolValue)]) bold = [bv boolValue];
+    CGFloat ps = lbl.font.pointSize;
+    if (ps > 0) {
+        BOOL isBold = (lbl.font.fontDescriptor.symbolicTraits & UIFontDescriptorTraitBold) != 0;
+        if (bold && !isBold) lbl.font = [UIFont boldSystemFontOfSize:ps];
+        else if (!bold && isBold) lbl.font = [UIFont systemFontOfSize:ps];
+    }
+    /* 数字跟随倒计时框渐变 */
+    BOOL follow = YES;
+    id fv = diTimerPref(@"TimerNumberFollow");
+    if ([fv respondsToSelector:@selector(boolValue)]) follow = [fv boolValue];
+    CAGradientLayer *ng = objc_getAssociatedObject(v, &kDITimerNumGradKey);
+    if (!(gradientOn && follow && ca)) {
+        if (ng) {
+            ng.mask = nil;
+            [ng removeFromSuperlayer];
+            objc_setAssociatedObject(v, &kDITimerNumGradKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        @try {
+            id col = [v valueForKey:@"strokeColor"];
+            if ([col isKindOfClass:UIColor.class]) lbl.textColor = (UIColor *)col;
+        } @catch (__unused NSException *e) {}
+        return;
+    }
+    CGSize sz = lbl.bounds.size;
+    if (sz.width < 2 || sz.height < 2) return;
+    CGRect lf = lbl.frame;
+    if (lbl.superview && lbl.superview != v) lf = [lbl.superview convertRect:lbl.frame toView:v];
+    if (!ng) {
+        ng = [CAGradientLayer layer];
+        ng.startPoint = CGPointMake(0.0, 0.0);
+        ng.endPoint = CGPointMake(1.0, 1.0);
+        objc_setAssociatedObject(v, &kDITimerNumGradKey, ng, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (ng.superlayer != v.layer) [v.layer addSublayer:ng];
+    ng.zPosition = 70.0;
+    ng.frame = lf;
+    ng.hidden = lbl.hidden;
+    NSString *csig = [NSString stringWithFormat:@"%@-%@-%@-%@-%d",
+                      diHexFromUIColor(ca) ?: @"A", diHexFromUIColor(cb) ?: @"B",
+                      diHexFromUIColor(cc) ?: @"C", diHexFromUIColor(cd) ?: @"D", flow ? 1 : 0];
+    NSString *lastC = objc_getAssociatedObject(ng, &kDITimerNumGradSigKey);
+    if (!lastC || ![lastC isEqualToString:csig]) {
+        [CATransaction begin]; [CATransaction setDisableActions:YES];
+        ng.colors = @[(id)ca.CGColor, (id)cb.CGColor, (id)cc.CGColor, (id)cd.CGColor];
+        ng.locations = @[@0.0, @0.33, @0.66, @1.0];
+        [CATransaction commit];
+        objc_setAssociatedObject(ng, &kDITimerNumGradSigKey, csig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        diTimerSetupFlow(ng, flow, @"diTimerNumFlow");
+    }
+    CALayer *mask = ng.mask;
+    if (!mask) {
+        mask = [CALayer layer];
+        mask.contentsGravity = kCAGravityResize;
+        mask.contentsScale = 2.0;
+        ng.mask = mask;
+    }
+    mask.frame = CGRectMake(0.0, 0.0, sz.width, sz.height);
+    NSString *msig = [NSString stringWithFormat:@"%@|%@|%.1f|%.1fx%.1f|%ld",
+                      lbl.text ?: @"", lbl.font.fontName, lbl.font.pointSize,
+                      sz.width, sz.height, (long)lbl.textAlignment];
+    NSString *lastM = objc_getAssociatedObject(ng, &kDITimerNumMaskSigKey);
+    if (!lastM || ![lastM isEqualToString:msig]) {
+        UIImage *img = diTimerTextMaskImage(lbl);
+        if (img) mask.contents = (id)img.CGImage;
+        objc_setAssociatedObject(ng, &kDITimerNumMaskSigKey, msig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (!lbl.textColor || ![lbl.textColor isEqual:UIColor.clearColor]) lbl.textColor = UIColor.clearColor;
+}
+
+
 /* 倒计时渐变(3.2.14): 最多 4 段颜色 A→B→C→D + 流光(渐变方向绕圆心旋转)。
    每帧/定期重同步, 颜色改了立即生效; 不用缓存遮挡。 */
 static void diTimerApplyGradient(UIView *v) {
@@ -8259,6 +8548,11 @@ static void diTimerApplyGradient(UIView *v) {
         if ([sv isKindOfClass:NSClassFromString(@"CAShapeLayer")]) sl = (CAShapeLayer *)sv;
     } @catch (__unused NSException *e) {}
     if (!sl) return;
+    UILabel *lbl = nil;
+    @try {
+        id lv = [v valueForKey:@"countLabel"];
+        if ([lv isKindOfClass:UILabel.class]) lbl = (UILabel *)lv;
+    } @catch (__unused NSException *e) {}
 
     CAGradientLayer *grad = objc_getAssociatedObject(v, &kDITimerGradKey);
     if (!diTimerGradientOn()) {
@@ -8277,6 +8571,7 @@ static void diTimerApplyGradient(UIView *v) {
             objc_setAssociatedObject(v, &kDITimerGradKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             objc_setAssociatedObject(v, &kDITimerGradSigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
+        diTimerStyleLabel(v, lbl, NO, nil, nil, nil, nil, NO);
         return;
     }
     UIColor *ca = diColorFromHex(diTimerPref(@"TimerGradColorA")) ?: [UIColor colorWithRed:0.04 green:0.52 blue:1.00 alpha:1.0];
@@ -8343,6 +8638,7 @@ static void diTimerApplyGradient(UIView *v) {
         [grad removeAnimationForKey:@"diTimerFlowStart"];
         [grad removeAnimationForKey:@"diTimerFlowEnd"];
     }
+    diTimerStyleLabel(v, lbl, YES, ca, cb, cc, cd, flow);
 }
 
 static void diTimerReapplyAll(void) {
@@ -8401,6 +8697,7 @@ static BOOL diClassOwnsMethod(Class c, SEL sel) {
 
 static void (*gDITimerOrigLayout)(id, SEL) = NULL;
 static void (*gDITimerOrigSetStroke)(id, SEL, id) = NULL;
+static void (*gDITimerOrigStart)(id, SEL) = NULL;
 
 static void diTimerHookedLayout(id self, SEL _cmd) {
     if (gDITimerOrigLayout) gDITimerOrigLayout(self, _cmd);
@@ -8408,6 +8705,10 @@ static void diTimerHookedLayout(id self, SEL _cmd) {
 }
 static void diTimerHookedSetStroke(id self, SEL _cmd, id color) {
     if (gDITimerOrigSetStroke) gDITimerOrigSetStroke(self, _cmd, color);
+    @try { diTimerApplyGradient((UIView *)self); } @catch (__unused NSException *e) {}
+}
+static void diTimerHookedStart(id self, SEL _cmd) {
+    if (gDITimerOrigStart) gDITimerOrigStart(self, _cmd);
     @try { diTimerApplyGradient((UIView *)self); } @catch (__unused NSException *e) {}
 }
 
@@ -8422,10 +8723,14 @@ static void diTimerInstallHooks(void) {
     SEL ss = NSSelectorFromString(@"setStrokeColor:");
     if (diClassOwnsMethod(c, ss))
         MSHookMessageEx(c, ss, (IMP)diTimerHookedSetStroke, (IMP *)&gDITimerOrigSetStroke);
+    SEL st = NSSelectorFromString(@"startCountTimer");
+    if (diClassOwnsMethod(c, st))
+        MSHookMessageEx(c, st, (IMP)diTimerHookedStart, (IMP *)&gDITimerOrigStart);
     done = YES;
     diTimerStartSyncTimer();
-    RLog(@"[灵动通知] 倒计时渐变 hook 已装 (layout=%@ stroke=%@)",
-         gDITimerOrigLayout ? @"有" : @"无", gDITimerOrigSetStroke ? @"有" : @"无");
+    RLog(@"[灵动通知] 倒计时渐变 hook 已装 (layout=%@ stroke=%@ start=%@)",
+         gDITimerOrigLayout ? @"有" : @"无", gDITimerOrigSetStroke ? @"有" : @"无",
+         gDITimerOrigStart ? @"有" : @"无");
 }
 
 static void diTimerPrefsChanged(CFNotificationCenterRef c, void *obs, CFStringRef name,

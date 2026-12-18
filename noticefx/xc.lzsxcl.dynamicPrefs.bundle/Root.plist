@@ -408,6 +408,36 @@
 			<key>PostNotification</key>
 			<string>xc.lzsxcl.dynamic.prefs.changed</string>
 			<key>cell</key>
+			<string>o2SwitchCell</string>
+			<key>default</key>
+			<string>1</string>
+			<key>defaults</key>
+			<string>xc.lzsxcl.dynamic.prefs</string>
+			<key>key</key>
+			<string>TimerNumberFollow</string>
+			<key>label</key>
+			<string>数字跟随渐变</string>
+			<key>subtitle</key>
+			<string>数字颜色跟随倒计时框的渐变色。</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>xc.lzsxcl.dynamic.prefs.changed</string>
+			<key>cell</key>
+			<string>o2SwitchCell</string>
+			<key>default</key>
+			<string>1</string>
+			<key>defaults</key>
+			<string>xc.lzsxcl.dynamic.prefs</string>
+			<key>key</key>
+			<string>TimerNumberBold</string>
+			<key>label</key>
+			<string>数字字体加粗</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>xc.lzsxcl.dynamic.prefs.changed</string>
+			<key>cell</key>
 			<string>o2SliderCell</string>
 			<key>decimals</key>
 			<string>0</string>
@@ -459,11 +489,13 @@
 			<array>
 				<string>图标色</string>
 				<string>自选色</string>
+				<string>渐变色</string>
 			</array>
 			<key>validValues</key>
 			<array>
 				<string>0</string>
 				<string>1</string>
+				<string>2</string>
 			</array>
 		</dict>
 		<dict>
@@ -479,6 +511,34 @@
 			<string>FireCustomColor</string>
 			<key>label</key>
 			<string>火焰自选颜色</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>xc.lzsxcl.dynamic.prefs.changed</string>
+			<key>cell</key>
+			<string>o2ColorCell</string>
+			<key>default</key>
+			<string>FFD60A</string>
+			<key>defaults</key>
+			<string>xc.lzsxcl.dynamic.prefs</string>
+			<key>key</key>
+			<string>FireGradColorA</string>
+			<key>label</key>
+			<string>火焰渐变起色</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>xc.lzsxcl.dynamic.prefs.changed</string>
+			<key>cell</key>
+			<string>o2ColorCell</string>
+			<key>default</key>
+			<string>FF3B30</string>
+			<key>defaults</key>
+			<string>xc.lzsxcl.dynamic.prefs</string>
+			<key>key</key>
+			<string>FireGradColorB</string>
+			<key>label</key>
+			<string>火焰渐变终色</string>
 		</dict>
 		<dict>
 			<key>PostNotification</key>
