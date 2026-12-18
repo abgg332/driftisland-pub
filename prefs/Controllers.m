@@ -887,9 +887,15 @@ static Class diStepSliderClass(void) {
     return NSClassFromString(@"PSSliderCell");
 }
 
-/* 3.2.55: 九宫格顶部「Custom made」立体 3D 标题 ——
-   6 层错位叠出厚度(侧面越深越暗), 正面用渐变遮罩做出高光/暗部,
-   整体带透视缓慢左右 3D 摆动 + 轻微上下悬浮, 非交互(点击由上方透明按钮接收)。 */
+/* 3.2.56: 九宫格顶部「Custom made」立体标题重做 ——
+   3.2.55 用半透明深色层叠加做厚度, 层与层互相透出形成横向条纹(像百叶窗),
+   整体也灰暗发闷。新版改为干净的挤出式立体字:
+   · 圆体 Heavy 字体, 更现代;
+   · 厚度 7 层「完全不透明」蓝紫实色, 统一向右下错位, 由远到近逐层变亮, 无叠影条纹;
+   · 正面竖向渐变遮罩: 顶部近白高光 → 淡蓝紫 → 中蓝紫, 与淡色流光背景同色系;
+   · 底部柔和投影;
+   · 整体带透视缓慢左右 3D 摆动 + 轻微上下浮动(纯 CA 动画, 不占 CPU)。
+   点击仍由上方透明按钮接收。 */
 @interface DI3DTitleView : UIView
 - (instancetype)initWithText:(NSString *)text fontSize:(CGFloat)size maxWidth:(CGFloat)maxW;
 @end
@@ -898,70 +904,91 @@ static Class diStepSliderClass(void) {
     UIView *_stage;
 }
 
+static UIFont *DI3DTitleFont(CGFloat size) {
+    UIFont *f = [UIFont systemFontOfSize:size weight:UIFontWeightHeavy];
+    UIFontDescriptor *d = [f.fontDescriptor fontDescriptorWithDesign:UIFontDescriptorSystemDesignRounded];
+    UIFont *r = d ? [UIFont fontWithDescriptor:d size:size] : nil;
+    return r ?: f;
+}
+
 - (instancetype)initWithText:(NSString *)text fontSize:(CGFloat)size maxWidth:(CGFloat)maxW {
     if (!(self = [super initWithFrame:CGRectZero])) return nil;
     self.backgroundColor = [UIColor clearColor];
     self.userInteractionEnabled = NO;
     self.clipsToBounds = NO;
 
-    UIFont *font = [UIFont systemFontOfSize:size weight:UIFontWeightHeavy];
+    UIFont *font = DI3DTitleFont(size);
     NSMutableParagraphStyle *ps = [NSMutableParagraphStyle new];
     ps.alignment = NSTextAlignmentCenter;
     NSDictionary *attrs = @{NSFontAttributeName: font, NSParagraphStyleAttributeName: ps};
     CGSize sz = [text sizeWithAttributes:attrs];
-    while (ceil(sz.width) + 26.0 > maxW && size > 13.0) {
+    while (ceil(sz.width) + 30.0 > maxW && size > 13.0) {
         size -= 1.0;
-        font = [UIFont systemFontOfSize:size weight:UIFontWeightHeavy];
+        font = DI3DTitleFont(size);
         attrs = @{NSFontAttributeName: font, NSParagraphStyleAttributeName: ps};
         sz = [text sizeWithAttributes:attrs];
     }
-    CGFloat w = MIN(maxW, ceil(sz.width) + 26.0);
-    CGFloat h = ceil(sz.height) + 16.0;
+    CGFloat w = MIN(maxW, ceil(sz.width) + 30.0);
+    CGFloat h = ceil(sz.height) + 18.0;
     self.frame = CGRectMake(0, 0, w, h);
 
     _stage = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, h)];
     _stage.backgroundColor = [UIColor clearColor];
     _stage.userInteractionEnabled = NO;
     _stage.layer.allowsGroupOpacity = NO;
+    _stage.layer.allowsEdgeAntialiasing = YES;
     [self addSubview:_stage];
 
-    /* 侧面厚度: 从最深一层往正面叠, 偏移逐层减小, 颜色逐层加深 */
-    NSInteger depth = 6;
+    UILabel *(^makeLabel)(CGFloat, CGFloat, UIColor *) = ^UILabel *(CGFloat dx, CGFloat dy, UIColor *color) {
+        UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(dx, dy, w, h)];
+        l.text = text;
+        l.font = font;
+        l.textAlignment = NSTextAlignmentCenter;
+        l.backgroundColor = [UIColor clearColor];
+        l.userInteractionEnabled = NO;
+        l.textColor = color;
+        l.layer.allowsEdgeAntialiasing = YES;
+        return l;
+    };
+
+    /* 底部柔和投影(放在文字后下方, 带模糊) */
+    UILabel *shadow = makeLabel(0.0, 5.0, [UIColor colorWithRed:0.17 green:0.21 blue:0.55 alpha:0.26]);
+    shadow.layer.shadowColor = [UIColor colorWithRed:0.13 green:0.16 blue:0.48 alpha:1.0].CGColor;
+    shadow.layer.shadowOpacity = 0.38;
+    shadow.layer.shadowRadius = 4.5;
+    shadow.layer.shadowOffset = CGSizeMake(0, 2);
+    [_stage addSubview:shadow];
+
+    /* 立体厚度: 7 层不透明蓝紫, 最远最深 → 最近最亮, 统一向右下错位 */
+    NSInteger depth = 7;
     for (NSInteger k = depth; k >= 1; k--) {
-        UILabel *side = [[UILabel alloc] initWithFrame:CGRectMake(0, k * 1.35, w, h)];
-        side.text = text;
-        side.font = font;
-        side.textAlignment = NSTextAlignmentCenter;
-        side.backgroundColor = [UIColor clearColor];
-        side.userInteractionEnabled = NO;
-        side.textColor = [UIColor colorWithRed:0.06 green:0.08 blue:0.17
-                                         alpha:0.16 + 0.13 * (CGFloat)(k - 1)];
-        [_stage addSubview:side];
+        CGFloat t = (CGFloat)(depth - k) / (CGFloat)(depth - 1);   /* 0=最远 1=最近 */
+        UIColor *c = [UIColor colorWithRed:0.25 + 0.17 * t
+                                     green:0.29 + 0.17 * t
+                                      blue:0.64 + 0.24 * t
+                                     alpha:1.0];
+        [_stage addSubview:makeLabel(k * 0.62, k * 0.92, c)];
     }
 
-    /* 正面: 竖向渐变(浅蓝紫 → 深蓝紫) + 细高光, 用 label 图层做遮罩 */
-    UILabel *face = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, w, h)];
-    face.text = text;
-    face.font = font;
-    face.textAlignment = NSTextAlignmentCenter;
-    face.backgroundColor = [UIColor clearColor];
-    face.textColor = [UIColor blackColor];
-    face.layer.allowsEdgeAntialiasing = YES;
-
+    /* 正面: 竖向渐变遮罩(近白高光 → 淡蓝紫 → 中蓝紫) */
+    UILabel *face = makeLabel(0.0, 0.0, [UIColor blackColor]);
     CAGradientLayer *grad = [CAGradientLayer layer];
     grad.frame = face.bounds;
     grad.startPoint = CGPointMake(0.5, 0.0);
     grad.endPoint = CGPointMake(0.5, 1.0);
-    grad.colors = @[(id)[UIColor colorWithRed:0.58 green:0.65 blue:0.92 alpha:1.0].CGColor,
-                    (id)[UIColor colorWithRed:0.32 green:0.39 blue:0.72 alpha:1.0].CGColor,
-                    (id)[UIColor colorWithRed:0.13 green:0.16 blue:0.36 alpha:1.0].CGColor];
-    grad.locations = @[@0.0, @0.48, @1.0];
+    grad.colors = @[
+        (id)[UIColor colorWithRed:0.99 green:0.995 blue:1.0 alpha:1.0].CGColor,
+        (id)[UIColor colorWithRed:0.89 green:0.92 blue:1.0 alpha:1.0].CGColor,
+        (id)[UIColor colorWithRed:0.70 green:0.76 blue:1.0 alpha:1.0].CGColor,
+        (id)[UIColor colorWithRed:0.52 green:0.59 blue:0.96 alpha:1.0].CGColor,
+    ];
+    grad.locations = @[@0.0, @0.34, @0.68, @1.0];
     grad.mask = face.layer;
     [_stage.layer addSublayer:grad];
 
-    /* 3D 摆动: 绕 Y 轴左右缓慢转动(带透视) + 上下轻浮 + 中央略放大 */
+    /* 3D 摆动: 绕 Y 轴缓慢左右转(带透视) + 轻微上下浮动, autoreverse 平滑往返 */
     CATransform3D persp = CATransform3DIdentity;
-    persp.m34 = -1.0 / 380.0;
+    persp.m34 = -1.0 / 420.0;
     CATransform3D (^compose)(CGFloat, CGFloat, CGFloat) = ^CATransform3D(CGFloat rotY, CGFloat lift, CGFloat scale) {
         CATransform3D t = CATransform3DConcat(persp, CATransform3DMakeRotation(rotY, 0, 1, 0));
         t = CATransform3DConcat(t, CATransform3DMakeScale(scale, scale, 1.0));
@@ -969,15 +996,13 @@ static Class diStepSliderClass(void) {
     };
     CAKeyframeAnimation *sway = [CAKeyframeAnimation animationWithKeyPath:@"transform"];
     sway.values = @[
-        [NSValue valueWithCATransform3D:compose(-0.24, -1.4, 1.00)],
-        [NSValue valueWithCATransform3D:compose(-0.11,  0.0, 1.03)],
-        [NSValue valueWithCATransform3D:compose( 0.00,  1.0, 1.05)],
-        [NSValue valueWithCATransform3D:compose( 0.11,  0.0, 1.03)],
-        [NSValue valueWithCATransform3D:compose( 0.24, -1.4, 1.00)],
+        [NSValue valueWithCATransform3D:compose(-0.17, -0.6, 0.995)],
+        [NSValue valueWithCATransform3D:compose( 0.00,  0.9, 1.035)],
+        [NSValue valueWithCATransform3D:compose( 0.17, -0.6, 0.995)],
     ];
-    sway.keyTimes = @[@0.0, @0.25, @0.5, @0.75, @1.0];
-    sway.duration = 4.8;
-    sway.autoreverses = NO;
+    sway.keyTimes = @[@0.0, @0.5, @1.0];
+    sway.duration = 3.2;
+    sway.autoreverses = YES;
     sway.repeatCount = HUGE_VALF;
     sway.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
     [_stage.layer addAnimation:sway forKey:@"di3dSway"];
@@ -5491,7 +5516,7 @@ static void diBannerUpdateFlowRing(UIButton *btn, UIColor *accent, BOOL on) {
     CGFloat textX = 14.0;
     CGFloat textW = MAX(100.0, ctl1X - textX - 10.0);
 
-    /* 3.2.55: 标题改为立体 3D 英文 + 动态(见 DI3DTitleView), 上面盖透明按钮接收点击 */
+    /* 3.2.56: 标题立体 3D 英文重做(圆体+不透明挤出厚度+渐变正面, 见 DI3DTitleView), 上面盖透明按钮接收点击 */
     CGFloat titleH = 48.0;
     DI3DTitleView *title3D = [[DI3DTitleView alloc] initWithText:@"Custom made" fontSize:25.0 maxWidth:textW - 8.0];
     CGRect t3f = title3D.frame;

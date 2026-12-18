@@ -656,7 +656,8 @@ static UIColor *DISGColor(unsigned hex) {
 
     NSDictionary *prefs = DISGReadPrefsDict();
     id enabled = prefs[@"enabled"];
-    BOOL on = [enabled respondsToSelector:@selector(boolValue)] ? [enabled boolValue] : YES;
+    /* 3.2.56: 默认关闭 —— 未写入过 enabled 键时按关显示(原为 YES, 每次装包/注销后回开) */
+    BOOL on = [enabled respondsToSelector:@selector(boolValue)] ? [enabled boolValue] : NO;
     self.enabledSwitch.on = on;
 
     UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[text, self.enabledSwitch]];

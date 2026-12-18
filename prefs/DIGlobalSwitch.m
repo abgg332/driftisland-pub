@@ -420,7 +420,7 @@ static UIColor *DNSGradEnd(BOOL on) {
    所以这里必须放一个真正的 UISwitch (PSSwitchCell) 才会被 hook 成完美动画开关。
    上次自绘 DIGlobalSwitch 不显示的根因: viewDidLoad 里 self.view.bounds 尚未布局
    (宽度=0) → frame 为负 → 所有子视图失效, 只剩背景蓝色胶囊。
-   开关读写 com.saoqiang.switchart 的 enabled (与 postinst 默认值一致, 默认开)。 */
+   开关读写 com.saoqiang.switchart 的 enabled (3.2.56 起 postinst 默认写 false, 默认关)。 */
 static NSString *const kSQDomain = @"com.saoqiang.switchart";
 
 @implementation DIGlobalSwitchPage
@@ -449,7 +449,8 @@ static NSString *const kSQDomain = @"com.saoqiang.switchart";
     CFPreferencesAppSynchronize((__bridge CFStringRef)kSQDomain);
     id v = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("enabled"),
                                  (__bridge CFStringRef)kSQDomain));
-    return v ?: @YES;
+    /* 3.2.56: 默认关闭 —— enabled 键缺失时按关处理(原为 YES) */
+    return v ?: @NO;
 }
 
 - (void)digsSet:(id)value specifier:(PSSpecifier *)spec {
