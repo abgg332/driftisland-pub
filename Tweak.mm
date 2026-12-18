@@ -9573,17 +9573,23 @@ static NSInteger diStarStyle(void) {
     id v = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("starBgStyle"), (__bridge CFStringRef)kDomain));
     id ver = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("starBgStyleV"), (__bridge CFStringRef)kDomain));
     NSInteger s = v ? [v integerValue] : 1;
-    /* 3.1.82: 删掉月球(原4)/流星雨(原5)/樱花(原7), 只在第一次读到旧数据时迁移一次 */
-    if (!ver || [ver integerValue] < 2) {
-        if (s == 6) s = 4;
-        else if (s == 8) s = 5;
-        else if (s == 4 || s == 5 || s == 7) s = 3;
-        if (s < 1 || s > 15) s = 1;
+    NSInteger mv = ver ? [ver integerValue] : 0;
+    /* 3.1.82: 删掉月球(原4)/流星雨(原5)/樱花(原7), 只在第一次读到旧数据时迁移一次
+       3.2.55: 删掉粒子款式 9~15(云霞渐变/青岚晨光/紫绯暮色/雨夜车窗/熔金星雨/暮色星环/流星雨),
+       旧值落到 6(黑色星空); 款式上限收紧为 1~8。 */
+    if (mv < 3) {
+        if (mv < 2) {
+            if (s == 6) s = 4;
+            else if (s == 8) s = 5;
+            else if (s == 4 || s == 5 || s == 7) s = 3;
+        }
+        if (s > 8) s = 6;
+        if (s < 1) s = 1;
         CFPreferencesSetAppValue(CFSTR("starBgStyle"), (__bridge CFPropertyListRef)@(s), (__bridge CFStringRef)kDomain);
-        CFPreferencesSetAppValue(CFSTR("starBgStyleV"), (__bridge CFPropertyListRef)@2, (__bridge CFStringRef)kDomain);
+        CFPreferencesSetAppValue(CFSTR("starBgStyleV"), (__bridge CFPropertyListRef)@3, (__bridge CFStringRef)kDomain);
         CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
     }
-    return (s >= 1 && s <= 15) ? s : 1;
+    return (s >= 1 && s <= 8) ? s : 1;
 }
 
 /* --- 款式一: 清风岛星空视图 ---
@@ -9912,8 +9918,10 @@ static CAEmitterLayer *diZGLayer(CGRect b, int shape, float px, float py, float 
 static CGRect diZGDrawRect(UIView *host) {
     CGRect b = host.bounds;
     if (b.size.width < 20 || b.size.height < 12) return b;
+    /* 3.2.55: 不再扣底部 20pt —— 实测展开态 host.bounds 就是可见胶囊范围,
+       扣掉后粒子/背景只铺到上方, 底部会露出一截黑色(用户反馈"没显示完全")。
+       现在直接铺满 host.bounds, 仍由 root 自身 masksToBounds + 圆角收边。 */
     CGFloat h = b.size.height;
-    if (h > 130.0) h -= 20.0;          /* 展开态底部投影区, 粒子画进去也看不见 */
     static CFTimeInterval lastF = 0;
     CFTimeInterval now = CACurrentMediaTime();
     if (now - lastF > 2.0) {
@@ -10006,7 +10014,7 @@ static void diMeteorBuild(UIView *host, NSInteger style) {
 
 
 /* ===== 3.2.54: 粒子背景(移植 Particles 0.6.74) =====
-   款式 6~15: 黑色星空/星云漫游/旋涡星系/云霞渐变/青岚晨光/紫绯暮色/雨夜车窗/熔金星雨/暮色星环/流星雨。
+   款式 6~8: 黑色星空/星云漫游/旋涡星系(3.2.55 起其余七款素材已删除)。
    每款一个离屏 ParticleEffect(纯 CA 图层, 无 displaylink/无逐帧 CPU), 画布跟随岛尺寸;
    尺寸变化时 0.22s 防抖重建, 避免展开动画期间反复重建。 */
 static NSString *const kDIParticleRootPrefix = @"DIParticleBg";
@@ -10015,17 +10023,11 @@ static char kDIParticleBuiltSizeKey;
 static char kDIParticleGenKey;
 
 static NSString *diParticleStyleName(NSInteger style) {
+    /* 3.2.55: 只保留 黑色星空/星云漫游/旋涡星系 三款(其余七款素材已删除) */
     switch (style) {
         case 6:  return @"stars";
         case 7:  return @"nebula";
         case 8:  return @"galaxy";
-        case 9:  return @"pastel";
-        case 10: return @"dawn";
-        case 11: return @"dusk";
-        case 12: return @"rain";
-        case 13: return @"gold";
-        case 14: return @"planet";
-        case 15: return @"meteor";
     }
     return nil;
 }
@@ -10115,12 +10117,12 @@ static void diStarHookedLayout(id self, SEL _cmd) {
         UIView *v = (UIView *)self;
         BOOL on = diStarOn();
         NSInteger st = diStarStyle();
-        /* 各款互斥: 1清风岛(独立) 2StarEmitter 3~5逐光 6~15粒子背景(Particles) */
+        /* 各款互斥: 1清风岛(独立) 2StarEmitter 3~5逐光 6~8粒子背景(Particles) */
         if (on && st == 2) {
             diStarEmitterBuild(v); diMeteorRemoveFrom(v.layer); diParticleRemoveFrom(v.layer);
         } else if (on && st >= 3 && st <= 5) {
             diMeteorBuild(v, st); diStarEmitterRemoveFrom(v.layer); diParticleRemoveFrom(v.layer);
-        } else if (on && st >= 6 && st <= 15) {
+        } else if (on && st >= 6 && st <= 8) {
             diStarEmitterRemoveFrom(v.layer); diMeteorRemoveFrom(v.layer); diParticleBuild(v, st);
         } else {
             diStarEmitterRemoveFrom(v.layer); diMeteorRemoveFrom(v.layer); diParticleRemoveFrom(v.layer);
@@ -10172,10 +10174,10 @@ static void diStarGateApply(void) {
        setNeedsLayout+layoutIfNeeded 的强制同步布局, 519 反馈"控制中心律动不实时"
        就是它每 0.6 秒把系统布局钉一次。现在只在开关/款式真的变了时强制一次,
        平时靠系统自己的 layout 触发 hook 重建(视图被换掉也一定会 layout)。 */
-    if (on && style >= 2 && style <= 15) { if (changed) diStarContentViewsLayout(); }
+    if (on && style >= 2 && style <= 8) { if (changed) diStarContentViewsLayout(); }
     else { diStarEmitterPurgeAll(); diMeteorPurgeAll(); diParticlePurgeAll(); }
     if (changed || CACurrentMediaTime() - lastLog > 20) {
-        RLog(@"[星空385] 星空开关=%d 款式=%ld (1吹散 2繁星 3~5逐光 6~15粒子背景), 命中=%d", on, (long)style, hits);
+        RLog(@"[星空385] 星空开关=%d 款式=%ld (1吹散 2繁星 3~5逐光 6~8粒子背景), 命中=%d", on, (long)style, hits);
         lastOn = on; lastStyle = style; lastLog = CACurrentMediaTime();
     }
 }

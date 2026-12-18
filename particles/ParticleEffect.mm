@@ -28,8 +28,6 @@ static id MRWRParticleSprite(int sprite) {
 }
 
 #import "MRWRSkyLayers.h"
-#import "MRWRSceneLayers.h"
-#import "MRWRFlowLayers.h"
 
 // Surface dust creates depth, while the second emitter radiates from the
 // vanishing point. All cells have bounded lifetimes and finite birth rates.
@@ -179,28 +177,16 @@ static void MRWRAddParticleDust(CALayer *host,BOOL radial,double density,double 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     @try {
-        if ([self.style isEqual:@"stars"]) {
+        if ([self.style isEqual:@"galaxy"] || [self.style isEqual:@"nebula"]) {
+            BOOL galaxy=[self.style isEqual:@"galaxy"];
+            MRWRAddSpace(self.canvas,galaxy,self.density,self.size);
+            MRWRAddParticleDust(self.canvas,NO,self.density*(galaxy ? .67 : .95),self.size);
+        } else {
+            /* 3.2.55: 只保留 黑色星空/星云漫游/旋涡星系; 未知款式按黑色星空渲染 */
             MRWRAddParticleDust(self.canvas,NO,self.density,self.size);
             MRWRAddParticleDust(self.canvas,YES,self.density,self.size);
             [self populate:MRWRRay];
             [self populate:MRWRFlare];
-        } else if ([self.style isEqual:@"galaxy"] || [self.style isEqual:@"nebula"]) {
-            BOOL galaxy=[self.style isEqual:@"galaxy"];
-            MRWRAddSpace(self.canvas,galaxy,self.density,self.size);
-            MRWRAddParticleDust(self.canvas,NO,self.density*(galaxy ? .67 : .95),self.size);
-        } else if ([self.style isEqual:@"pastel"]) {
-            MRWRPastelCloud(self.canvas,MRWRPastel,self.density,self.size);
-        } else if ([self.style isEqual:@"dawn"]) {
-            MRWRPastelCloud(self.canvas,MRWRDawn,self.density,self.size);
-        } else if ([self.style isEqual:@"dusk"]) {
-            MRWRPastelCloud(self.canvas,MRWRDusk,self.density,self.size);
-        } else if ([self.style isEqual:@"gold"]) {
-            MRWRAddGold(self.canvas,self.density,self.size);
-        } else if ([self.style isEqual:@"rain"] || [self.style isEqual:@"planet"]) {
-            int kind=[self.style isEqual:@"rain"] ? MRWRWindowRain : MRWRSaturn;
-            MRWRAddScene(self.canvas,kind,self.density,self.size);
-        } else {
-            MRWRAddRain(self.canvas,self.density,self.size);
         }
     } @finally { [CATransaction commit]; }
     return self;
@@ -224,7 +210,6 @@ static void MRWRAddParticleDust(CALayer *host,BOOL radial,double density,double 
     [self.canvas removeFromSuperlayer];
     self.canvas=nil;
     [CATransaction commit];
-    MRWRSceneCacheClear();   /* 3.2.54: 释放解码后的背景图内存 */
 }
 - (void)dealloc { [self stop]; }
 @end

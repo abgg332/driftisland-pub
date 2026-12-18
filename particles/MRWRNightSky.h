@@ -10,7 +10,7 @@ typedef struct { double start,x,y,scale,turn; } MRWRTwinkle;
 enum { MRWRCycle=360, MRWRMainStreaks=9, MRWRMainStars=12, MRWRSkySteps=17 };
 // Keep big, widely spaced events at lower densities. Extra tracks after the
 // first nine are only used above 100%. Negative time wraps into the last beat.
-static const MRWRShootingStar MRWRTracks[]={
+static const MRWRShootingStar MRWRTracks[] __attribute__((unused))={
     {258,36,35,418,39,354,224,16.5,1.18,.51},
     {318,36,39,812,214,373,142,7.6,1.16,.51},
     {130,36,24,362,286,156,79,3.7,.78,.69},
@@ -26,7 +26,7 @@ static const MRWRShootingStar MRWRTracks[]={
     {229,15,14,376,65,81,33,.9,.74,.60},
     {293,17,17,651,334,89,51,1.2,.81,.63}
 };
-static const MRWRTwinkle MRWRLights[]={
+static const MRWRTwinkle MRWRLights[] __attribute__((unused))={
     {-34,614,177,1.16,.19},{46,210,309,1.03,-.61},{102,778,357,1.12,.65},
     {167,326,391,.90,-.45},{194,658,295,1.17,.61},{261,300,312,1.02,-.43},
     {287,173,126,1.06,-.55},{1,424,319,1.08,.32},{62,447,91,1.10,.05},

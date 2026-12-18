@@ -80,65 +80,6 @@ static void MRWRSkyLoop(CALayer *layer, double start,double duration,
     MRWRSetSkyRefreshRate(cycle);
     [layer addAnimation:cycle forKey:@"MRWRNightCycle"];
 }
-static void MRWRFlight(CALayer *host,MRWRShootingStar s,double size) {
-    double w=host.bounds.size.width,h=host.bounds.size.height;
-    double unit=fmin(w/850.,h/480.)*size*s.scale;
-    int tw=MRWRStripWidth(s),th=MRWRStripHeight(s);
-    NSMutableData *strip=[NSMutableData dataWithLength:(NSUInteger)(tw*th*4)];
-    if (!strip.mutableBytes) return;
-    MRWRStripPixels(s,size,(uint8_t *)strip.mutableBytes);
-    double width=s.dx*w/850.,height=th*h/(MRWRStripScale*480.);
-    CALayer *trail=MRWRSkyLayer(host,@"MRWRMeteorAfterglow",MRWRParticleBitmap(strip,tw,th),width,height);
-    trail.anchorPoint=CGPointMake(1,0);
-    trail.position=CGPointMake(s.x*w/850.,(s.y-MRWRStripPad)*h/480.);
-    CALayer *head=MRWRSkyLayer(host,@"MRWRMeteorHead",MRWRNightImage(MRWRComet),
-                              MRWRNightWidth(MRWRComet)*unit,MRWRNightHeight(MRWRComet)*unit);
-    head.anchorPoint=CGPointMake(.5-16./MRWRNightWidth(MRWRComet),.5);
-    trail.opacity=head.opacity=0;
-    NSMutableArray *times=[NSMutableArray array],*motion=[NSMutableArray array],*turn=[NSMutableArray array];
-    NSMutableArray *core=[NSMutableArray array],*fade=[NSMutableArray array];
-    NSMutableArray *portion=[NSMutableArray array],*bounds=[NSMutableArray array];
-    for(int i=0;i<=MRWRSkySteps+6;i++){
-        double age=i<MRWRSkySteps ? i*s.flight/(MRWRSkySteps-1.) :
-            i==MRWRSkySteps+6 ? MRWRCycle : s.flight+(i-MRWRSkySteps+1)*s.after/6.;
-        MRWRMeteorSample a=MRWRSampleMeteor(s,age,w,h);
-        [times addObject:@(age/MRWRCycle)];
-        [motion addObject:[NSValue valueWithCGPoint:CGPointMake(a.x,a.y)]];
-        [turn addObject:@(a.angle)];
-        [core addObject:@(a.head)];
-        [fade addObject:@(a.tail)];
-        // Matching the two rectangles reveals the trail without stretching.
-        double f=fmax(1./tw,a.p);
-        [portion addObject:[NSValue valueWithCGRect:CGRectMake(1.-f,0,f,1)]];
-        [bounds addObject:[NSValue valueWithCGRect:CGRectMake(0,0,f*width,height)]];
-    }
-    double start=(s.start-MRWRCycle)/60.,duration=MRWRCycle/60.;
-    MRWRSkyLoop(head,start,duration,times,@{@"position":motion,@"transform.rotation.z":turn,@"opacity":core});
-    MRWRSkyLoop(trail,start,duration,times,@{@"contentsRect":portion,@"bounds":bounds,@"opacity":fade});
-}
-static void MRWRAddRain(CALayer *host,double density,double size) {
-    double w=host.bounds.size.width,h=host.bounds.size.height;
-    double unit=fmin(w/850.,h/480.)*size;
-    NSMutableArray *times=[NSMutableArray array],*light=[NSMutableArray array],*growth=[NSMutableArray array];
-    for(int i=0;i<=12;i++){
-        double t=i/12.,a=MRWRTwinkleLight(t);
-        [times addObject:@(t*66./MRWRCycle)];
-        [light addObject:@(a)];
-        [growth addObject:@(.7+.3*a)];
-    }
-    [times addObject:@1]; [light addObject:@0]; [growth addObject:@.7];
-    for(unsigned i=0;i<MRWRRainLightCount(density);i++){
-        MRWRTwinkle s=MRWRLights[i];
-        double side=MRWRNightWidth(MRWRBloom)*unit*s.scale;
-        CALayer *star=MRWRSkyLayer(host,@"MRWRRainStar",MRWRNightImage(MRWRBloom),side,side);
-        star.opacity=0;
-        star.position=CGPointMake(s.x*w/850.,s.y*h/480.);
-        star.affineTransform=CGAffineTransformMakeRotation(s.turn);
-        MRWRSkyLoop(star,(s.start-MRWRCycle)/60.,MRWRCycle/60.,times,
-                    @{@"opacity":light,@"transform.scale":growth});
-    }
-    for (unsigned i=0;i<MRWRSkyCount(MRWRMainStreaks,density);i++) MRWRFlight(host,MRWRTracks[i],size);
-}
 static void MRWRAddSpace(CALayer *host,BOOL galaxy,double density,double size) {
     double w=host.bounds.size.width,h=host.bounds.size.height;
     double d=fmin(w,h*2.),extent=d*(.91+.09*size);

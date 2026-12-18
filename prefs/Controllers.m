@@ -887,6 +887,105 @@ static Class diStepSliderClass(void) {
     return NSClassFromString(@"PSSliderCell");
 }
 
+/* 3.2.55: 九宫格顶部「Custom made」立体 3D 标题 ——
+   6 层错位叠出厚度(侧面越深越暗), 正面用渐变遮罩做出高光/暗部,
+   整体带透视缓慢左右 3D 摆动 + 轻微上下悬浮, 非交互(点击由上方透明按钮接收)。 */
+@interface DI3DTitleView : UIView
+- (instancetype)initWithText:(NSString *)text fontSize:(CGFloat)size maxWidth:(CGFloat)maxW;
+@end
+
+@implementation DI3DTitleView {
+    UIView *_stage;
+}
+
+- (instancetype)initWithText:(NSString *)text fontSize:(CGFloat)size maxWidth:(CGFloat)maxW {
+    if (!(self = [super initWithFrame:CGRectZero])) return nil;
+    self.backgroundColor = [UIColor clearColor];
+    self.userInteractionEnabled = NO;
+    self.clipsToBounds = NO;
+
+    UIFont *font = [UIFont systemFontOfSize:size weight:UIFontWeightHeavy];
+    NSMutableParagraphStyle *ps = [NSMutableParagraphStyle new];
+    ps.alignment = NSTextAlignmentCenter;
+    NSDictionary *attrs = @{NSFontAttributeName: font, NSParagraphStyleAttributeName: ps};
+    CGSize sz = [text sizeWithAttributes:attrs];
+    while (ceil(sz.width) + 26.0 > maxW && size > 13.0) {
+        size -= 1.0;
+        font = [UIFont systemFontOfSize:size weight:UIFontWeightHeavy];
+        attrs = @{NSFontAttributeName: font, NSParagraphStyleAttributeName: ps};
+        sz = [text sizeWithAttributes:attrs];
+    }
+    CGFloat w = MIN(maxW, ceil(sz.width) + 26.0);
+    CGFloat h = ceil(sz.height) + 16.0;
+    self.frame = CGRectMake(0, 0, w, h);
+
+    _stage = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, h)];
+    _stage.backgroundColor = [UIColor clearColor];
+    _stage.userInteractionEnabled = NO;
+    _stage.layer.allowsGroupOpacity = NO;
+    [self addSubview:_stage];
+
+    /* 侧面厚度: 从最深一层往正面叠, 偏移逐层减小, 颜色逐层加深 */
+    NSInteger depth = 6;
+    for (NSInteger k = depth; k >= 1; k--) {
+        UILabel *side = [[UILabel alloc] initWithFrame:CGRectMake(0, k * 1.35, w, h)];
+        side.text = text;
+        side.font = font;
+        side.textAlignment = NSTextAlignmentCenter;
+        side.backgroundColor = [UIColor clearColor];
+        side.userInteractionEnabled = NO;
+        side.textColor = [UIColor colorWithRed:0.06 green:0.08 blue:0.17
+                                         alpha:0.16 + 0.13 * (CGFloat)(k - 1)];
+        [_stage addSubview:side];
+    }
+
+    /* 正面: 竖向渐变(浅蓝紫 → 深蓝紫) + 细高光, 用 label 图层做遮罩 */
+    UILabel *face = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, w, h)];
+    face.text = text;
+    face.font = font;
+    face.textAlignment = NSTextAlignmentCenter;
+    face.backgroundColor = [UIColor clearColor];
+    face.textColor = [UIColor blackColor];
+    face.layer.allowsEdgeAntialiasing = YES;
+
+    CAGradientLayer *grad = [CAGradientLayer layer];
+    grad.frame = face.bounds;
+    grad.startPoint = CGPointMake(0.5, 0.0);
+    grad.endPoint = CGPointMake(0.5, 1.0);
+    grad.colors = @[(id)[UIColor colorWithRed:0.58 green:0.65 blue:0.92 alpha:1.0].CGColor,
+                    (id)[UIColor colorWithRed:0.32 green:0.39 blue:0.72 alpha:1.0].CGColor,
+                    (id)[UIColor colorWithRed:0.13 green:0.16 blue:0.36 alpha:1.0].CGColor];
+    grad.locations = @[@0.0, @0.48, @1.0];
+    grad.mask = face.layer;
+    [_stage.layer addSublayer:grad];
+
+    /* 3D 摆动: 绕 Y 轴左右缓慢转动(带透视) + 上下轻浮 + 中央略放大 */
+    CATransform3D persp = CATransform3DIdentity;
+    persp.m34 = -1.0 / 380.0;
+    CATransform3D (^compose)(CGFloat, CGFloat, CGFloat) = ^CATransform3D(CGFloat rotY, CGFloat lift, CGFloat scale) {
+        CATransform3D t = CATransform3DConcat(persp, CATransform3DMakeRotation(rotY, 0, 1, 0));
+        t = CATransform3DConcat(t, CATransform3DMakeScale(scale, scale, 1.0));
+        return CATransform3DConcat(t, CATransform3DMakeTranslation(0, lift, 0));
+    };
+    CAKeyframeAnimation *sway = [CAKeyframeAnimation animationWithKeyPath:@"transform"];
+    sway.values = @[
+        [NSValue valueWithCATransform3D:compose(-0.24, -1.4, 1.00)],
+        [NSValue valueWithCATransform3D:compose(-0.11,  0.0, 1.03)],
+        [NSValue valueWithCATransform3D:compose( 0.00,  1.0, 1.05)],
+        [NSValue valueWithCATransform3D:compose( 0.11,  0.0, 1.03)],
+        [NSValue valueWithCATransform3D:compose( 0.24, -1.4, 1.00)],
+    ];
+    sway.keyTimes = @[@0.0, @0.25, @0.5, @0.75, @1.0];
+    sway.duration = 4.8;
+    sway.autoreverses = NO;
+    sway.repeatCount = HUGE_VALF;
+    sway.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    [_stage.layer addAnimation:sway forKey:@"di3dSway"];
+    return self;
+}
+
+@end
+
 @interface DIMaterialsController : PSListController
 - (NSInteger)matMode; /* 0=小岛 1=展开 2=录屏(2.9.13) */
 @end
@@ -1530,22 +1629,27 @@ static void diPrefsReloadCB(CFNotificationCenterRef center, void *observer, CFSt
     CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
     id v = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("starBgStyle"), (__bridge CFStringRef)kDomain));
     NSInteger s = [v respondsToSelector:@selector(integerValue)] ? [v integerValue] : 1;
-    /* 3.1.82: 删掉月球(原4)/流星雨(原5)/樱花(原7); 只在第一次读到旧数据时迁移一次 */
+    /* 3.1.82: 删掉月球(原4)/流星雨(原5)/樱花(原7); 只在第一次读到旧数据时迁移一次
+       3.2.55: 删掉粒子款式 9~15(图一那七款素材), 旧值落到 6(黑色星空), 范围 1~8 */
     id ver = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("starBgStyleV"), (__bridge CFStringRef)kDomain));
-    if (!ver || [ver integerValue] < 2) {
-        if (s == 6) s = 4;        /* 原萤火 -> 现4 */
-        else if (s == 8) s = 5;   /* 原光尘 -> 现5 */
-        else if (s == 4 || s == 5 || s == 7) s = 3;  /* 删掉的款 -> 星空闪烁 */
-        if (s < 1 || s > 15) s = 1;
+    NSInteger mv = ver ? [ver integerValue] : 0;
+    if (mv < 3) {
+        if (mv < 2) {
+            if (s == 6) s = 4;        /* 原萤火 -> 现4 */
+            else if (s == 8) s = 5;   /* 原光尘 -> 现5 */
+            else if (s == 4 || s == 5 || s == 7) s = 3;  /* 删掉的款 -> 星空闪烁 */
+        }
+        if (s > 8) s = 6;
+        if (s < 1) s = 1;
         CFPreferencesSetAppValue(CFSTR("starBgStyle"), (__bridge CFPropertyListRef)@(s), (__bridge CFStringRef)kDomain);
-        CFPreferencesSetAppValue(CFSTR("starBgStyleV"), (__bridge CFPropertyListRef)@2, (__bridge CFStringRef)kDomain);
+        CFPreferencesSetAppValue(CFSTR("starBgStyleV"), (__bridge CFPropertyListRef)@3, (__bridge CFStringRef)kDomain);
         CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
     }
-    return (s >= 1 && s <= 15) ? s : 1;
+    return (s >= 1 && s <= 8) ? s : 1;
 }
 - (void)applyStarStyle:(NSInteger)style {
     CFPreferencesSetAppValue(CFSTR("starBgStyle"), (__bridge CFPropertyListRef)@(style), (__bridge CFStringRef)kDomain);
-    CFPreferencesSetAppValue(CFSTR("starBgStyleV"), (__bridge CFPropertyListRef)@2, (__bridge CFStringRef)kDomain);
+    CFPreferencesSetAppValue(CFSTR("starBgStyleV"), (__bridge CFPropertyListRef)@3, (__bridge CFStringRef)kDomain);
     CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
     postReload();
     _specifiers = nil;
@@ -1556,10 +1660,10 @@ static void diPrefsReloadCB(CFNotificationCenterRef center, void *observer, CFSt
 - (void)onStarStyleThree:(PSSpecifier *)s { [self applyStarStyle:3]; }
 - (void)onStarStyleFour:(PSSpecifier *)s { [self applyStarStyle:4]; }
 - (void)onStarStyleFive:(PSSpecifier *)s { [self applyStarStyle:5]; }
-/* 3.2.54: 款式 6~15 粒子背景 */
+/* 3.2.54: 款式 6~8 粒子背景(3.2.55 起只保留三款) */
 - (void)onParticleStyle:(PSSpecifier *)s {
     NSInteger st = [[s propertyForKey:@"diParticleStyle"] integerValue];
-    if (st >= 6 && st <= 15) [self applyStarStyle:st];
+    if (st >= 6 && st <= 8) [self applyStarStyle:st];
 }
 
 - (PSSpecifier *)groupSpec:(NSString *)header footer:(NSString *)footer {
@@ -5348,39 +5452,37 @@ static void diBannerUpdateFlowRing(UIButton *btn, UIColor *accent, BOOL on) {
     card.layer.cornerCurve = kCACornerCurveContinuous;
     card.clipsToBounds = YES;
 
+    /* 3.2.55: 背景改用现有淡蓝→淡紫→淡粉配色, 做慢速流光 ——
+       渐变层做成两倍宽, 图案左右两半完全一致, 匀速横向缓慢平移, 循环无缝。 */
+    CGFloat cw0 = card.bounds.size.width;
     CAGradientLayer *gl = [CAGradientLayer layer];
-    gl.frame = card.bounds;
+    gl.frame = CGRectMake(0, 0, cw0 * 2.0, H);
     gl.cornerRadius = 22;
     gl.cornerCurve = kCACornerCurveContinuous;
-    gl.startPoint = CGPointMake(0.0, 0.2);
-    gl.endPoint = CGPointMake(1.0, 0.85);
-    gl.colors = @[(id)[UIColor colorWithRed:0.70 green:0.83 blue:0.99 alpha:1.0].CGColor,
-                  (id)[UIColor colorWithRed:0.81 green:0.77 blue:0.99 alpha:1.0].CGColor,
-                  (id)[UIColor colorWithRed:0.99 green:0.76 blue:0.89 alpha:1.0].CGColor];
+    gl.startPoint = CGPointMake(0.0, 0.10);
+    gl.endPoint = CGPointMake(1.0, 0.90);
+    gl.position = CGPointMake(cw0, H * 0.5);   /* 左半屏正好显示图案前半段(蓝→紫→粉→紫→蓝) */
+    gl.colors = @[
+        (id)[UIColor colorWithRed:0.70 green:0.83 blue:0.99 alpha:1.0].CGColor,
+        (id)[UIColor colorWithRed:0.81 green:0.77 blue:0.99 alpha:1.0].CGColor,
+        (id)[UIColor colorWithRed:0.99 green:0.76 blue:0.89 alpha:1.0].CGColor,
+        (id)[UIColor colorWithRed:0.81 green:0.77 blue:0.99 alpha:1.0].CGColor,
+        (id)[UIColor colorWithRed:0.70 green:0.83 blue:0.99 alpha:1.0].CGColor,
+        (id)[UIColor colorWithRed:0.81 green:0.77 blue:0.99 alpha:1.0].CGColor,
+        (id)[UIColor colorWithRed:0.99 green:0.76 blue:0.89 alpha:1.0].CGColor,
+        (id)[UIColor colorWithRed:0.81 green:0.77 blue:0.99 alpha:1.0].CGColor,
+        (id)[UIColor colorWithRed:0.70 green:0.83 blue:0.99 alpha:1.0].CGColor,
+    ];
+    gl.locations = @[@0.0, @0.125, @0.25, @0.375, @0.5, @0.625, @0.75, @0.875, @1.0];
     [card.layer addSublayer:gl];
 
-    /* 3.2.54: 淡色流光动态 —— 两条白色柔光带从左右对称反向缓慢扫过, 与页面浅色背景呼应 */
-    CGFloat cw0 = card.bounds.size.width;
-    for (int i = 0; i < 2; i++) {
-        CAGradientLayer *sheen = [CAGradientLayer layer];
-        sheen.frame = CGRectMake(0, 0, cw0 * 0.62, H);
-        sheen.colors = @[(id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
-                         (id)[UIColor colorWithWhite:1.0 alpha:0.30].CGColor,
-                         (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor];
-        sheen.locations = @[@0.0, @0.5, @1.0];
-        sheen.startPoint = CGPointMake(0.0, 0.25);
-        sheen.endPoint = CGPointMake(1.0, 0.75);
-        sheen.position = CGPointMake(cw0 * 0.5, H * 0.5);
-        [card.layer addSublayer:sheen];
-        CABasicAnimation *mv = [CABasicAnimation animationWithKeyPath:@"position.x"];
-        if (i == 0) { mv.fromValue = @(-cw0 * 0.36); mv.toValue = @(cw0 * 1.16); }
-        else        { mv.fromValue = @(cw0 * 1.16); mv.toValue = @(-cw0 * 0.36); }
-        mv.duration = i ? 8.2 : 7.0;
-        mv.autoreverses = YES;
-        mv.repeatCount = HUGE_VALF;
-        mv.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-        [sheen addAnimation:mv forKey:@"diBannerSheen"];
-    }
+    CABasicAnimation *flow = [CABasicAnimation animationWithKeyPath:@"position.x"];
+    flow.fromValue = @(cw0);
+    flow.toValue = @(0.0);
+    flow.duration = 15.0;
+    flow.repeatCount = HUGE_VALF;
+    flow.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
+    [gl addAnimation:flow forKey:@"diBannerFlow"];
 
     CGFloat cw = card.bounds.size.width;
     CGFloat btnW = 54.0, btnGap = 14.0, rightPad = 14.0;
@@ -5389,20 +5491,24 @@ static void diBannerUpdateFlowRing(UIButton *btn, UIColor *accent, BOOL on) {
     CGFloat textX = 14.0;
     CGFloat textW = MAX(100.0, ctl1X - textX - 10.0);
 
+    /* 3.2.55: 标题改为立体 3D 英文 + 动态(见 DI3DTitleView), 上面盖透明按钮接收点击 */
+    CGFloat titleH = 48.0;
+    DI3DTitleView *title3D = [[DI3DTitleView alloc] initWithText:@"Custom made" fontSize:25.0 maxWidth:textW - 8.0];
+    CGRect t3f = title3D.frame;
+    title3D.frame = CGRectMake(textX + (textW - t3f.size.width) / 2.0, 26.0 + (titleH - t3f.size.height) / 2.0,
+                               t3f.size.width, t3f.size.height);
+    [card addSubview:title3D];
+
     UIButton *title = [UIButton buttonWithType:UIButtonTypeCustom];
-    title.frame = CGRectMake(textX, 36, textW, 34);
-    [title setTitle:@"Custom made" forState:UIControlStateNormal];
-    [title setTitleColor:[UIColor colorWithRed:0.10 green:0.12 blue:0.18 alpha:1.0] forState:UIControlStateNormal];
-    title.titleLabel.font = [UIFont systemFontOfSize:23 weight:UIFontWeightBold];
-    title.titleLabel.adjustsFontSizeToFitWidth = YES;
-    title.titleLabel.minimumScaleFactor = 0.75;
-    title.contentHorizontalAlignment = UIControlContentHorizontalAlignmentCenter;
+    title.frame = CGRectMake(textX, 26, textW, titleH);
+    title.backgroundColor = [UIColor clearColor];
     [title addTarget:self action:@selector(diToggleGridMode:) forControlEvents:UIControlEventTouchUpInside];
+    title.accessibilityLabel = @"Custom made";
     title.accessibilityHint = @"点击切换布局";
     [card addSubview:title];
 
     UIButton *welcome = [UIButton buttonWithType:UIButtonTypeCustom];
-    welcome.frame = CGRectMake(textX, 74, textW, 24);
+    welcome.frame = CGRectMake(textX, 78, textW, 24);
     [welcome setTitle:[self diWelcomeText] forState:UIControlStateNormal];
     [welcome setTitleColor:[UIColor colorWithWhite:0.34 alpha:1.0] forState:UIControlStateNormal];
     welcome.titleLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightRegular];
@@ -5734,9 +5840,8 @@ static UIWindow *gEnhShadowWin = nil;
             DI_SUB([self buttonSpec:(cur==3 ? @"✓ 星空闪烁" : @"星空闪烁") action:@selector(onStarStyleThree:)]);
             DI_SUB([self buttonSpec:(cur==4 ? @"✓ 萤火微光" : @"萤火微光") action:@selector(onStarStyleFour:)]);
             DI_SUB([self buttonSpec:(cur==5 ? @"✓ 光尘流动" : @"光尘流动") action:@selector(onStarStyleFive:)]);
-            /* 3.2.54: 新增粒子背景 10 款(移植 Particles): 点按钮即切换 */
-            NSArray<NSString *> *pNames = @[@"黑色星空", @"星云漫游", @"旋涡星系", @"云霞渐变", @"青岚晨光",
-                                            @"紫绯暮色", @"雨夜车窗", @"熔金星雨", @"暮色星环", @"流星雨"];
+            /* 3.2.54: 新增粒子背景(移植 Particles); 3.2.55: 按用户要求删除云霞渐变~流星雨七款, 只留三款 */
+            NSArray<NSString *> *pNames = @[@"黑色星空", @"星云漫游", @"旋涡星系"];
             for (NSUInteger i = 0; i < pNames.count; i++) {
                 NSInteger st = (NSInteger)i + 6;
                 PSSpecifier *sp = [self buttonSpec:(cur==st ? [@"✓ " stringByAppendingString:pNames[i]] : pNames[i])
