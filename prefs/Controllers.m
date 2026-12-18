@@ -1020,6 +1020,7 @@ static Class diStepSliderClass(void) {
 - (void)diToggleGridMode:(id)sender;
 - (void)diApplyGridMode;
 - (void)diInstallListHeader;
+- (void)diInstallIconTitle;
 - (void)diRebuildGrid;
 - (void)diEditWelcomeTapped:(id)sender;
 - (void)diGridCardTap:(UIButton *)btn;
@@ -1092,13 +1093,38 @@ static void diPrefsReloadCB(CFNotificationCenterRef center, void *observer, CFSt
     diStep(@"[设置] DIPrefsController viewDidLoad (类=%@)", NSStringFromClass(self.class));
     [super viewDidLoad];
     if (!self.title.length) self.title = @"漂流岛";
+    /* 3.2.53: 导航栏标题由文字「漂流岛」改为插件图标; self.title 保留给子页面的返回按钮用 */
+    [self diInstallIconTitle];
     /* 3.1.90: 右上角不再放切换按钮 —— 布局切换改为点击页头「Custom made」文字（与参考视频一致）。 */
+}
+
+/* 3.2.53: 导航栏居中显示插件图标(而不是「漂流岛」文字) */
+- (void)diInstallIconTitle {
+    if (![self isMemberOfClass:[DIPrefsController class]]) return;
+    NSBundle *b = [NSBundle bundleForClass:self.class];
+    NSString *p = [b pathForResource:@"icon_hd" ofType:@"png"] ?: [b pathForResource:@"icon" ofType:@"png"];
+    UIImage *img = p ? [UIImage imageWithContentsOfFile:p] : nil;
+    if (!img) return;
+    UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(0, 0, 28.0, 28.0)];
+    iv.image = img;
+    iv.contentMode = UIViewContentModeScaleAspectFit;
+    iv.layer.cornerRadius = 7.0;
+    iv.layer.cornerCurve = kCACornerCurveContinuous;
+    iv.clipsToBounds = YES;
+    iv.backgroundColor = [UIColor systemBlueColor];
+    UIView *wrap = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 28.0, 28.0)];
+    wrap.backgroundColor = [UIColor clearColor];
+    wrap.accessibilityLabel = @"漂流岛";
+    wrap.isAccessibilityElement = YES;
+    [wrap addSubview:iv];
+    self.navigationItem.titleView = wrap;
 }
 
 /* 3.1.90: 根主页布局切换 —— 原版列表 / 九宫格卡片。返回主页时保持当前样式。 */
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     if (![self isMemberOfClass:[DIPrefsController class]]) return;
+    [self diInstallIconTitle];
     [self diApplyGridMode];
 }
 
@@ -1751,23 +1777,26 @@ static void diWriteColors(NSArray<NSString *> *colors) {
 
         /* ---- 2.6.29: 附加功能 —— 文字颜色 / 锁屏通知 / 专辑遮罩 统一进页 ---- */
         DI_ADD([self groupSpec:@"附加功能" footer:nil]);
+        /* 3.2.53: 功能入口按下述顺序重排(功能本身/子页/键值均未改动):
+           灵动背景 → 灵动通知 → 锁屏通知 → 专辑遮罩 → 频谱颜色 → 文字颜色 →
+           原生播放 → 控制中心 → 全局开关 → 组件隐藏 → 录屏功能 → 录屏轨迹 */
         DI_ADD([self pageSpec:@"灵动背景" cls:[DILingdongBackgroundPage class]]);   /* 3.1.88: DIPrefsController 子类走手动 push, 避免 linkSpec 自动实例化闪退 */
         DI_ADD([self notifyFXSpec:@"灵动通知"]);   /* 3.4: 通知特效 —— 内嵌原版 bundle, 气泡/倒计时/火焰/写轮眼 */
-        DI_ADD([self linkSpec:@"文字颜色" detail:[DITextStylePage class]]);
         DI_ADD([self linkSpec:@"锁屏通知" detail:[DILockScreenPage class]]);
         /* 2.8.22: "歌词岛"更名"专辑遮罩"(左侧专辑帧率 + 右侧音频帧率 + 专辑遮罩) */
         DI_ADD([self linkSpec:@"专辑遮罩" detail:[DILyricsIslandSettings class]]);
         DI_ADD([self linkSpec:@"频谱颜色" detail:[MRWRWaveformSettingsController class]]);
+        DI_ADD([self linkSpec:@"文字颜色" detail:[DITextStylePage class]]);
+        /* 2.9.75: 播放器入口 —— 内置原生播放器(控制中心播放器增强) */
+        DI_ADD([self linkSpec:@"原生播放" detail:[DIPlayerEntryPage class]]);
+        /* 2.8.41: 控制中心入口 */
+        DI_ADD([self linkSpec:@"控制中心" detail:[DICCSettings class]]);
+        /* 3.2.29: 全局开关 —— 内嵌骚强原版设置页 bundle, 点进去即原版完整界面 */
+        DI_ADD([self saoqiangSwitchSpec:@"全局开关"]);
+        /* 2.9.19: 组件隐藏 */
+        DI_ADD([self linkSpec:@"组件隐藏" detail:[DIWidgetHidePage class]]);
         DI_ADD([self linkSpec:@"录屏功能" detail:[DIRecordEyeXPage class]]);
         /* 3.2.48: 删除原「歌词位置」独立入口 —— 其功能已整段搬到「专辑遮罩」页下面 */
-        /* 2.8.41: 控制中心入口回归 */
-        DI_ADD([self linkSpec:@"控制中心" detail:[DICCSettings class]]);
-        /* 2.9.19: 组件隐藏 —— 按用户要求在「控制中心」下面新增入口 */
-        DI_ADD([self linkSpec:@"组件隐藏" detail:[DIWidgetHidePage class]]);
-        /* 2.9.75: 播放器入口 —— 组件隐藏下面同级(不在里面); 内置原生播放器(控制中心播放器增强) */
-        DI_ADD([self linkSpec:@"原生播放" detail:[DIPlayerEntryPage class]]);
-        /* 3.2.29: 全局开关 —— 原生播放后面, 内嵌骚强原版设置页 bundle, 点进去即原版完整界面 */
-        DI_ADD([self saoqiangSwitchSpec:@"全局开关"]);
         DI_ADD([self linkSpec:@"录屏轨迹" detail:[DIRecordingTrailEmbeddedPage314 class]]);
 
         DI_ADD([self groupSpec:@"工具" footer:@"视频素材目录: /var/mobile/灵动岛\n频谱帧率素材目录: /var/mobile/灵动岛/帧率素材"]);
@@ -1826,20 +1855,20 @@ static NSDictionary *diHomeRowIconInfo(NSString *name) {
     static NSArray *titles = nil, *icons = nil, *colors = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        /* 3.2.48: 三个数组同步删掉「歌词位置」(原第 9 项), 保持 title/icon/color 下标一一对应 */
-        titles = @[@"总开关", @"灵动背景", @"灵动通知", @"文字颜色", @"锁屏通知", @"专辑遮罩",
-                   @"频谱颜色", @"录屏功能", @"控制中心", @"组件隐藏", @"原生播放",
-                   @"全局开关", @"录屏轨迹", @"跳转素材目录", @"跳转帧率目录", @"日志开关"];
-        icons  = @[@"power", @"sparkles", @"bell.badge.fill", @"textformat", @"bell.fill", @"music.note",
-                   @"waveform", @"record.circle", @"switch.2", @"square.grid.2x2",
-                   @"play.circle.fill", @"switch.2", @"scribble.variable", @"folder.fill",
+        /* 3.2.53: 顺序同步为首页新排序(总开关置顶, 其余按 灵动背景…录屏轨迹),
+           title/icon/color 三者下标仍一一对应 */
+        titles = @[@"总开关", @"灵动背景", @"灵动通知", @"锁屏通知", @"专辑遮罩",
+                   @"频谱颜色", @"文字颜色", @"原生播放", @"控制中心", @"全局开关",
+                   @"组件隐藏", @"录屏功能", @"录屏轨迹", @"跳转素材目录", @"跳转帧率目录", @"日志开关"];
+        icons  = @[@"power", @"sparkles", @"bell.badge.fill", @"bell.fill", @"music.note",
+                   @"waveform", @"textformat", @"play.circle.fill", @"switch.2", @"switch.2",
+                   @"square.grid.2x2", @"record.circle", @"scribble.variable", @"folder.fill",
                    @"folder.badge.gearshape", @"doc.text.fill"];
-        colors = @[[UIColor systemBlueColor], [UIColor systemBlueColor], [UIColor systemPinkColor], [UIColor systemIndigoColor],
-                   [UIColor systemPinkColor], [UIColor systemPurpleColor], [UIColor systemOrangeColor],
-                   [UIColor systemGreenColor], [UIColor systemBlueColor],
-                   [UIColor systemPinkColor], [UIColor systemPurpleColor], [UIColor systemYellowColor],
-                   [UIColor systemOrangeColor], [UIColor systemGreenColor], [UIColor systemOrangeColor], [UIColor systemTealColor],
-                   [UIColor systemPurpleColor]];
+        colors = @[[UIColor systemBlueColor], [UIColor systemBlueColor], [UIColor systemPinkColor], [UIColor systemPinkColor],
+                   [UIColor systemPurpleColor], [UIColor systemOrangeColor], [UIColor systemIndigoColor],
+                   [UIColor systemPurpleColor], [UIColor systemBlueColor], [UIColor systemYellowColor],
+                   [UIColor systemPinkColor], [UIColor systemGreenColor], [UIColor systemOrangeColor],
+                   [UIColor systemGreenColor], [UIColor systemOrangeColor], [UIColor systemTealColor]];
     });
     if (![name isKindOfClass:NSString.class]) return nil;
     NSUInteger idx = [titles indexOfObject:name];
@@ -5049,32 +5078,24 @@ static void diOpenHomeBarPickWindow(void) {
 /* 3.2.3: 九宫格补齐「总开关 / 跳转 / 日志开关 / 版本号」——与原版列表功能一致。
    kind: page=跳转子页 / switch=开关(key,def) / action=按钮(action 方法名) */
 - (NSArray *)diGridItems {
-    NSArray *colors = @[[UIColor systemBlueColor], [UIColor systemIndigoColor], [UIColor systemPinkColor],
-                        [UIColor systemPurpleColor], [UIColor systemOrangeColor], [UIColor systemGreenColor],
-                        [UIColor systemTealColor], [UIColor systemBlueColor], [UIColor systemPinkColor],
-                        [UIColor systemPurpleColor], [UIColor systemOrangeColor], [UIColor systemGreenColor]];
+    /* 3.2.53: 按用户指定顺序重排(功能/图标/配色均原样跟着各自功能走):
+       灵动背景 → 灵动通知 → 锁屏通知 → 专辑遮罩 → 频谱颜色 → 文字颜色 →
+       原生播放 → 控制中心 → 全局开关 → 组件隐藏 → 录屏功能 → 录屏轨迹 */
     NSArray *raw = @[
-        @{@"title":@"灵动背景",   @"icon":@"sparkles",                  @"kind":@"page",   @"value":@"DILingdongBackgroundPage"},
-        @{@"title":@"灵动通知",   @"icon":@"bell.badge.fill",            @"kind":@"page",   @"value":@"o2DynamicRootListController"},
-        @{@"title":@"文字颜色",   @"icon":@"textformat",                @"kind":@"page",   @"value":@"DITextStylePage"},
-        @{@"title":@"锁屏通知",   @"icon":@"bell.fill",                 @"kind":@"page",   @"value":@"DILockScreenPage"},
-        @{@"title":@"专辑遮罩",   @"icon":@"music.note",                @"kind":@"page",   @"value":@"DILyricsIslandSettings"},
-        @{@"title":@"频谱颜色",   @"icon":@"waveform",                  @"kind":@"page",   @"value":@"MRWRWaveformSettingsController"},
-        @{@"title":@"录屏功能",   @"icon":@"record.circle",             @"kind":@"page",   @"value":@"DIRecordEyeXPage"},
-        /* 3.2.48: 删除「歌词位置」九宫格入口 —— 功能已并入「专辑遮罩」页 */
-        @{@"title":@"控制中心",   @"icon":@"switch.2",                  @"kind":@"page",   @"value":@"DICCSettings"},
-        @{@"title":@"组件隐藏",   @"icon":@"square.grid.2x2",           @"kind":@"page",   @"value":@"DIWidgetHidePage"},
-        @{@"title":@"原生播放",   @"icon":@"play.circle.fill",          @"kind":@"page",   @"value":@"DIPlayerEntryPage"},
-        @{@"title":@"全局开关",   @"icon":@"switch.2",                  @"kind":@"page",   @"value":@"DISaoqiangGlobalSwitchPage"},
-        @{@"title":@"录屏轨迹",   @"icon":@"scribble.variable",         @"kind":@"page",   @"value":@"DIRecordingTrailEmbeddedPage314"},
+        @{@"title":@"灵动背景",   @"icon":@"sparkles",          @"kind":@"page", @"value":@"DILingdongBackgroundPage",        @"color":[UIColor systemBlueColor]},
+        @{@"title":@"灵动通知",   @"icon":@"bell.badge.fill",    @"kind":@"page", @"value":@"o2DynamicRootListController",      @"color":[UIColor systemIndigoColor]},
+        @{@"title":@"锁屏通知",   @"icon":@"bell.fill",         @"kind":@"page", @"value":@"DILockScreenPage",                 @"color":[UIColor systemPurpleColor]},
+        @{@"title":@"专辑遮罩",   @"icon":@"music.note",        @"kind":@"page", @"value":@"DILyricsIslandSettings",           @"color":[UIColor systemOrangeColor]},
+        @{@"title":@"频谱颜色",   @"icon":@"waveform",          @"kind":@"page", @"value":@"MRWRWaveformSettingsController",   @"color":[UIColor systemGreenColor]},
+        @{@"title":@"文字颜色",   @"icon":@"textformat",        @"kind":@"page", @"value":@"DITextStylePage",                  @"color":[UIColor systemPinkColor]},
+        @{@"title":@"原生播放",   @"icon":@"play.circle.fill",  @"kind":@"page", @"value":@"DIPlayerEntryPage",                @"color":[UIColor systemPurpleColor]},
+        @{@"title":@"控制中心",   @"icon":@"switch.2",          @"kind":@"page", @"value":@"DICCSettings",                     @"color":[UIColor systemBlueColor]},
+        @{@"title":@"全局开关",   @"icon":@"switch.2",          @"kind":@"page", @"value":@"DISaoqiangGlobalSwitchPage",      @"color":[UIColor systemOrangeColor]},
+        @{@"title":@"组件隐藏",   @"icon":@"square.grid.2x2",   @"kind":@"page", @"value":@"DIWidgetHidePage",                 @"color":[UIColor systemPinkColor]},
+        @{@"title":@"录屏功能",   @"icon":@"record.circle",     @"kind":@"page", @"value":@"DIRecordEyeXPage",                 @"color":[UIColor systemTealColor]},
+        @{@"title":@"录屏轨迹",   @"icon":@"scribble.variable", @"kind":@"page", @"value":@"DIRecordingTrailEmbeddedPage314",  @"color":[UIColor systemGreenColor]},
     ];
-    NSMutableArray *out = [NSMutableArray array];
-    for (NSUInteger i = 0; i < raw.count; i++) {
-        NSMutableDictionary *d = [raw[i] mutableCopy];
-        d[@"color"] = colors[i % colors.count];
-        [out addObject:d];
-    }
-    return out;
+    return raw;
 }
 
 /* 3.1.90: 页头 —— 插件图标 + Custom made（点击切换布局）+ 欢迎语 */
