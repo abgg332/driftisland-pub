@@ -541,6 +541,28 @@
 			<string>0.5</string>
 		</dict>
 		<dict>
+			<key>PostNotification</key>
+			<string>xc.lzsxcl.dynamic.prefs.changed</string>
+			<key>cell</key>
+			<string>o2SliderCell</string>
+			<key>decimals</key>
+			<string>2</string>
+			<key>default</key>
+			<string>1.5</string>
+			<key>defaults</key>
+			<string>xc.lzsxcl.dynamic.prefs</string>
+			<key>key</key>
+			<string>FireDistanceRatio</string>
+			<key>label</key>
+			<string>喷射距离</string>
+			<key>max</key>
+			<string>3</string>
+			<key>min</key>
+			<string>0.5</string>
+			<key>subtitle</key>
+			<string>1.0 为原版，数值越大喷得越远。</string>
+		</dict>
+		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>

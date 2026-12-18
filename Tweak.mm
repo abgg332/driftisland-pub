@@ -8082,16 +8082,101 @@ static void diFireHookedLayout(id self, SEL _cmd) {
     if (gDIFireOrigLayout) gDIFireOrigLayout(self, _cmd);
     @try { diFireReorder((UIView *)self); } @catch (__unused NSException *e) {}
 }
+
+/* ===== 3.2.59: 天照「喷射距离」参数 =====
+   原版 O2POFireEffectView 在 setupFireEffect 里把粒子速度写死成 velocity=80 /
+   velocityRange=20 (寿命 2s), 所以火焰大概只能喷 160pt, 用户反馈偏短。
+   这里在它的 setupFireEffect 之后按偏好里的 FireDistanceRatio 等比放大
+   velocity / velocityRange, 距离随之变远; 偏好页 Root.plist 已加同名滑块。
+   1.0 = 原版距离, 默认 1.5 (比原版远一半), 可调 0.5~3.0。
+   设置改动时由 diFireReapplyAll 对现存火焰视图即时重算。 */
+static char kDIFireBaseVel, kDIFireBaseVelRange, kDIFireBaseLife;
+static void (*gDIFireOrigSetup)(id, SEL) = NULL;
+
+static double diFireDistanceFactor(void) {
+    CFPreferencesAppSynchronize(CFSTR("xc.lzsxcl.dynamic.prefs"));
+    id v = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("FireDistanceRatio"),
+                                                       CFSTR("xc.lzsxcl.dynamic.prefs")));
+    double f = 1.5;
+    if ([v respondsToSelector:@selector(doubleValue)]) f = [v doubleValue];
+    if (f <= 0.0) f = 1.0;
+    if (f < 0.3) f = 0.3;
+    if (f > 5.0) f = 5.0;
+    return f;
+}
+
+static void diFireApplyDistance(UIView *fire) {
+    if (!fire) return;
+    Class caEmitterLayerCls = NSClassFromString(@"CAEmitterLayer");
+    CAEmitterLayer *layer = nil;
+    @try {
+        Ivar iv = class_getInstanceVariable([fire class], "_fireEmitter");
+        if (iv) {
+            id obj = object_getIvar(fire, iv);
+            if ([obj isKindOfClass:caEmitterLayerCls]) layer = (CAEmitterLayer *)obj;
+        }
+        if (!layer) {
+            id obj = [fire valueForKey:@"fireEmitter"];
+            if ([obj isKindOfClass:caEmitterLayerCls]) layer = (CAEmitterLayer *)obj;
+        }
+    } @catch (__unused NSException *e) {}
+    if (!layer) return;
+    double f = diFireDistanceFactor();
+    for (id obj in layer.emitterCells) {
+        if (![obj isKindOfClass:NSClassFromString(@"CAEmitterCell")]) continue;
+        CAEmitterCell *cell = (CAEmitterCell *)obj;
+        NSNumber *bv = objc_getAssociatedObject(cell, &kDIFireBaseVel);
+        if (!bv) {
+            bv = @(cell.velocity);
+            objc_setAssociatedObject(cell, &kDIFireBaseVel, bv, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(cell, &kDIFireBaseVelRange, @(cell.velocityRange), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(cell, &kDIFireBaseLife, @(cell.lifetime), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        NSNumber *br = objc_getAssociatedObject(cell, &kDIFireBaseVelRange);
+        cell.velocity = (CGFloat)(bv.doubleValue * f);
+        cell.velocityRange = (CGFloat)((br ? br.doubleValue : cell.velocityRange) * f);
+    }
+}
+
+static void diFireHookedSetup(id self, SEL _cmd) {
+    if (gDIFireOrigSetup) gDIFireOrigSetup(self, _cmd);
+    @try { diFireApplyDistance((UIView *)self); } @catch (__unused NSException *e) {}
+}
+
+static void diFireScanView(UIView *v) {
+    if (!v) return;
+    if ([NSStringFromClass(v.class) isEqualToString:@"O2POFireEffectView"]) {
+        @try { diFireApplyDistance(v); } @catch (__unused NSException *e) {}
+        return;
+    }
+    for (UIView *s in v.subviews) diFireScanView(s);
+}
+
+static void diFireReapplyAll(void) {
+    @try {
+        for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
+            if (![sc isKindOfClass:UIWindowScene.class]) continue;
+            for (UIWindow *w in ((UIWindowScene *)sc).windows) diFireScanView(w);
+        }
+    } @catch (__unused NSException *e) {}
+}
+
 static void diFireInstallHooks(void) {
     static BOOL done;
     if (done) return;
     Class c = NSClassFromString(@"O2POFireEffectView");
     if (!c) return;
     SEL sel = @selector(layoutSubviews);
-    if (!class_getInstanceMethod(c, sel)) return;
-    MSHookMessageEx(c, sel, (IMP)diFireHookedLayout, (IMP *)&gDIFireOrigLayout);
+    if (!gDIFireOrigLayout && class_getInstanceMethod(c, sel)) {
+        MSHookMessageEx(c, sel, (IMP)diFireHookedLayout, (IMP *)&gDIFireOrigLayout);
+    }
+    SEL selSetup = NSSelectorFromString(@"setupFireEffect");
+    if (!gDIFireOrigSetup && class_getInstanceMethod(c, selSetup)) {
+        MSHookMessageEx(c, selSetup, (IMP)diFireHookedSetup, (IMP *)&gDIFireOrigSetup);
+    }
     done = YES;
-    RLog(@"[天照] hook 已装 (%@ orig=%@)", NSStringFromClass(c), gDIFireOrigLayout ? @"有" : @"无");
+    RLog(@"[天照] hook 已装 (%@ layout=%@ setup=%@)", NSStringFromClass(c),
+         gDIFireOrigLayout ? @"有" : @"无", gDIFireOrigSetup ? @"有" : @"无");
 }
 
 /* ===== hook SBSystemApertureContainerView: layoutSubviews + _updateKeyLineStyle + layoutSublayers ===== */
@@ -8345,7 +8430,10 @@ static void diTimerInstallHooks(void) {
 
 static void diTimerPrefsChanged(CFNotificationCenterRef c, void *obs, CFStringRef name,
                                 const void *obj, CFDictionaryRef info) {
-    dispatch_async(dispatch_get_main_queue(), ^{ @try { diTimerReapplyAll(); } @catch (...) {} });
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @try { diTimerReapplyAll(); } @catch (...) {}
+        @try { diFireReapplyAll(); } @catch (...) {}
+    });
 }
 
 static void attach(UIView *host) {
