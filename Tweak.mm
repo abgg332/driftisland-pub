@@ -10196,6 +10196,122 @@ static void diParticleBuild(UIView *host, NSInteger style) {
     diParticleCreate(host, style, b);
 }
 
+/* ===== 3.2.63: 彩色岛 —— 星空背景显示时, 在岛画布最底层铺一层可自定义三色的渐变底 =====
+   用户选定: 星空下方的彩色渐变底 + 三色(起/中/终) + 缓慢流光但极低功耗。
+   低功耗三条硬约束:
+     1) 单个 CAGradientLayer 一次建成, 只有颜色/开关签名变化才重建 colors 与动画;
+     2) 流光用 startPoint/endPoint 的 CAKeyframeAnimation —— Core Animation 在渲染进程
+        (backboardd)做 GPU 合成, 主线程零开销, 没有 CADisplayLink / 没有逐帧回调;
+     3) 偏好变化复用现有 0.6s 星空巡检(diStarGateApply)检测签名, 不新增任何定时器。
+   层级: 每次 layout 末尾把本层挪到 host.layer 的 index 0(最底), 星空粒子在其之上。 */
+static NSString *const kDIColorIslandName = @"DIColorIslandBg";
+static char kDIColorIslandSigKey;
+static void diStarContentViewsLayout(void);  /* 前向声明: refresh 里要触发一次 layout */
+
+static NSString *diCIPrefStr(CFStringRef key, NSString *def) {
+    id v = CFBridgingRelease(CFPreferencesCopyAppValue(key, (__bridge CFStringRef)kDomain));
+    return [v isKindOfClass:NSString.class] ? v : def;
+}
+static BOOL diCIPrefBool(CFStringRef key, BOOL def) {
+    id v = CFBridgingRelease(CFPreferencesCopyAppValue(key, (__bridge CFStringRef)kDomain));
+    return [v respondsToSelector:@selector(boolValue)] ? [v boolValue] : def;
+}
+/* 颜色/开关签名(含是否显示), gate 用它判断是否需要触发 layout */
+static NSString *diColorIslandSig(void) {
+    diStarPrefSync();
+    return [NSString stringWithFormat:@"%d|%d|%@",
+            diCIPrefBool(CFSTR("colorIslandOn"), YES),
+            diCIPrefBool(CFSTR("colorIslandFlow"), YES),
+            diCIPrefStr(CFSTR("colorIslandColors"), @"B5CCFF,C6A8FF,FFC6DE")];
+}
+static void diColorIslandRemoveFrom(CALayer *host) {
+    if (!host) return;
+    for (CALayer *sl in [host.sublayers copy])
+        if ([[sl name] isEqualToString:kDIColorIslandName]) [sl removeFromSuperlayer];
+}
+static void diColorIslandPurgeAll(void) {
+    diForEachWindow(^(UIWindow *w){ diColorIslandRemoveFrom(w.layer); });
+}
+static void diColorIslandApply(UIView *host, BOOL starOn) {
+    if (!host) return;
+    CALayer *hl = host.layer;
+    BOOL on = diCIPrefBool(CFSTR("colorIslandOn"), YES);
+    if (!starOn || !on) { diColorIslandRemoveFrom(hl); return; }
+    CGRect b = diZGDrawRect(host);
+    if (b.size.width < 20 || b.size.height < 12) return;
+    BOOL flow = diCIPrefBool(CFSTR("colorIslandFlow"), YES);
+    NSString *raw = diCIPrefStr(CFSTR("colorIslandColors"), @"B5CCFF,C6A8FF,FFC6DE");
+    NSString *sig = [NSString stringWithFormat:@"%d|%@", flow, raw];
+
+    CAGradientLayer *g = nil;
+    for (CALayer *sl in hl.sublayers)
+        if ([[sl name] isEqualToString:kDIColorIslandName] &&
+            [sl isKindOfClass:[CAGradientLayer class]]) { g = (CAGradientLayer *)sl; break; }
+    if (!g) {
+        g = [CAGradientLayer layer];
+        g.name = kDIColorIslandName;
+        g.masksToBounds = YES;
+    }
+    /* 几何跟随岛(收起胶囊/展开圆角), 禁止隐式动画避免展开时闪 */
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    g.frame = b;
+    g.cornerRadius = MIN(b.size.height * 0.5, 44.0);
+    [CATransaction commit];
+
+    /* 颜色与流光只在签名变化时重建(否则每次 layout 都会重置动画) */
+    NSString *last = objc_getAssociatedObject(g, &kDIColorIslandSigKey);
+    if (!last || ![last isEqualToString:sig]) {
+        /* 解析自定义三色; 不足三色用默认柔和色补齐, 超过三色取前三 */
+        NSArray<UIColor *> *pal = diColorList(raw);
+        UIColor *defA = [UIColor colorWithRed:0.71 green:0.80 blue:1.00 alpha:1.0];
+        UIColor *defB = [UIColor colorWithRed:0.78 green:0.66 blue:1.00 alpha:1.0];
+        UIColor *defC = [UIColor colorWithRed:1.00 green:0.78 blue:0.87 alpha:1.0];
+        UIColor *ca = pal.count > 0 ? pal[0] : defA;
+        UIColor *cb = pal.count > 1 ? pal[1] : defB;
+        UIColor *cc = pal.count > 2 ? pal[2] : defC;
+        [CATransaction begin]; [CATransaction setDisableActions:YES];
+        g.colors = @[(id)ca.CGColor, (id)cb.CGColor, (id)cc.CGColor];
+        g.locations = @[@0.0, @0.5, @1.0];
+        g.startPoint = CGPointMake(0.0, 0.5);
+        g.endPoint   = CGPointMake(1.0, 0.5);
+        [g removeAnimationForKey:@"diCIFlowS"];
+        [g removeAnimationForKey:@"diCIFlowE"];
+        if (flow) {
+            /* 16 秒一圈的缓慢流光, 24 段线性插值, GPU 合成、主线程零开销 */
+            const int N = 24;
+            NSMutableArray *sp = [NSMutableArray arrayWithCapacity:N + 1];
+            NSMutableArray *ep = [NSMutableArray arrayWithCapacity:N + 1];
+            for (int i = 0; i <= N; i++) {
+                double th = 2.0 * M_PI * (double)i / (double)N;
+                [sp addObject:[NSValue valueWithCGPoint:CGPointMake(0.5 + 0.5*cos(th), 0.5 + 0.5*sin(th))]];
+                [ep addObject:[NSValue valueWithCGPoint:CGPointMake(0.5 - 0.5*cos(th), 0.5 - 0.5*sin(th))]];
+            }
+            CAKeyframeAnimation *a1 = [CAKeyframeAnimation animationWithKeyPath:@"startPoint"];
+            a1.values = sp; a1.duration = 16.0; a1.repeatCount = HUGE_VALF;
+            CAKeyframeAnimation *a2 = [CAKeyframeAnimation animationWithKeyPath:@"endPoint"];
+            a2.values = ep; a2.duration = 16.0; a2.repeatCount = HUGE_VALF;
+            [g addAnimation:a1 forKey:@"diCIFlowS"];
+            [g addAnimation:a2 forKey:@"diCIFlowE"];
+        }
+        [CATransaction commit];
+        objc_setAssociatedObject(g, &kDIColorIslandSigKey, sig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    /* 永远压在最底: 不是 firstObject 就挪回 index 0(星空粒子在其之上) */
+    if (hl.sublayers.firstObject != g) {
+        [g removeFromSuperlayer];
+        [hl insertSublayer:g atIndex:0];
+    }
+}
+static NSString *gDIColorIslandSigLast = nil;
+static void diColorIslandRefreshAll(void) {
+    /* 由 0.6s 星空巡检调用: 签名变化才强制一次 layout 走 hook 更新颜色/开关 */
+    NSString *sig = diColorIslandSig();
+    if (![sig isEqualToString:gDIColorIslandSigLast]) {
+        gDIColorIslandSigLast = sig;
+        diStarContentViewsLayout();
+    }
+}
+
 /* hook _SBSystemApertureContainerViewContentView.layoutSubviews (原包同款挂载点) */
 static IMP gDIStarOrigLayout = NULL;
 static BOOL gDIStarHookInstalled = NO;
@@ -10215,6 +10331,8 @@ static void diStarHookedLayout(id self, SEL _cmd) {
         } else {
             diStarEmitterRemoveFrom(v.layer); diMeteorRemoveFrom(v.layer); diParticleRemoveFrom(v.layer);
         }
+        /* 3.2.63: 彩色岛渐变底, 最后处理确保插到 index 0(星空粒子之下) */
+        diColorIslandApply(v, on);
     } @catch (__unused NSException *e) {}
 }
 static void diStarHookInstall(void) {
@@ -10264,6 +10382,10 @@ static void diStarGateApply(void) {
        平时靠系统自己的 layout 触发 hook 重建(视图被换掉也一定会 layout)。 */
     if (on && style >= 2 && style <= 8) { if (changed) diStarContentViewsLayout(); }
     else { diStarEmitterPurgeAll(); diMeteorPurgeAll(); diParticlePurgeAll(); }
+    /* 3.2.63: 彩色岛跟随星空总开关; 签名变化(颜色/开关/流光)时触发一次 layout 更新。
+       款式1(清风岛星空)或其它关闭态由下面统一 purge。 */
+    diColorIslandRefreshAll();
+    if (!on) diColorIslandPurgeAll();
     if (changed || CACurrentMediaTime() - lastLog > 20) {
         RLog(@"[星空385] 星空开关=%d 款式=%ld (1吹散 2繁星 3~5逐光 6~8粒子背景), 命中=%d", on, (long)style, hits);
         lastOn = on; lastStyle = style; lastLog = CACurrentMediaTime();

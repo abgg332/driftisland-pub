@@ -5763,6 +5763,27 @@ static UIWindow *gEnhShadowWin = nil;
     }
 }
 
+/* 3.2.63: 彩色岛三色渐变取色盘 ——
+   prefKey 写单键 colorIslandColors(逗号分隔的 3 个 HEX), prefKeyB 留空走 joined 分支;
+   组件自带预设网格(点选即存)和自定义输入(起,中,终), 预览条实时画三色渐变。
+   SpringBoard 侧 0.6s 星空巡检会检测签名变化自动重建, 无需注销。 */
+static UIWindow *gColorIslandWin = nil;
+- (void)diOpenColorIslandColors:(PSSpecifier *)spec {
+    @try {
+        Class cls = NSClassFromString(@"DIColorPick");
+        if (!cls) { diStep(@"彩色岛配色: 组件缺失"); return; }
+        UIViewController *vc = [[cls alloc] initWithNibName:nil bundle:nil];
+        if ([vc respondsToSelector:@selector(setPrefKey:)])  [vc setValue:@"colorIslandColors" forKey:@"prefKey"];
+        if ([vc respondsToSelector:@selector(setPrefKeyB:)]) [vc setValue:@"" forKey:@"prefKeyB"];
+        UIWindow *w = nil;
+        diPushPanel(vc, @"彩色岛颜色", &w);
+        gColorIslandWin = w;
+        diStep(@"彩色岛配色: 面板已打开");
+    } @catch (NSException *e) {
+        diStep(@"彩色岛配色失败: %@", e.reason ?: @"未知");
+    }
+}
+
 - (NSArray *)specifiers {
     if (!_specifiers) {
         NSMutableArray *specs = [NSMutableArray array];
@@ -5771,6 +5792,10 @@ static UIWindow *gEnhShadowWin = nil;
         /* ---- 星空背景 ---- */
         DI_SUB([self groupSpec:@"星空背景" footer:@"点击款式切换，当前款打✓"]);
         DI_SUB([self switchSpec:@"星空背景显示" key:@"starBackgroundOn" def:@NO]);
+        /* 3.2.63: 彩色岛 —— 星空下方的三色渐变底, 缓慢流光, GPU 合成极低功耗 */
+        DI_SUB([self switchSpec:@"彩色岛渐变底" key:@"colorIslandOn" def:@YES]);
+        DI_SUB([self switchSpec:@"彩色岛缓慢流光" key:@"colorIslandFlow" def:@YES]);
+        DI_SUB([self buttonSpec:@"彩色岛颜色(起/中/终三色)" action:@selector(diOpenColorIslandColors:)]);
         {
             NSInteger cur = [self starStyleValue];
             DI_SUB([self buttonSpec:(cur==1 ? @"✓ 吹散星空" : @"吹散星空") action:@selector(onStarStyleOne:)]);
