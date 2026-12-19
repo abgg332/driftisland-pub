@@ -10208,6 +10208,22 @@ static NSString *const kDIColorIslandName = @"DIColorIslandBg";
 static char kDIColorIslandSigKey;
 static void diStarContentViewsLayout(void);  /* 前向声明: refresh 里要触发一次 layout */
 
+/* ===== 3.2.64: 彩色岛逐帧跟随岛(展开/收回一致) + 与星空彻底解耦 =====
+   收回"缩小一下"根因: 彩色岛 frame 只在 layoutSubviews 里用 host.bounds(模型值)设置,
+   而系统展开/收回跑的是 presentationLayer 插值, layoutSubviews 不在中间帧调用,
+   于是彩色岛先跳到目标小尺寸、再等岛跟上 -> "缩小一下再跟随"。
+   修复: 与视频层/边框同款 —— 智能 displayLink 逐帧读 superlayer.presentationLayer.bounds
+   贴合 frame/圆角; 动画期 60fps, 静止降到 30fps, 关闭或无 layer 时停 link。 */
+static NSHashTable *gCIIslandLayers = nil;   // weak: 所有彩色岛渐变 layer
+static NSInteger gCITickIdle = 0;
+static CADisplayLink *gCILink = nil;
+
+static CGRect diCIBounds(UIView *host) {
+    CALayer *pl = host.layer.presentationLayer;   // 动画中读实时插值, 避免跳到目标尺寸
+    if (pl && pl.bounds.size.width >= 20 && pl.bounds.size.height >= 12) return pl.bounds;
+    return diZGDrawRect(host);
+}
+
 static NSString *diCIPrefStr(CFStringRef key, NSString *def) {
     id v = CFBridgingRelease(CFPreferencesCopyAppValue(key, (__bridge CFStringRef)kDomain));
     return [v isKindOfClass:NSString.class] ? v : def;
@@ -10224,20 +10240,70 @@ static NSString *diColorIslandSig(void) {
             diCIPrefBool(CFSTR("colorIslandFlow"), YES),
             diCIPrefStr(CFSTR("colorIslandColors"), @"B5CCFF,C6A8FF,FFC6DE")];
 }
+
+static void diCITickAll(CADisplayLink *link) {
+    if (!gCIIslandLayers || gCIIslandLayers.count == 0) return;
+    BOOL changed = NO;
+    for (CAGradientLayer *g in [gCIIslandLayers allObjects]) {
+        CALayer *sl = g.superlayer;
+        if (!sl) continue;
+        CALayer *pl = sl.presentationLayer;
+        CGRect b = (pl && pl.bounds.size.width >= 20 && pl.bounds.size.height >= 12) ? pl.bounds : sl.bounds;
+        CGRect f = g.frame;
+        if (fabs(f.origin.x-b.origin.x)>0.3 || fabs(f.origin.y-b.origin.y)>0.3 ||
+            fabs(f.size.width-b.size.width)>0.3 || fabs(f.size.height-b.size.height)>0.3) {
+            [CATransaction begin]; [CATransaction setDisableActions:YES];
+            g.frame = b;
+            g.cornerRadius = MIN(b.size.height * 0.5, 44.0);
+            [CATransaction commit];
+            changed = YES;
+        }
+    }
+    if (changed) {
+        gCITickIdle = 0;
+        if (link.preferredFramesPerSecond != 60) link.preferredFramesPerSecond = 60;
+    } else if (++gCITickIdle > 45 && link.preferredFramesPerSecond != 30) {
+        link.preferredFramesPerSecond = 30;   /* 静止降频省电 */
+    }
+}
+@interface DIColorIslandTicker : NSObject
+- (void)onTick:(CADisplayLink *)l;
+@end
+@implementation DIColorIslandTicker
+- (void)onTick:(CADisplayLink *)l { diCITickAll(l); }
+@end
+static void diCIEnsureLink(void) {
+    BOOL on = diCIPrefBool(CFSTR("colorIslandOn"), YES);
+    BOOL has = gCIIslandLayers && gCIIslandLayers.count > 0;
+    if (!on || !has) {
+        if (gCILink) { [gCILink invalidate]; gCILink = nil; gCITickIdle = 0; }
+        return;
+    }
+    if (gCILink) return;
+    static DIColorIslandTicker *t; if (!t) t = [DIColorIslandTicker new];
+    gCILink = [CADisplayLink displayLinkWithTarget:t selector:@selector(onTick:)];
+    gCILink.preferredFramesPerSecond = 60;
+    [gCILink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+}
 static void diColorIslandRemoveFrom(CALayer *host) {
     if (!host) return;
-    for (CALayer *sl in [host.sublayers copy])
-        if ([[sl name] isEqualToString:kDIColorIslandName]) [sl removeFromSuperlayer];
+    for (CALayer *sl in [host.sublayers copy]) {
+        if ([[sl name] isEqualToString:kDIColorIslandName]) {
+            if (gCIIslandLayers) [gCIIslandLayers removeObject:sl];
+            [sl removeFromSuperlayer];
+        }
+    }
+    diCIEnsureLink();
 }
 static void diColorIslandPurgeAll(void) {
     diForEachWindow(^(UIWindow *w){ diColorIslandRemoveFrom(w.layer); });
 }
-static void diColorIslandApply(UIView *host, BOOL starOn) {
+static void diColorIslandApply(UIView *host) {
     if (!host) return;
     CALayer *hl = host.layer;
     BOOL on = diCIPrefBool(CFSTR("colorIslandOn"), YES);
-    if (!starOn || !on) { diColorIslandRemoveFrom(hl); return; }
-    CGRect b = diZGDrawRect(host);
+    if (!on) { diColorIslandRemoveFrom(hl); return; }
+    CGRect b = diCIBounds(host);
     if (b.size.width < 20 || b.size.height < 12) return;
     BOOL flow = diCIPrefBool(CFSTR("colorIslandFlow"), YES);
     NSString *raw = diCIPrefStr(CFSTR("colorIslandColors"), @"B5CCFF,C6A8FF,FFC6DE");
@@ -10252,6 +10318,9 @@ static void diColorIslandApply(UIView *host, BOOL starOn) {
         g.name = kDIColorIslandName;
         g.masksToBounds = YES;
     }
+    if (!gCIIslandLayers) gCIIslandLayers = [NSHashTable weakObjectsHashTable];
+    if (![gCIIslandLayers containsObject:g]) [gCIIslandLayers addObject:g];
+    diCIEnsureLink();
     /* 几何跟随岛(收起胶囊/展开圆角), 禁止隐式动画避免展开时闪 */
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     g.frame = b;
@@ -10308,6 +10377,7 @@ static void diColorIslandRefreshAll(void) {
     NSString *sig = diColorIslandSig();
     if (![sig isEqualToString:gDIColorIslandSigLast]) {
         gDIColorIslandSigLast = sig;
+        if (!diCIPrefBool(CFSTR("colorIslandOn"), YES)) diColorIslandPurgeAll();
         diStarContentViewsLayout();
     }
 }
@@ -10331,8 +10401,8 @@ static void diStarHookedLayout(id self, SEL _cmd) {
         } else {
             diStarEmitterRemoveFrom(v.layer); diMeteorRemoveFrom(v.layer); diParticleRemoveFrom(v.layer);
         }
-        /* 3.2.63: 彩色岛渐变底, 最后处理确保插到 index 0(星空粒子之下) */
-        diColorIslandApply(v, on);
+        /* 3.2.64: 彩色岛与星空独立, 最后处理确保插到 index 0(星空粒子之下) */
+        diColorIslandApply(v);
     } @catch (__unused NSException *e) {}
 }
 static void diStarHookInstall(void) {
@@ -10382,10 +10452,10 @@ static void diStarGateApply(void) {
        平时靠系统自己的 layout 触发 hook 重建(视图被换掉也一定会 layout)。 */
     if (on && style >= 2 && style <= 8) { if (changed) diStarContentViewsLayout(); }
     else { diStarEmitterPurgeAll(); diMeteorPurgeAll(); diParticlePurgeAll(); }
-    /* 3.2.63: 彩色岛跟随星空总开关; 签名变化(颜色/开关/流光)时触发一次 layout 更新。
-       款式1(清风岛星空)或其它关闭态由下面统一 purge。 */
+    /* 3.2.64: 彩色岛与星空彻底独立 —— 只受 colorIslandOn 控制, 不随星空开关 purge。
+       签名变化(颜色/开关/流光)时触发一次 layout 更新。 */
     diColorIslandRefreshAll();
-    if (!on) diColorIslandPurgeAll();
+    diCIEnsureLink();
     if (changed || CACurrentMediaTime() - lastLog > 20) {
         RLog(@"[星空385] 星空开关=%d 款式=%ld (1吹散 2繁星 3~5逐光 6~8粒子背景), 命中=%d", on, (long)style, hits);
         lastOn = on; lastStyle = style; lastLog = CACurrentMediaTime();

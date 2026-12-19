@@ -5792,10 +5792,6 @@ static UIWindow *gColorIslandWin = nil;
         /* ---- 星空背景 ---- */
         DI_SUB([self groupSpec:@"星空背景" footer:@"点击款式切换，当前款打✓"]);
         DI_SUB([self switchSpec:@"星空背景显示" key:@"starBackgroundOn" def:@NO]);
-        /* 3.2.63: 彩色岛 —— 星空下方的三色渐变底, 缓慢流光, GPU 合成极低功耗 */
-        DI_SUB([self switchSpec:@"彩色岛渐变底" key:@"colorIslandOn" def:@YES]);
-        DI_SUB([self switchSpec:@"彩色岛缓慢流光" key:@"colorIslandFlow" def:@YES]);
-        DI_SUB([self buttonSpec:@"彩色岛颜色(起/中/终三色)" action:@selector(diOpenColorIslandColors:)]);
         {
             NSInteger cur = [self starStyleValue];
             DI_SUB([self buttonSpec:(cur==1 ? @"✓ 吹散星空" : @"吹散星空") action:@selector(onStarStyleOne:)]);
@@ -5813,6 +5809,12 @@ static UIWindow *gColorIslandWin = nil;
                 DI_SUB(sp);
             }
         }
+
+        /* ---- 3.2.64: 彩色岛(独立组, 与星空背景分开显示) ---- */
+        DI_SUB([self groupSpec:@"彩色岛" footer:@"独立于星空背景，可单独开关；展开/收回逐帧跟随灵动岛"]);
+        DI_SUB([self switchSpec:@"彩色岛渐变底" key:@"colorIslandOn" def:@YES]);
+        DI_SUB([self switchSpec:@"彩色岛缓慢流光" key:@"colorIslandFlow" def:@YES]);
+        DI_SUB([self buttonSpec:@"彩色岛颜色(起/中/终三色)" action:@selector(diOpenColorIslandColors:)]);
 
         /* ---- 灵动岛增强(3.2.11): 渐变边框 + 边框流光 + 背部发光(仅音乐岛) ---- */
         DI_SUB([self groupSpec:@"灵动颜色" footer:@"边框/背部发光仅作用于灵动岛本体"]);
