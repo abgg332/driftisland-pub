@@ -1,0 +1,2 @@
+096da0564627d4f3c6d25ade15eefd5e0672217bc06acb53630d3f5ffa722c61  SaoqiangSwitchArt.dylib
+147c360ec7965c8705995a35f5e14eb4f7baec6ac24e912a31a4eb6c15e4ea04  SaoqiangSwitchArt.plist

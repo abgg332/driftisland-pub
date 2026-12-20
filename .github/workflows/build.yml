@@ -1,0 +1,159 @@
+name: Build DriftIsland
+
+on:
+  push:
+    branches: [feat/3.1.70-wave-colors, feat/3.1.74-qingfeng-star, feat/3.1.75-star-styles, feat/3.1.76-fix-star, feat/3.1.77-style-buttons, feat/3.1.78-meteor-sky, feat/3.1.79-layout-merge, feat/3.1.80-zhuguang-effects, feat/3.1.81-star-geometry, feat/3.1.82-star-5styles, feat/3.1.83-wave-shift, feat/3.1.84-shift-fix, feat/3.1.85-star-fit, feat/3.1.86-wavecolor-fix, feat/3.1.87-layout-rebuild, feat/3.1.88-lingdong-entry, feat/3.1.89-grid-layout, feat/3.1.90-header-grid, feat/3.1.91-list-icons, feat/3.1.92-glass-alert, feat/3.1.93-liquid-glass, feat/3.2-clean, feat/3.3-island-notify, feat/3.4-notify-fx, feat/3.2.1-notify-fx-fix, feat/3.2.2-notify-ui, feat/3.2.3-grid-tools, feat/3.2.4-no-entry, feat/3.2.5-grid-redesign, feat/3.2.6-banner-soft, feat/3.2.7-neumorphic-glow, feat/3.2.8-spin-ring, feat/3.2.9-backglow, feat/3.3.0-glow-dot, feat/3.3.1-glow-fix, feat/3.3.2-glow-crisp, feat/3.3.3-island-enhance, feat/3.4.0-border-fix, feat/3.5.0-mrshi-border, feat/3.6.0-flow-shadow, feat/3.2.11-enh-fix, feat/3.2.12-border-shadow, feat/3.2.13-enh-fix2, feat/3.2.14-enh3, feat/3.2.15-lyrics-border-shadow, feat/3.2.16-glow-lyric, feat/3.2.17-glowflow-fire, feat/3.2.18-shadow-overlay-flow-switch, feat/3.2.19-shadow-fire-picker, feat/3.2.20-shadow-sync-glowflow, feat/3.2.21-plist-fix, feat/3.2.22-gpu-glow-color-ring, feat/3.2.23-ui-tidy, feat/3.2.24-border-global-switch, feat/3.2.25-shadow-retract-waveflow, feat/3.2.26-global-switch, feat/3.2.27-saoqiang-switch, feat/3.2.28-remove-saoqiang-entry, feat/3.2.29-saoqiang-prefs-bundle, feat/3.2.30-saoqiang-customize, feat/3.2.31-saoqiang-crash-fix, feat/3.2.32-theme-remove, feat/3.2.32.1-merge-3225, feat/3.2.42-light-global-switch, feat/3.2.43-live-preview, feat/3.2.44-three-styles, feat/3.2.45-hd-redraw, feat/3.2.46-accurate-redraw, feat/3.2.47-restore-19-themes, feat/3.2.48-theme-preview-lyrics, feat/3.2.49-preview-label-expand-fps, feat/3.2.50-theme-thumb-wave-layout, feat/3.2.51-theme-thumb-right-align, feat/3.2.52-theme-menu-right-clean, feat/3.2.53-home-icon-reorder, feat/3.2.54-home-flow-particles, feat/3.2.55-clean-bg-3dtitle, feat/3.2.56-title-restyle-switch-default-off, feat/3.2.57-title-script-flow, feat/3.2.58-static-bg-black-title, feat/3.2.59-fire-distance, feat/3.2.61-picker-bg, feat/3.2.62-picker-sheet, feat/3.2.63-color-island, feat/3.2.64-ci-follow, feat/3.2.67-lyric-scatter, feat/3.2.68-lyric-fix, feat/3.2.69-lyric-chars, feat/3.2.70-lyric-exit, feat/3.2.71-lyric-polish, feat/3.2.72-lyric-opt, feat/3.2.73-lyric-frag, feat/3.2.74-color-expand, feat/3.2.75-color-fix, feat/3.2.76-wave17-bg, feat/3.2.77-wave17-bg2, feat/3.2.78-wave17-bg3, feat/3.2.79-wave17-bg4, feat/3.2.80-colorflow-fix, feat/3.2.81-revert-stability, feat/3.2.82-flow-expand]
+  workflow_dispatch:
+    inputs:
+      build-rootless:
+        description: 'Also build rootless (disabled for 3.1.66 test delivery)'
+        type: boolean
+        default: false
+        required: false
+
+permissions:
+  contents: read
+
+# 逐文件推送会触发一串 run。这里让它们排队(不互相取消), 保证有一个能跑完;
+# 注意 cancel-in-progress 必须为 false —— 设 true 时每个新 run 都会掐掉上一个,
+# 结果是"全都 cancelled, 一个产物都没有"(2.6.10 踩过的坑)。
+concurrency:
+  group: driftisland-3170-recording-two-slots
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # 2026-11-02 macOS 14 runner 退役, 期间处于 brownout(任务在启动前被撤销);
+    # 换 macos-15, 构建工具链(brew/theos/ldid)完全一致。
+    # macos-15 ARM64 持续排不上队; macos-15-intel 是官方 x86_64 runner, 同样能交叉
+    # 编译 iOS arm64/arm64e。但 brew 已无 macOS x86_64 bottle(ldid/dpkg 会卡死编译),
+    # 所以这里绕开 brew: 直接下载预编译 ldid, theos 用自带 dm.pl 打包(不需要 dpkg)。
+    runs-on: macos-15-intel
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Read version from control
+        run: echo "VERSION=$(awk '/^Version:/{print $2; exit}' control)" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        # brew 在 intel runner 上没有 ldid/xz/dpkg 的 bottle(会源码编译卡死), 直接下预编译 ldid。
+        # theos 新版用自带的 dm.pl 打包(deb.mk 默认), 不再需要 dpkg-deb。
+        timeout-minutes: 5
+        run: |
+          mkdir -p /usr/local/bin
+          curl -fL --retry 4 --retry-delay 3 --connect-timeout 30 -o /usr/local/bin/ldid \
+            "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus7/ldid_macosx_x86_64"
+          chmod +x /usr/local/bin/ldid
+          ls -l /usr/local/bin/ldid
+
+      - name: Install Theos (standard)
+        run: |
+          git clone --recursive https://github.com/theos/theos.git ~/theos
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+
+      - name: Install iPhoneOS SDK
+        run: |
+          mkdir -p "$THEOS/sdks"
+          # 2026-11: 上游 theos/sdks 的 release 频繁 504, 构建经常卡在这一步。
+          # 仓库自带的 sdk-cache release 作首选源, 上游只作兜底。
+          PRIMARY="https://github.com/abgg332/driftisland-pub/releases/download/sdk-cache/iPhoneOS16.5.sdk.tar.xz"
+          FALLBACK="https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz"
+          ok=0
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            for URL in "$PRIMARY" "$FALLBACK"; do
+              echo "== SDK 下载 第 $i 轮 $URL"
+              if curl -fL --retry 2 --retry-delay 4 --retry-all-errors --connect-timeout 30 -o /tmp/sdk.tar.xz "$URL" \
+                 && tar -tJf /tmp/sdk.tar.xz >/dev/null 2>&1; then
+                ok=1; break
+              fi
+              rm -f /tmp/sdk.tar.xz
+              sleep 8
+            done
+            [ "$ok" = "1" ] && break
+            sleep 20
+          done
+          if [ "$ok" != "1" ]; then echo "SDK 下载失败, 稍后重跑"; exit 1; fi
+          tar -xJf /tmp/sdk.tar.xz -C "$THEOS/sdks"
+          ls "$THEOS/sdks"
+      # Swift 目标(TVZPrefs/TouchViz)需要与 runner 工具链匹配的 SDK:
+      # iOS16.5 SDK 的 SwiftUI.swiftinterface 由 Swift 5.8 生成, Swift 6.x 解析不了;
+      # 软链 Xcode 自带 SDK 并通过 TVZ_SDK 变量让 touchviz 子项目使用它。
+      - name: Use Xcode iOS SDK for Swift targets
+        run: |
+          SDKPATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          SDKVER="$(xcrun --sdk iphoneos --show-sdk-version)"
+          ln -sfn "$SDKPATH" "$THEOS/sdks/iPhoneOS$SDKVER.sdk"
+          echo "TVZ_SDK=$SDKVER" >> "$GITHUB_ENV"
+          ls -l "$THEOS/sdks"
+
+      # 无根 rootless：arm64 + arm64e（多巴胺等无根越狱，装 /var/jb）
+      - name: Fetch Touch-Viz pinned framework
+        run: |
+          DEST="touchviz/TVZPrefs/Frameworks/SwiftUIIntrospect.xcframework/ios-arm64_arm64e/SwiftUIIntrospect.framework/SwiftUIIntrospect"
+          curl -fL --retry 5 --connect-timeout 30 --max-time 300 "https://raw.githubusercontent.com/owngoal-dev/Touch-Viz/435876b232bf2584d5d2535ffa22e94b736cf32d/TVZPrefs/Frameworks/SwiftUIIntrospect.xcframework/ios-arm64_arm64e/SwiftUIIntrospect.framework/SwiftUIIntrospect" -o "$DEST" || true
+          if [ "$(wc -c < "$DEST" 2>/dev/null | tr -d ' ')" != 8074856 ]; then
+            curl -fL --retry 5 --max-time 300 "https://raw.githubusercontent.com/owngoal-dev/Touch-Viz/435876b232bf2584d5d2535ffa22e94b736cf32d/TVZPrefs/Frameworks/SwiftUIIntrospect.xcframework/ios-arm64_arm64e/SwiftUIIntrospect.framework/SwiftUIIntrospect" -o "$DEST"
+          fi
+          test "$(wc -c < "$DEST" | tr -d ' ')" = 8074856
+
+      - name: Build rootless package
+        run: |
+          rm -rf .theos obj packages prefs/.theos helper/.theos
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless ARCHS="arm64 arm64e"
+          mv packages/*.deb "packages/DriftIsland-${VERSION}-无根rootless-arm64-arm64e.deb"
+
+      - name: Upload rootless package
+        uses: actions/upload-artifact@v4
+        with:
+          name: driftisland-rootless
+          path: packages/*.deb
+          if-no-files-found: error
+          retention-days: 30
+
+      # 隐根 roothide：arm64e（RootHide Bootstrap，原生编译免转换）
+      - name: Reinstall Theos (roothide fork)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          rm -rf ~/theos "$THEOS"
+          # install-theos 在 macOS 分支里会先跑 brew install ldid xz; intel runner 没有
+          # brew bottle 会卡死。等价做法是直接 clone roothide/theos(它本来就是
+          # git clone --recursive), SDK 在下面自行补齐。
+          git clone --recursive https://github.com/roothide/theos.git "$HOME/theos"
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          mkdir -p "$HOME/theos/sdks"
+          if [ ! -d "$HOME/theos/sdks/iPhoneOS16.5.sdk" ]; then
+            PRIMARY="https://github.com/abgg332/driftisland-pub/releases/download/sdk-cache/iPhoneOS16.5.sdk.tar.xz"
+            FALLBACK="https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz"
+            ok=0
+            for i in 1 2 3 4 5 6 7 8; do
+              for URL in "$PRIMARY" "$FALLBACK"; do
+                if curl -fL --retry 2 --retry-delay 4 --retry-all-errors --connect-timeout 30 -o /tmp/sdk2.tar.xz "$URL" \
+                   && tar -tJf /tmp/sdk2.tar.xz >/dev/null 2>&1; then ok=1; break; fi
+                rm -f /tmp/sdk2.tar.xz; sleep 8
+              done
+              [ "$ok" = "1" ] && break
+              sleep 15
+            done
+            [ "$ok" = "1" ] || { echo "roothide SDK 补齐失败"; exit 1; }
+            tar -xJf /tmp/sdk2.tar.xz -C "$HOME/theos/sdks"
+          fi
+          SDKPATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          SDKVER="$(xcrun --sdk iphoneos --show-sdk-version)"
+          ln -sfn "$SDKPATH" "$HOME/theos/sdks/iPhoneOS$SDKVER.sdk"
+          ls "$HOME/theos/sdks"
+
+      - name: Build roothide package
+        run: |
+          rm -rf .theos obj packages prefs/.theos helper/.theos
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide ARCHS=arm64e
+          mv packages/*.deb "packages/DriftIsland-${VERSION}-RootHide原生-arm64e.deb"
+
+      - name: Upload roothide package
+        uses: actions/upload-artifact@v4
+        with:
+          name: driftisland-roothide
+          path: packages/*.deb
+          if-no-files-found: error
+          retention-days: 30

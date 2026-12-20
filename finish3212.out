@@ -1,0 +1,12 @@
+watching 49574543613
+poll 0 status=queued
+poll 4 status=queued
+poll 8 status=queued
+poll 12 status=in_progress
+poll 16 status=in_progress
+poll 20 status=in_progress
+DONE status=completed conclusion=success
+artifacts: [('driftisland-roothide', 16899812973), ('driftisland-rootless', 16899243462)]
+saved /workspace/DriftIsland-3.2.12-RootHide原生-arm64e.deb 1854178
+saved /workspace/DriftIsland-3.2.12-无根rootless-arm64-arm64e.deb 2261096
+ALL DONE
