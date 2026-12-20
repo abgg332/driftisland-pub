@@ -10235,36 +10235,14 @@ static BOOL diCIPrefBool(CFStringRef key, BOOL def) {
     return [v respondsToSelector:@selector(boolValue)] ? [v boolValue] : def;
 }
 /* 颜色/开关签名, gate 用它判断是否需要触发 layout
-   3.2.82: 纳入"仅用展开"开关与 MRU 展开态 —— 开关一开/展开态一变就强制一次 layout,
-           让 diColorIslandApply 立刻挂上或撤掉彩色岛(原签名不含这两项, 展开态变化没人触发刷新)。
-           仅用展开关闭时 exp 恒为 NO, 平时不随展开态抖动, 不多触发 layout。 */
+   3.2.83: 纳入"仅用展开"开关, 开关一切换就触发一次 layout 走 apply。 */
 static NSString *diColorIslandSig(void) {
     diStarPrefSync();
-    BOOL onlyExp = diCIPrefBool(CFSTR("colorIslandOnlyExpand"), NO);
-    BOOL exp = onlyExp ? diMruSaysExpanded() : NO;
-    return [NSString stringWithFormat:@"%d|%d|%d|%d|%@",
+    return [NSString stringWithFormat:@"%d|%d|%d|%@",
             diCIPrefBool(CFSTR("colorIslandOn"), YES),
             diCIPrefBool(CFSTR("colorIslandFlow"), YES),
-            onlyExp, exp,
+            diCIPrefBool(CFSTR("colorIslandOnlyExpand"), NO),
             diCIPrefStr(CFSTR("colorIslandColors"), @"B5CCFF,C6A8FF,FFC6DE")];
-}
-
-/* 3.2.82: 流光高光带 —— 在逐帧跟随里同步几何, 但绝不 remove/re-add 动画。
-   旧版在 diColorIslandApply 每次 layout 时按 presentation 尺寸重设 streak.frame 并重播动画,
-   展开/收回期间 layout 频繁触发 → 动画被反复拉回起点 → 看起来"流光不动"。
-   这里只改 bounds 的几何(用 CATransaction 关隐式动画), 动画一旦建好持续自跑。 */
-static void diCIStreakSyncGeometry(CAGradientLayer *g, CGRect b) {
-    CALayer *st = nil;
-    for (CALayer *sl in g.sublayers)
-        if ([sl.name isEqualToString:@"DIColorIslandStreak"]) { st = sl; break; }
-    if (!st) return;
-    CGFloat bandW = MAX(b.size.width * 0.7, 40.0);
-    if (fabs(st.bounds.size.width - bandW) > 0.5 ||
-        fabs(st.bounds.size.height - b.size.height) > 0.5) {
-        [CATransaction begin]; [CATransaction setDisableActions:YES];
-        st.bounds = CGRectMake(0, 0, bandW, b.size.height);
-        [CATransaction commit];
-    }
 }
 
 static void diCITickAll(CADisplayLink *link) {
@@ -10286,8 +10264,6 @@ static void diCITickAll(CADisplayLink *link) {
             [CATransaction commit];
             changed = YES;
         }
-        /* 3.2.82: 高光带几何跟随岛, 但不碰动画(避免流光被重置成不动) */
-        diCIStreakSyncGeometry(g, b);
     }
     if (changed) {
         gCITickIdle = 0;
@@ -10333,11 +10309,18 @@ static void diColorIslandApply(UIView *host) {
     CALayer *hl = host.layer;
     BOOL on = diCIPrefBool(CFSTR("colorIslandOn"), YES);
     if (!on) { diColorIslandRemoveFrom(hl); return; }
-    /* 3.2.82: 仅用展开 —— 只在"音乐播放且岛展开"时显示彩色岛, 其它界面(小岛/锁屏/控制中心/通知)一律撤掉。
-       展开态用 MRU 亲口上报的 state.plist(有 1.5s 迟滞防闪), 不再用宿主尺寸猜 —— 这正是 3.2.76
-       那版"打开就展开也不显示"的根因: 展开态宿主 bounds 停在 198x55, 尺寸判据永远判不出展开。 */
+    /* 3.2.83: 仅用展开 —— 打开后只在"音乐播放且岛展开"时显示彩色岛,
+       小岛/锁屏/控制中心/通知等其它界面一律撤掉。
+       展开判据用宿主子树里的跨进程音频层(diFindAudioLayer, 高>300 的 CALayerHost 或大面积门户):
+       展开音乐岛才有, 后台播放的小岛没有 —— 这是最可靠的落地信号。
+       不用 diMruSaysExpanded: 它读 MRU state.plist, 后台播放时恒报 expanded=1(565 日志实锤), 判不出真实形态。 */
     BOOL onlyExpand = diCIPrefBool(CFSTR("colorIslandOnlyExpand"), NO);
-    if (onlyExpand && !diMruSaysExpanded()) { diColorIslandRemoveFrom(hl); return; }
+    if (onlyExpand) {
+        BOOL musicExpanded = (diFindAudioLayer(host) != nil);
+        static CFAbsoluteTime tLog; CFAbsoluteTime nowLog = CFAbsoluteTimeGetCurrent();
+        if (nowLog - tLog > 2.0) { tLog = nowLog; RLog(@"[彩色岛383] 仅用展开门控: 音乐展开=%d → %@", musicExpanded, musicExpanded ? @"显示" : @"撤掉"); }
+        if (!musicExpanded) { diColorIslandRemoveFrom(hl); return; }
+    }
     CGRect b = diCIBounds(host);
     if (b.size.width < 20 || b.size.height < 12) return;
     BOOL flow = diCIPrefBool(CFSTR("colorIslandFlow"), YES);
@@ -10385,13 +10368,10 @@ static void diColorIslandApply(UIView *host) {
         for (CALayer *sl in [g.sublayers copy])
             if ([sl.name isEqualToString:@"DIColorIslandStreak"]) [sl removeFromSuperlayer];
         if (flow) {
-            /* 3.2.82: 重做流光 —— 旧版 alpha 0.16(肉眼几乎看不见) + 每次 layout 重播动画(展开/收回时
-               被反复拉回起点, 看起来"不动")。新版: 高光 alpha 提到 0.34, 用 position.x 从岛左外侧
-               扫到右外侧, 动画只在这里建一次, 之后由 diCIStreakSyncGeometry 只同步 bounds、不碰动画。 */
             CAGradientLayer *st = [CAGradientLayer layer];
             st.name = @"DIColorIslandStreak";
             st.colors = @[(id)[UIColor colorWithWhite:1 alpha:0.0].CGColor,
-                          (id)[UIColor colorWithWhite:1 alpha:0.34].CGColor,
+                          (id)[UIColor colorWithWhite:1 alpha:0.16].CGColor,
                           (id)[UIColor colorWithWhite:1 alpha:0.0].CGColor];
             st.locations = @[@0.0, @0.5, @1.0];
             st.startPoint = CGPointMake(0, 0.5);
@@ -10402,7 +10382,7 @@ static void diColorIslandApply(UIView *host) {
             CABasicAnimation *mv = [CABasicAnimation animationWithKeyPath:@"position.x"];
             mv.fromValue = @(-g.bounds.size.width * 0.35);
             mv.toValue = @(g.bounds.size.width * 1.35);
-            mv.duration = 4.5;
+            mv.duration = 9.0;
             mv.repeatCount = HUGE_VALF;
             mv.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
             [st addAnimation:mv forKey:@"diCIStreakMove"];
@@ -10415,24 +10395,35 @@ static void diColorIslandApply(UIView *host) {
         [g removeFromSuperlayer];
         [hl insertSublayer:g atIndex:0];
     }
-    /* 3.2.82: 只同步高光带几何(bounds), 不再 remove/re-add 动画 —— 流光动画一旦建好持续自跑,
-       展开/收回期间 layout 频繁触发也不会把相位拉回起点。 */
-    diCIStreakSyncGeometry(g, b);
+    CALayer *streak = nil;
+    for (CALayer *sl in g.sublayers) if ([sl.name isEqualToString:@"DIColorIslandStreak"]) { streak = sl; break; }
+    if (streak && (fabs(streak.frame.size.width - MAX(b.size.width * 0.7, 40.0)) > 0.5 ||
+                   fabs(streak.frame.size.height - b.size.height) > 0.5)) {
+        [CATransaction begin]; [CATransaction setDisableActions:YES];
+        streak.frame = CGRectMake(streak.frame.origin.x, 0, MAX(b.size.width * 0.7, 40.0), b.size.height);
+        [CATransaction commit];
+        [streak removeAnimationForKey:@"diCIStreakMove"];
+        CABasicAnimation *mv = [CABasicAnimation animationWithKeyPath:@"position.x"];
+        mv.fromValue = @(-b.size.width * 0.35);
+        mv.toValue = @(b.size.width * 1.35);
+        mv.duration = 9.0;
+        mv.repeatCount = HUGE_VALF;
+        mv.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
+        [streak addAnimation:mv forKey:@"diCIStreakMove"];
+    }
 }
 static NSString *gDIColorIslandSigLast = nil;
 static void diColorIslandRefreshAll(void) {
-    /* 由 0.6s 星空巡检调用: 签名变化才强制一次 layout 走 hook 更新颜色/开关。
-       3.2.82: 签名已含 onlyExpand+展开态, 开关切换/展开态变化都会触发这里;
-       关总开关或开了"仅用展开"却不在展开态时, 主动 purge 一次确保立即撤干净。 */
+    /* 由 0.6s 星空巡检调用: 签名变化才强制一次 layout 走 hook 更新颜色/开关 */
     NSString *sig = diColorIslandSig();
     if (![sig isEqualToString:gDIColorIslandSigLast]) {
         gDIColorIslandSigLast = sig;
-        BOOL on = diCIPrefBool(CFSTR("colorIslandOn"), YES);
-        BOOL onlyExpand = diCIPrefBool(CFSTR("colorIslandOnlyExpand"), NO);
-        if (!on || (onlyExpand && !diMruSaysExpanded())) diColorIslandPurgeAll();
+        if (!diCIPrefBool(CFSTR("colorIslandOn"), YES)) diColorIslandPurgeAll();
         diStarContentViewsLayout();
-        RLog(@"[彩色岛382] 签名刷新 on=%d 流光=%d 仅用展开=%d 展开态=%d",
-             on, diCIPrefBool(CFSTR("colorIslandFlow"), YES), onlyExpand, diMruSaysExpanded());
+        RLog(@"[彩色岛383] 签名刷新 on=%d 流光=%d 仅用展开=%d",
+             diCIPrefBool(CFSTR("colorIslandOn"), YES),
+             diCIPrefBool(CFSTR("colorIslandFlow"), YES),
+             diCIPrefBool(CFSTR("colorIslandOnlyExpand"), NO));
     }
 }
 
