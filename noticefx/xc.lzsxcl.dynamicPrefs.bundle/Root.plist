@@ -600,6 +600,22 @@
 			<key>PostNotification</key>
 			<string>xc.lzsxcl.dynamic.prefs.changed</string>
 			<key>cell</key>
+			<string>o2SwitchCell</string>
+			<key>default</key>
+			<string>1</string>
+			<key>defaults</key>
+			<string>xc.lzsxcl.dynamic.prefs</string>
+			<key>key</key>
+			<string>LyricScatterIdle</string>
+			<key>label</key>
+			<string>空档粒子</string>
+			<key>subtitle</key>
+			<string>无歌词时显示氛围光点</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>xc.lzsxcl.dynamic.prefs.changed</string>
+			<key>cell</key>
 			<string>o2SliderCell</string>
 			<key>decimals</key>
 			<string>0</string>

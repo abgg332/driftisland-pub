@@ -81,6 +81,7 @@ static NSString *diLSLyricPath(void) {
 typedef struct {
     BOOL on;
     BOOL rotateOn;
+    BOOL idleOn;      /* 3.2.84: 空档期(无歌词/超时)环境粒子开关 */
     double speed;
     double scale;
     double life;
@@ -107,6 +108,7 @@ static void diLSPrefsReloadIfNeeded(BOOL force) {
     id v;
     v = diLSRawPref(@"LyricScatterOn");         gDILSP.on = v ? [v boolValue] : NO;
     v = diLSRawPref(@"LyricScatterRotate");     gDILSP.rotateOn = v ? [v boolValue] : NO;
+    v = diLSRawPref(@"LyricScatterIdle");       gDILSP.idleOn = v ? [v boolValue] : YES;
     v = diLSRawPref(@"LyricScatterSpeed");      gDILSP.speed = v ? [v doubleValue] : 90.0;
     v = diLSRawPref(@"LyricScatterSize");       gDILSP.scale = v ? [v doubleValue] : 0.55;
     v = diLSRawPref(@"LyricScatterLife");       gDILSP.life = v ? [v doubleValue] : 2.4;
@@ -861,6 +863,66 @@ static void diLSLaunchLine(UIWindow *win, CALayer *container, CGRect island, NSS
     }
 }
 
+/* 3.2.84 空档期环境粒子: 没有歌词/歌词超时时, 从岛周围缓慢飘散柔和光点,
+   填补没有歌词字的空档, 让显示连贯不生硬。功耗: 每1.4s一批2~3个, 生命约3s, 自然消失。 */
+static CFAbsoluteTime gDILSIdleLast = 0;
+static NSInteger gDILSIdleEpoch = 0;
+static void diLSIdleBurst(UIWindow *win, CALayer *container, CGRect island) {
+    if (!win || !container) return;
+    CFAbsoluteTime now = CACurrentMediaTime();
+    if (now - gDILSIdleLast < 1.4) return;        /* 限频省电 */
+    gDILSIdleLast = now;
+    NSInteger myEpoch = gDILSIdleEpoch;
+    int n = 2 + (int)arc4random_uniform(2);      /* 每批2~3个 */
+    UIColor *fixed = diColorFromHex(gDILSP.hex);
+    NSArray<UIColor *> *soft = @[
+        [UIColor colorWithRed:0.71 green:0.80 blue:1.00 alpha:1],
+        [UIColor colorWithRed:0.82 green:0.72 blue:1.00 alpha:1],
+        [UIColor colorWithRed:1.00 green:0.80 blue:0.88 alpha:1],
+        [UIColor colorWithRed:0.70 green:0.92 blue:0.85 alpha:1]];
+    for (int k = 0; k < n; k++) {
+        CGFloat sz = 3.0 + (CGFloat)arc4random_uniform(40) / 10.0;   /* 3~7pt 光点 */
+        UIColor *col = (gDILSP.colorMode == 1 && fixed) ? fixed : soft[arc4random_uniform(soft.count)];
+        CALayer *dot = [CALayer layer];
+        dot.bounds = CGRectMake(0, 0, sz, sz);
+        dot.cornerRadius = sz * 0.5;
+        dot.backgroundColor = col.CGColor;
+        dot.shadowColor = col.CGColor;
+        dot.shadowOpacity = 0.5;
+        dot.shadowRadius = sz * 0.8;
+        dot.opacity = 0;
+        dot.zPosition = 0.5;
+        CGFloat sx = island.origin.x - 12 + (island.size.width + 24) * ((CGFloat)arc4random_uniform(1000) / 1000.0);
+        CGFloat sy = CGRectGetMaxY(island) + 2 + 12 * ((CGFloat)arc4random_uniform(1000) / 1000.0);
+        dot.position = CGPointMake(sx, sy);
+        [container addSublayer:dot];
+        /* 缓慢向上/斜向飘散(氛围光点, 与歌词掉落区分), 淡入淡出 */
+        CGFloat dx = ((CGFloat)arc4random_uniform(2000) / 1000.0 - 1.0) * (island.size.width * 0.45 + 24);
+        CGFloat dy = -(38 + (CGFloat)arc4random_uniform(1000) / 1000.0 * 86);
+        double dur = 2.4 + 1.0 * (double)arc4random_uniform(1000) / 1000.0;
+        UIBezierPath *path = [UIBezierPath bezierPath];
+        [path moveToPoint:CGPointMake(sx, sy)];
+        [path addCurveToPoint:CGPointMake(sx + dx, sy + dy)
+                controlPoint1:CGPointMake(sx + dx * 0.25, sy - 18)
+                controlPoint2:CGPointMake(sx + dx * 0.75, sy + dy * 0.6)];
+        CAKeyframeAnimation *pos = [CAKeyframeAnimation animationWithKeyPath:@"position"];
+        pos.path = path.CGPath; pos.duration = dur;
+        pos.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+        pos.fillMode = kCAFillModeForwards; pos.removedOnCompletion = NO;
+        CAKeyframeAnimation *opa = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
+        opa.values = @[@0, @0.9, @0]; opa.keyTimes = @[@0, @0.28, @1]; opa.duration = dur;
+        @try {
+            [dot addAnimation:pos forKey:@"diLSIdlePos"];
+            [dot addAnimation:opa forKey:@"diLSIdleOpa"];
+        } @catch (__unused NSException *e) {}
+        __weak CALayer *wd = dot;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((dur + 0.15) * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (myEpoch == gDILSIdleEpoch) [wd removeFromSuperlayer];
+        });
+    }
+}
+
 static NSInteger diLSState = -1;       /* 0=关闭 1=无歌词 2=超时 3=运行 */
 static CFAbsoluteTime diLSLastSeen;    /* 最近一次看到有效歌词的时间 */
 static CFAbsoluteTime diLSLastEnsure;  /* 最近一次挂容器/置顶的时间 */
@@ -880,6 +942,7 @@ static void diLSTickNow(void) {
         }
         if (diLSLastText.length || diLSCurrentContainer) {
             diLSEpoch++;
+            gDILSIdleEpoch++;               /* 3.2.84: 作废空档期残留光点 */
             diLSLastText = nil;
             diLSCurrentContainer = nil;
             diLSCurrentWindow = nil;
@@ -908,6 +971,22 @@ static void diLSTickNow(void) {
             else diLSDiag(@"歌词超时(7秒无心跳), 已停止出新字, 旧字自然落完");
         }
         if (diLSLastSeen > 0 && now - diLSLastSeen > 3.5) diLSLastText = nil;
+        /* 3.2.84: 空档期(无歌词/超时)发氛围光点, 填补没有歌词字的空白。
+           容器按需挂载; 有歌词时(fresh)自然不再发, 旧光点寿命到自然消失。 */
+        if (gDILSP.idleOn) {
+            BOOL needEnsure = !diLSCurrentContainer || diLSCurrentContainer.superlayer == nil ||
+                              now - diLSLastEnsure > 3.0;
+            if (needEnsure) {
+                UIWindow *win = diLSTargetWindow();
+                if (win) {
+                    diLSCurrentWindow = win;
+                    diLSCurrentContainer = diLSEnsureContainer(win);
+                    diLSLastEnsure = now;
+                }
+            }
+            if (diLSCurrentContainer && diLSCurrentWindow)
+                diLSIdleBurst(diLSCurrentWindow, diLSCurrentContainer, diLSIslandRect(diLSCurrentWindow));
+        }
         return;
     }
 
