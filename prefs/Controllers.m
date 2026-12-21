@@ -5814,7 +5814,6 @@ static UIWindow *gColorIslandWin = nil;
         DI_SUB([self groupSpec:@"彩色岛" footer:@"独立于星空背景，可单独开关；展开/收回逐帧跟随灵动岛"]);
         DI_SUB([self switchSpec:@"渐变底色" key:@"colorIslandOn" def:@YES]);
         DI_SUB([self switchSpec:@"流光特效" key:@"colorIslandFlow" def:@YES]);
-        DI_SUB([self switchSpec:@"仅用展开" key:@"colorIslandOnlyExpand" def:@NO]);
         DI_SUB([self buttonSpec:@"彩色岛颜色" action:@selector(diOpenColorIslandColors:)]);
 
         /* ---- 灵动岛增强(3.2.11): 渐变边框 + 边框流光 + 背部发光(仅音乐岛) ---- */

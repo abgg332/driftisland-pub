@@ -10234,14 +10234,12 @@ static BOOL diCIPrefBool(CFStringRef key, BOOL def) {
     id v = CFBridgingRelease(CFPreferencesCopyAppValue(key, (__bridge CFStringRef)kDomain));
     return [v respondsToSelector:@selector(boolValue)] ? [v boolValue] : def;
 }
-/* 颜色/开关签名, gate 用它判断是否需要触发 layout
-   3.2.83: 纳入"仅用展开"开关, 开关一切换就触发一次 layout 走 apply。 */
+/* 颜色/开关签名(含是否显示), gate 用它判断是否需要触发 layout */
 static NSString *diColorIslandSig(void) {
     diStarPrefSync();
-    return [NSString stringWithFormat:@"%d|%d|%d|%@",
+    return [NSString stringWithFormat:@"%d|%d|%@",
             diCIPrefBool(CFSTR("colorIslandOn"), YES),
             diCIPrefBool(CFSTR("colorIslandFlow"), YES),
-            diCIPrefBool(CFSTR("colorIslandOnlyExpand"), NO),
             diCIPrefStr(CFSTR("colorIslandColors"), @"B5CCFF,C6A8FF,FFC6DE")];
 }
 
@@ -10254,13 +10252,11 @@ static void diCITickAll(CADisplayLink *link) {
         CALayer *pl = sl.presentationLayer;
         CGRect b = (pl && pl.bounds.size.width >= 20 && pl.bounds.size.height >= 12) ? pl.bounds : sl.bounds;
         CGRect f = g.frame;
-        if (fabs(f.origin.x-b.origin.x)>0.5 || fabs(f.origin.y-b.origin.y)>0.5 ||
-            fabs(f.size.width-b.size.width)>0.5 || fabs(f.size.height-b.size.height)>0.5) {
-            CGFloat r = MIN(b.size.height * 0.5, 44.0);
-            BOOL rChanged = fabs(g.cornerRadius - r) > 0.5;
+        if (fabs(f.origin.x-b.origin.x)>0.3 || fabs(f.origin.y-b.origin.y)>0.3 ||
+            fabs(f.size.width-b.size.width)>0.3 || fabs(f.size.height-b.size.height)>0.3) {
             [CATransaction begin]; [CATransaction setDisableActions:YES];
             g.frame = b;
-            if (rChanged) g.cornerRadius = r;  /* 圆角没变就不重设, 避免每帧触发圆角裁剪重绘 */
+            g.cornerRadius = MIN(b.size.height * 0.5, 44.0);
             [CATransaction commit];
             changed = YES;
         }
@@ -10311,27 +10307,6 @@ static void diColorIslandApply(UIView *host) {
     if (!on) { diColorIslandRemoveFrom(hl); return; }
     CGRect b = diCIBounds(host);
     if (b.size.width < 20 || b.size.height < 12) return;
-    /* 3.2.84: 仅用展开 —— 打开后只在"音乐播放且岛真正展开"时显示, 小岛/锁屏/控制中心/通知一律撤掉。
-       3.2.83 仅用 diFindAudioLayer 单判据: 后台播放的小岛(实测166x37)子树里也有音频门户 → 恒为真,
-       开关形同虚设(566 日志 23 条全"音乐展开=1→显示", 0 条撤掉, 实锤)。
-       改为几何窗口(展开音乐岛实测约407x202, 高100~300 且 宽250~500)锁定展开态,
-       再叠加音频层确认是音乐岛(排除视频展开岛/通话岛), 音频层判据 0.3s 限频省 CPU。 */
-    BOOL onlyExpand = diCIPrefBool(CFSTR("colorIslandOnlyExpand"), NO);
-    if (onlyExpand) {
-        BOOL expanded = b.size.height > 100 && b.size.height < 300
-                     && b.size.width > 250 && b.size.width < 500;
-        static CFAbsoluteTime tAudioGate; static BOOL cachedAudio = NO;
-        CFAbsoluteTime tg = CFAbsoluteTimeGetCurrent();
-        if (tg - tAudioGate > 0.3) { tAudioGate = tg; cachedAudio = (diFindAudioLayer(host) != nil); }
-        BOOL musicExpanded = expanded && cachedAudio;
-        static CFAbsoluteTime tLog; CFAbsoluteTime nowLog = tg;
-        if (nowLog - tLog > 2.0) {
-            tLog = nowLog;
-            RLog(@"[彩色岛384] 仅用展开门控: 宿主=%.0fx%.0f 展开=%d 音频=%d → %@",
-                 b.size.width, b.size.height, expanded, cachedAudio, musicExpanded ? @"显示" : @"撤掉");
-        }
-        if (!musicExpanded) { diColorIslandRemoveFrom(hl); return; }
-    }
     BOOL flow = diCIPrefBool(CFSTR("colorIslandFlow"), YES);
     NSString *raw = diCIPrefStr(CFSTR("colorIslandColors"), @"B5CCFF,C6A8FF,FFC6DE");
     NSString *sig = [NSString stringWithFormat:@"%d|%@", flow, raw];
@@ -10372,63 +10347,30 @@ static void diColorIslandApply(UIView *host) {
         g.endPoint   = CGPointMake(1.0, 0.5);
         [g removeAnimationForKey:@"diCIFlowS"];
         [g removeAnimationForKey:@"diCIFlowE"];
-        /* 3.2.84 流光重做(用户反馈"流光没了/断节"):
-           旧版两个毛病: ①高光带 alpha 仅0.16, 在彩色渐变上几乎看不见;
-           ②每次 layout 只要岛宽变一点就 remove+add 动画重播, 相位被拉回起点 → 断节。
-           新版: 高光带宽度/扫描跨度固定(不依赖会跳变的岛宽), alpha 提到0.32, 两条带错半个周期
-           保证任何时刻岛上都有高光, 动画一旦建好只靠 diCITickAll 跟随几何, 永不因尺寸变化重建。 */
-        for (CALayer *sl in [g.sublayers copy])
-            if ([sl.name hasPrefix:@"DIColorIslandStreak"]) [sl removeFromSuperlayer];
         if (flow) {
-            static const CGFloat kStreakW = 46.0;     /* 高光带宽度固定, 不随岛宽跳变 */
-            for (int i = 0; i < 2; i++) {
-                CAGradientLayer *st = [CAGradientLayer layer];
-                st.name = [NSString stringWithFormat:@"DIColorIslandStreak%d", i];
-                st.colors = @[(id)[UIColor colorWithWhite:1 alpha:0.0].CGColor,
-                              (id)[UIColor colorWithWhite:1 alpha:0.32].CGColor,
-                              (id)[UIColor colorWithWhite:1 alpha:0.0].CGColor];
-                st.locations = @[@0.0, @0.5, @1.0];
-                st.startPoint = CGPointMake(0, 0.5);
-                st.endPoint = CGPointMake(1, 0.5);
-                st.bounds = CGRectMake(0, 0, kStreakW, g.bounds.size.height);
-                st.position = CGPointMake(0, g.bounds.size.height * 0.5);
-                st.zPosition = 1.0;
-                [g addSublayer:st];
-                /* 扫描跨度固定用屏幕宽度级别, 覆盖小岛→展开→大卡所有形态;
-                   from 在左边界外一个带宽, to 在右边界外一个带宽, 位置按 g.frame(岛) 裁剪自然消失。
-                   用 "bounds 归一 + position 在父层坐标" 的平移, 相位只由时间决定, 与岛宽无关 → 连续不断节。 */
-                /* 固定扫描跨度: 从岛左边界外一个带宽 → 右边界外一个带宽。
-                   起点/终点用父层(g)的固定参考宽度, 不用会跳变的岛实时宽, 相位只由时间决定 → 连续。
-                   g.masksToBounds=YES, 带子扫出岛外的部分被裁掉, 视觉上就是高光扫过整条岛。 */
-                CABasicAnimation *mv = [CABasicAnimation animationWithKeyPath:@"position.x"];
-                mv.fromValue = @(-kStreakW);
-                mv.toValue   = @(560.0);   /* 覆盖到最大展开岛(约407)+余量, 固定不随岛宽变 */
-                mv.duration = 5.0;
-                mv.repeatCount = HUGE_VALF;
-                mv.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
-                mv.autoreverses = NO;
-                if (i == 1) mv.timeOffset = -2.5;   /* 第二条错半个周期 → 流光无缝 */
-                [st addAnimation:mv forKey:@"diCIStreakMove"];
+            /* 16 秒一圈的缓慢流光, 24 段线性插值, GPU 合成、主线程零开销 */
+            const int N = 24;
+            NSMutableArray *sp = [NSMutableArray arrayWithCapacity:N + 1];
+            NSMutableArray *ep = [NSMutableArray arrayWithCapacity:N + 1];
+            for (int i = 0; i <= N; i++) {
+                double th = 2.0 * M_PI * (double)i / (double)N;
+                [sp addObject:[NSValue valueWithCGPoint:CGPointMake(0.5 + 0.5*cos(th), 0.5 + 0.5*sin(th))]];
+                [ep addObject:[NSValue valueWithCGPoint:CGPointMake(0.5 - 0.5*cos(th), 0.5 - 0.5*sin(th))]];
             }
+            CAKeyframeAnimation *a1 = [CAKeyframeAnimation animationWithKeyPath:@"startPoint"];
+            a1.values = sp; a1.duration = 16.0; a1.repeatCount = HUGE_VALF;
+            CAKeyframeAnimation *a2 = [CAKeyframeAnimation animationWithKeyPath:@"endPoint"];
+            a2.values = ep; a2.duration = 16.0; a2.repeatCount = HUGE_VALF;
+            [g addAnimation:a1 forKey:@"diCIFlowS"];
+            [g addAnimation:a2 forKey:@"diCIFlowE"];
         }
         [CATransaction commit];
         objc_setAssociatedObject(g, &kDIColorIslandSigKey, sig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    /* 压在最底(星空粒子在其之上); 不在 index 0 才挪, 避免多余操作 */
+    /* 永远压在最底: 不是 firstObject 就挪回 index 0(星空粒子在其之上) */
     if (hl.sublayers.firstObject != g) {
         [g removeFromSuperlayer];
         [hl insertSublayer:g atIndex:0];
-    }
-    /* 3.2.84: 只同步高光带的高度/垂直中心, 绝不 remove/add position.x 动画 ——
-       动画相位只由时间决定, 岛宽/高怎么变都不断节。改 bounds 高度用关隐式动画避免闪烁。 */
-    for (CALayer *sl in g.sublayers) {
-        if (![sl.name hasPrefix:@"DIColorIslandStreak"]) continue;
-        if (fabs(sl.bounds.size.height - b.size.height) > 0.5) {
-            [CATransaction begin]; [CATransaction setDisableActions:YES];
-            sl.bounds = CGRectMake(0, 0, sl.bounds.size.width, b.size.height);
-            sl.position = CGPointMake(sl.position.x, b.size.height * 0.5);
-            [CATransaction commit];
-        }
     }
 }
 static NSString *gDIColorIslandSigLast = nil;
@@ -10439,10 +10381,6 @@ static void diColorIslandRefreshAll(void) {
         gDIColorIslandSigLast = sig;
         if (!diCIPrefBool(CFSTR("colorIslandOn"), YES)) diColorIslandPurgeAll();
         diStarContentViewsLayout();
-        RLog(@"[彩色岛384] 签名刷新 on=%d 流光=%d 仅用展开=%d",
-             diCIPrefBool(CFSTR("colorIslandOn"), YES),
-             diCIPrefBool(CFSTR("colorIslandFlow"), YES),
-             diCIPrefBool(CFSTR("colorIslandOnlyExpand"), NO));
     }
 }
 
