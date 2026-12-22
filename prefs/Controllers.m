@@ -1285,6 +1285,44 @@ static void diPrefsReloadCB(CFNotificationCenterRef center, void *observer, CFSt
     [self presentViewController:a animated:YES completion:nil];
 }
 
+/* 3.2.87: 灵动岛边框流光款式 0=经典跑马灯 1=头尾追 2=三光轮换 3=往返扫光 */
+static NSArray *diBorderFlowStyleNames(void) {
+    return @[@"经典跑马灯", @"头尾追", @"三光轮换", @"往返扫光"];
+}
+- (NSInteger)borderFlowStyleValue {
+    id v = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("diEnhBorderFlowStyle"), (__bridge CFStringRef)kDomain));
+    NSInteger i = [v respondsToSelector:@selector(integerValue)] ? [v integerValue] : 0;
+    if (i < 0 || i > 3) i = 0;
+    return i;
+}
+- (NSString *)borderFlowStyleTitle {
+    NSArray *n = diBorderFlowStyleNames();
+    NSInteger i = [self borderFlowStyleValue];
+    return [NSString stringWithFormat:@"流光款式（当前：%@）", i < (NSInteger)n.count ? n[i] : n[0]];
+}
+- (void)diPickBorderFlowStyle:(PSSpecifier *)spec {
+    NSInteger cur = [self borderFlowStyleValue];
+    NSArray *names = diBorderFlowStyleNames();
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"流光款式"
+        message:@"灵动岛边框流光的流动方式（需先开启「边框流光」）" preferredStyle:UIAlertControllerStyleActionSheet];
+    for (NSUInteger i = 0; i < names.count; i++) {
+        UIAlertAction *act = [UIAlertAction actionWithTitle:[names[i] stringByAppendingString:
+            (i == (NSUInteger)cur ? @" ✓" : @"")]
+            style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
+            CFPreferencesSetAppValue(CFSTR("diEnhBorderFlowStyle"), (__bridge CFPropertyListRef)(@((NSInteger)i)), (__bridge CFStringRef)kDomain);
+            CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
+            postReload();
+            _specifiers = nil; [self reloadSpecifiers];
+            [self toast:[NSString stringWithFormat:@"流光款式: %@", names[i]]];
+        }];
+        [a addAction:act];
+    }
+    [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    a.popoverPresentationController.sourceView = self.view;
+    a.popoverPresentationController.sourceRect = CGRectMake(self.view.bounds.size.width / 2, self.view.bounds.size.height / 2, 1, 1);
+    [self presentViewController:a animated:YES completion:nil];
+}
+
 - (NSString *)homeBarHideModeTitle {
     return [[self homeBarHideModeValue] isEqualToString:@"fade"] ? @"渐变隐藏" : @"完全隐藏";
 }
@@ -5845,6 +5883,7 @@ static UIWindow *gColorIslandWin = nil;
         DI_SUB([self buttonSpec:@"边框颜色" action:@selector(diOpenIslandFxColors:)]);
         DI_SUB([self stepSlider:@"边框粗细" key:@"diEnhBorderW" def:2 mn:0 mx:8]);
         DI_SUB([self switchSpec:@"边框流光" key:@"diEnhBorderFlow" def:@YES]);
+        DI_SUB([self buttonSpec:[self borderFlowStyleTitle] action:@selector(diPickBorderFlowStyle:)]);
         DI_SUB([self switchSpec:@"全局显示" key:@"diEnhBorderGlobal" def:@YES]);
         DI_SUB([self groupSpec:@"背部发光" footer:@"仅在音乐岛出现时于岛背后投出光晕；角度 0°=右 90°=下 180°=左 270°=上；发光流光关闭时使用边框主色"]);
         DI_SUB([self switchSpec:@"背部发光" key:@"diEnhShadowOn" def:@NO]);
