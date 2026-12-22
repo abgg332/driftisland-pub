@@ -4348,6 +4348,19 @@ static NSArray *diHomeBarPresets(void) {
     ];
 }
 
+/* 3.2.86: 极光天空配色 —— 仅彩色岛颜色面板追加, 不影响发光/边框取色盘。
+   极光典型色: 翠绿/青蓝/紫罗兰/品红, 三色柔和过渡。 */
+static NSArray *diAuroraPresets(void) {
+    return @[
+        @{@"name": @"极光翠绿",   @"c": @[@"4AFFB0", @"2EE6C8", @"1AA8FF"]},
+        @{@"name": @"极光紫夜",   @"c": @[@"B06CFF", @"7B5CFF", @"4A8CFF"]},
+        @{@"name": @"极光粉绿",   @"c": @[@"FF7BD5", @"9B6CFF", @"4AFFD0"]},
+        @{@"name": @"极光青穹",   @"c": @[@"3CFFD8", @"3CA8FF", @"7B5CFF"]},
+        @{@"name": @"极光经典",   @"c": @[@"00FFA3", @"3FD9FF", @"A46CFF"]},
+        @{@"name": @"极光暮光",   @"c": @[@"FF6FB5", @"8A6CFF", @"3CFFE0"]},
+    ];
+}
+
 /* ===== 2.8.37: 通用配色面板(发光颜色/边框颜色共用) =====
    306 实证: 2.8.36 版"点预设只改输入框文字、不即时应用、无预览",
    用户感知就是"切换无效"; 自定义框在顶部也被忽略。本版重做交互:
@@ -4364,6 +4377,8 @@ static NSArray *diHomeBarPresets(void) {
 /* 3.0.56: 该颜色属于哪个"模式"键。应用自定义色时如果模式还是"跟随专辑",
    自动切到"固定颜色" —— 否则自定义色写了也看不见(用户说的"自定义没用")。 */
 @property (nonatomic, copy) NSString *modeKey;
+/* 3.2.86: 彩色岛颜色面板标记 —— 为真时在预设网格前追加极光天空配色 */
+@property (nonatomic, assign) BOOL isColorIsland;
 @end
 @implementation DIColorPick {
     UIScrollView *_scroll;
@@ -4399,6 +4414,12 @@ static NSArray *diHomeBarPresets(void) {
 
     /* ② 预设网格: 三列卡片, 点一下即时保存并应用 */
     NSArray *presets = diHomeBarPresets();
+    /* 3.2.86: 彩色岛面板在前面追加极光天空配色 */
+    if (self.isColorIsland) {
+        NSMutableArray *merged = [NSMutableArray arrayWithArray:diAuroraPresets()];
+        [merged addObjectsFromArray:presets];
+        presets = merged;
+    }
     CGFloat bw = (W - 40 - 8 * 2) / 3.0;
     CGFloat cardH = bw * 0.72 + 8 + 30;
     CGFloat y = 84;
@@ -5775,6 +5796,8 @@ static UIWindow *gColorIslandWin = nil;
         UIViewController *vc = [[cls alloc] initWithNibName:nil bundle:nil];
         if ([vc respondsToSelector:@selector(setPrefKey:)])  [vc setValue:@"colorIslandColors" forKey:@"prefKey"];
         if ([vc respondsToSelector:@selector(setPrefKeyB:)]) [vc setValue:@"" forKey:@"prefKeyB"];
+        /* 3.2.86: 标记彩色岛面板, 预设网格追加极光天空配色 */
+        if ([vc respondsToSelector:@selector(setIsColorIsland:)]) [vc setValue:@YES forKey:@"isColorIsland"];
         UIWindow *w = nil;
         diPushPanel(vc, @"彩色岛颜色", &w);
         gColorIslandWin = w;
