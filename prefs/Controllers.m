@@ -1285,14 +1285,14 @@ static void diPrefsReloadCB(CFNotificationCenterRef center, void *observer, CFSt
     [self presentViewController:a animated:YES completion:nil];
 }
 
-/* 3.2.87: 灵动岛边框流光款式 0=经典跑马灯 1=头尾追 2=三光轮换 3=往返扫光 */
+/* 3.2.87: 灵动岛边框流光款式 0=经典流光 1=断点跑马灯 2=双尾追光 3=双色断块 4=往返断点 */
 static NSArray *diBorderFlowStyleNames(void) {
-    return @[@"经典跑马灯", @"头尾追", @"三光轮换", @"往返扫光"];
+    return @[@"经典流光", @"断点跑马灯", @"双尾追光", @"双色断块", @"往返断点"];
 }
 - (NSInteger)borderFlowStyleValue {
     id v = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("diEnhBorderFlowStyle"), (__bridge CFStringRef)kDomain));
     NSInteger i = [v respondsToSelector:@selector(integerValue)] ? [v integerValue] : 0;
-    if (i < 0 || i > 3) i = 0;
+    if (i < 0 || i > 4) i = 0;
     return i;
 }
 - (NSString *)borderFlowStyleTitle {

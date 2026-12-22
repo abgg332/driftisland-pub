@@ -550,7 +550,7 @@ static char kBdSig;   /* 2.8.36: 边框色表签名, 呼吸动画只在色表变
 /* 3.2.12: 灵动岛增强 —— 跟随岛形的渐变边框(双色) + 背部发光(仅音乐岛, 角度/距离/强度可调) */
 static BOOL diEnhBorderOn;
 static BOOL diEnhBorderFlowOn = YES;   /* 3.2.18: 边框流光开关(默认开) */
-/* 3.2.87: 边框流光款式 0=经典跑马灯 1=头尾追 2=三光轮换 3=往返扫光 */
+/* 3.2.87: 边框流光款式 0=经典流光 1=断点跑马灯 2=双尾追光 3=双色断块 4=往返断点 */
 static int diEnhBorderFlowStyle = 0;
 static BOOL diEnhShadowFlow = NO;      /* 3.2.20: 发光流光开关(复用边框渐变色) */
 static BOOL diEnhBorderGlobal = YES;   /* 3.2.24: 边框全局显示开关(关=仅播放歌曲时显示) */
@@ -1387,7 +1387,7 @@ static void refreshPrefs(void) {
     diEnhBorderFlowOn = pBool(@"diEnhBorderFlow", YES);
     diEnhBorderFlowStyle = (int)pInt(@"diEnhBorderFlowStyle", 0);
     if (diEnhBorderFlowStyle < 0) diEnhBorderFlowStyle = 0;
-    if (diEnhBorderFlowStyle > 3) diEnhBorderFlowStyle = 3;
+    if (diEnhBorderFlowStyle > 4) diEnhBorderFlowStyle = 4;
     diEnhShadowFlow = pBool(@"diEnhShadowFlow", NO);
     diEnhBorderGlobal = pBool(@"diEnhBorderGlobal", YES);
     diEnhBorderW = pDouble(@"diEnhBorderW", 2.0);
@@ -7208,6 +7208,71 @@ static char kDIEnhShadowOrigKey;
 static char kDIEnhShadowPathSigKey;
 static char kDIEnhBorderPresSigKey;
 
+/* 3.2.87: 流光款式的 conic 色表。断点/断块款式用「全透明色」做间隔,
+   让描边在间隔处断开, 形成沿边框流动的线段/彗尾, 而不是一整条连续高光。 */
+static void diEnhFlowPalette(int style, UIColor *ca, UIColor *cb, UIColor *hl,
+                             NSArray **outColors, NSArray **outLocs) {
+    NSMutableArray *cs = [NSMutableArray array];
+    NSMutableArray *ls = [NSMutableArray array];
+    void (^add)(UIColor *, CGFloat) = ^(UIColor *c, CGFloat l) {
+        [cs addObject:(id)c.CGColor];
+        [ls addObject:@(l)];
+    };
+    UIColor *gap = [cb colorWithAlphaComponent:0.0];
+    if (style == 1) {
+        /* 断点跑马灯: 4 段渐变虚线(每段 ca→cb), 段间透明断开 */
+        for (int k = 0; k < 4; k++) {
+            CGFloat b = k * 0.25;
+            add([ca colorWithAlphaComponent:0.0], b + 0.0);
+            add(ca, b + 0.03);
+            add(cb, b + 0.185);
+            add(gap, b + 0.215);
+        }
+        add(gap, 1.0);
+    } else if (style == 2) {
+        /* 双尾追光: 2 条彗尾相对 180°(左右两端对称), 尾淡头亮, 中间断开 */
+        add(gap, 0.0);
+        for (int k = 0; k < 2; k++) {
+            CGFloat b = k * 0.5;
+            add([hl colorWithAlphaComponent:0.0], b + 0.03);
+            add(hl, b + 0.40);
+            add([hl colorWithAlphaComponent:0.0], b + 0.44);
+        }
+        add(gap, 1.0);
+    } else if (style == 3) {
+        /* 双色断块: 4 段纯色短条 ca/cb 交替, 段间断开 */
+        add(gap, 0.0);
+        for (int k = 0; k < 4; k++) {
+            CGFloat b = k * 0.25;
+            UIColor *c = (k % 2 == 0) ? ca : cb;
+            add(c, b + 0.02);
+            add(c, b + 0.19);
+            add(gap, b + 0.215);
+        }
+        add(gap, 1.0);
+    } else if (style == 4) {
+        /* 往返断点: 3 段短条(ca/提亮色/cb), 来回摆扫 */
+        add(gap, 0.0);
+        for (int k = 0; k < 3; k++) {
+            CGFloat b = k / 3.0;
+            UIColor *c = (k == 0) ? ca : (k == 1) ? hl : cb;
+            add(c, b + 0.02);
+            add(c, b + 0.17);
+            add(gap, b + 0.195);
+        }
+        add(gap, 1.0);
+    } else {
+        /* 经典流光: 原连续单高光 */
+        add(ca, 0.0);
+        add(cb, 0.28);
+        add(hl, 0.42);
+        add(cb, 0.56);
+        add(ca, 0.84);
+    }
+    *outColors = cs;
+    *outLocs = ls;
+}
+
 /* 渐变描边视图: 自己的 layer 就是 CAGradientLayer, mask 是一个环形 UIView 的 layer
    (border 画一圈 alpha, 渐变只从环里透出来)。整块是普通 UIView, 能吃到 UIKit
    动画上下文里的弹簧参数; autoresizing 让它随容器 bounds 一起伸缩。 */
@@ -7262,8 +7327,8 @@ static char kDIEnhBorderPresSigKey;
     NSMutableArray *vals = [NSMutableArray array];
     int style = diEnhBorderFlowStyle;
     int steps = 36;
-    if (style == 3) {
-        /* 往返扫光: 0 → 270° → 0, 光点扫过去再扫回来 */
+    if (style == 4) {
+        /* 往返断点: 0 → 270° 再扫回来, 虚线来回摆扫 */
         for (int i = 0; i <= steps; i++) {
             CGFloat a = -M_PI * 1.5 * (CGFloat)i / (CGFloat)steps;
             [vals addObject:[NSValue valueWithCGPoint:CGPointMake(0.5 + 0.5 * cos(a), 0.5 + 0.5 * sin(a))]];
@@ -7273,16 +7338,17 @@ static char kDIEnhBorderPresSigKey;
             [vals addObject:[NSValue valueWithCGPoint:CGPointMake(0.5 + 0.5 * cos(a), 0.5 + 0.5 * sin(a))]];
         }
     } else {
-        /* 经典跑马灯/头尾追/三光轮换: 整圈匀速, 光点数由 colors/locations 决定 */
+        /* 其余款式整圈匀速; 双色断块反向转 */
+        CGFloat dir = (style == 3) ? 1.0 : -1.0;
         for (int i = 0; i <= steps; i++) {
-            CGFloat a = -M_PI * 2.0 * (CGFloat)i / (CGFloat)steps;
+            CGFloat a = dir * M_PI * 2.0 * (CGFloat)i / (CGFloat)steps;
             [vals addObject:[NSValue valueWithCGPoint:CGPointMake(0.5 + 0.5 * cos(a), 0.5 + 0.5 * sin(a))]];
         }
     }
     CAKeyframeAnimation *an = [CAKeyframeAnimation animationWithKeyPath:@"endPoint"];
     an.values = vals;
-    /* 款式不同节奏: 跑马灯2.4 / 头尾追3.2 / 三光轮换3.6 / 往返3.0 */
-    an.duration = (style == 1) ? 3.2 : (style == 2) ? 3.6 : (style == 3) ? 3.0 : 2.4;
+    /* 款式节奏: 经典2.4 / 断点跑马2.2 / 双尾追3.2 / 双色断块4.2 / 往返3.4 */
+    an.duration = (style == 1) ? 2.2 : (style == 2) ? 3.2 : (style == 3) ? 4.2 : (style == 4) ? 3.4 : 2.4;
     an.repeatCount = HUGE_VALF;
     an.calculationMode = kCAAnimationLinear;
     an.removedOnCompletion = NO;
@@ -7428,24 +7494,12 @@ static void diEnhApplyBorder(UIView *container, BOOL animated) {
         UIColor *hl = [UIColor colorWithRed:MIN(1.0, hr + 0.45) green:MIN(1.0, hg + 0.45)
                                        blue:MIN(1.0, hb + 0.45) alpha:1.0];
         g.type = @"conic";
-        /* 3.2.87: 按款式铺光点 —— 底色 cb 贯穿, 在指定位置插提亮 hl。
-           首尾都用 cb 保证 conic 接缝无色差。 */
-        int st = diEnhBorderFlowStyle;
-        if (st == 1) {
-            /* 头尾追: 两个光点相隔 180° */
-            g.colors = @[(id)cb.CGColor, (id)hl.CGColor, (id)cb.CGColor,
-                         (id)hl.CGColor, (id)cb.CGColor];
-            g.locations = @[@0.0, @0.10, @0.34, @0.60, @0.84];
-        } else if (st == 2) {
-            /* 三光轮换: 三个光点 120° 分布 */
-            g.colors = @[(id)cb.CGColor, (id)hl.CGColor, (id)cb.CGColor,
-                         (id)hl.CGColor, (id)cb.CGColor, (id)hl.CGColor, (id)cb.CGColor];
-            g.locations = @[@0.0, @0.07, @0.26, @0.40, @0.60, @0.73, @0.92];
-        } else {
-            /* 经典跑马灯 / 往返扫光: 单提亮光点(原样) */
-            g.colors = @[(id)ca.CGColor, (id)cb.CGColor, (id)hl.CGColor, (id)cb.CGColor, (id)ca.CGColor];
-            g.locations = @[@0.0, @0.28, @0.42, @0.56, @0.84];
-        }
+        /* 3.2.87: 按款式铺色 —— 断点/断块用透明间隔制造断开效果,
+           经典款式保持单高光连续流光。 */
+        NSArray *fc = nil, *fl = nil;
+        diEnhFlowPalette(diEnhBorderFlowStyle, ca, cb, hl, &fc, &fl);
+        g.colors = fc;
+        g.locations = fl;
         g.startPoint = CGPointMake(0.5, 0.5);
         g.endPoint = CGPointMake(1.0, 0.5);
         [bv diStartFlow];
