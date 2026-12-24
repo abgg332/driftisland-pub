@@ -33,6 +33,8 @@
        LyricScatterSpeed / LyricScatterHeight / LyricScatterSize /
        LyricScatterLife / LyricScatterExit / LyricScatterColorMode /
        LyricScatterColor
+   3.2.89: 新增高饱和掉落光粒(圆亮头+渐细尾迹/小光点), 与歌词同屏掉落:
+       LyricScatterGlowOn / LyricScatterGlowCount
    ================================================================ */
 
 /* 前方声明: 实现文件后面才定义(MRU 进程内写日志用, 沙盒里写不了 /var/mobile) */
@@ -89,10 +91,13 @@ typedef struct {
     NSInteger exitMode;
     NSInteger colorMode;
     NSString *hex;
+    BOOL glowOn;
+    NSInteger glowCount;
 } DILSParams;
 static DILSParams gDILSP;
 static CFAbsoluteTime gDILSPT = -1;
 static BOOL gDILSPDirty = YES;
+static int diLSGlowActive = 0;   /* 3.2.89: 当前在屏光粒数, 防止过多影响流畅度 */
 
 static id diLSRawPref(NSString *key) {
     CFStringRef dom = CFSTR("xc.lzsxcl.dynamic.prefs");
@@ -116,6 +121,10 @@ static void diLSPrefsReloadIfNeeded(BOOL force) {
     v = diLSRawPref(@"LyricScatterColorMode");  gDILSP.colorMode = v ? [v integerValue] : 0;
     v = diLSRawPref(@"LyricScatterColor");
     gDILSP.hex = [v isKindOfClass:NSString.class] ? [v copy] : nil;
+    v = diLSRawPref(@"LyricScatterGlowOn");      gDILSP.glowOn = v ? [v boolValue] : YES;
+    v = diLSRawPref(@"LyricScatterGlowCount");   gDILSP.glowCount = v ? [v integerValue] : 20;
+    if (gDILSP.glowCount < 0) gDILSP.glowCount = 0;
+    if (gDILSP.glowCount > 60) gDILSP.glowCount = 60;
 
     if (gDILSP.count < 1) gDILSP.count = 1; if (gDILSP.count > 12) gDILSP.count = 12;
     if (gDILSP.speed < 20) gDILSP.speed = 20; if (gDILSP.speed > 300) gDILSP.speed = 300;
@@ -347,6 +356,7 @@ static CALayer *diLSLayerInWindow(UIWindow *win) {
     return nil;
 }
 static void diLSPurgeAll(void) {
+    diLSGlowActive = 0;
     diForEachWindow(^(UIWindow *w) {
         for (CALayer *sl in [w.layer.sublayers copy])
             if ([sl.name isEqualToString:kDILSName]) [sl removeFromSuperlayer];
@@ -782,6 +792,213 @@ static void diLSSpawnChar(UIWindow *win, CALayer *container, CGRect island, NSSt
     }
 }
 
+/* ================= 3.2.89: 高饱和掉落光粒 (Glow Droplets) =================
+   参考视频: 屏幕上方持续掉落彩色发光水滴 —— 圆亮头 + 渐细发光尾迹, 偶尔夹小光点;
+   与歌词粒子同容器、同开关联动, 只在有歌词时发射, 数量由 LyricScatterGlowCount 控制。 */
+
+static NSArray<UIColor *> *diLSGlowPalette(void) {
+    static NSArray *pal;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        pal = @[
+            [UIColor colorWithRed:0.08 green:0.92 blue:1.00 alpha:1], /* 电青 */
+            [UIColor colorWithRed:0.22 green:0.56 blue:1.00 alpha:1], /* 亮蓝 */
+            [UIColor colorWithRed:0.72 green:0.30 blue:1.00 alpha:1], /* 霓虹紫 */
+            [UIColor colorWithRed:1.00 green:0.22 blue:0.68 alpha:1], /* 品红 */
+            [UIColor colorWithRed:0.18 green:1.00 blue:0.72 alpha:1], /* 薄荷 */
+            [UIColor colorWithRed:1.00 green:0.78 blue:0.18 alpha:1], /* 流金 */
+            [UIColor colorWithRed:1.00 green:0.32 blue:0.32 alpha:1], /* 珊瑚 */
+            [UIColor colorWithRed:0.55 green:0.96 blue:0.24 alpha:1]  /* 荧绿 */
+        ];
+    });
+    return pal;
+}
+
+static NSCache<NSString *, UIImage *> *diLSGlowImgCache(void) {
+    static NSCache *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        cache = [[NSCache alloc] init];
+        cache.countLimit = 32;
+    });
+    return cache;
+}
+
+/* 预渲染单颗光滴(亮头 + 细尾)或小光点, 按颜色缓存; 实际大小靠 layer.bounds 缩放 */
+static UIImage *diLSGlowImage(NSInteger idx, BOOL isDot) {
+    NSString *key = [NSString stringWithFormat:@"%ld-%d", (long)idx, (int)isDot];
+    NSCache *cache = diLSGlowImgCache();
+    UIImage *hit = [cache objectForKey:key];
+    if (hit) return hit;
+    NSArray *pal = diLSGlowPalette();
+    UIColor *col = pal[((NSUInteger)idx) % pal.count];
+    CGFloat sc = diLSScreenScale();
+    CGSize sz = isDot ? CGSizeMake(20.0, 20.0) : CGSizeMake(16.0, 52.0);
+    size_t pw = (size_t)ceil(sz.width * sc), ph = (size_t)ceil(sz.height * sc);
+    CGColorSpaceRef csp = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(NULL, pw, ph, 8, pw * 4, csp,
+                                             kCGImageAlphaPremultipliedLast);
+    if (!ctx) { CGColorSpaceRelease(csp); return nil; }
+    CGContextScaleCTM(ctx, sc, sc);
+    CGContextTranslateCTM(ctx, 0.0, sz.height);
+    CGContextScaleCTM(ctx, 1.0, -1.0);   /* 转成 UIKit 坐标: 头部在下、尾迹在上 */
+    CGFloat cx = sz.width * 0.5;
+
+    if (isDot) {
+        CGColorRef c0 = CGColorCreateCopyWithAlpha(col.CGColor, 0.95);
+        CGColorRef c1 = CGColorCreateCopyWithAlpha(col.CGColor, 0.55);
+        CGColorRef c2 = CGColorCreateCopyWithAlpha(col.CGColor, 0.0);
+        CGGradientRef g = CGGradientCreateWithColors(csp, (__bridge CFArrayRef)@[(id)c0, (id)c1, (id)c2], NULL);
+        CGContextDrawRadialGradient(ctx, g, CGPointMake(cx, cx), 0.0,
+                                    CGPointMake(cx, cx), cx * 0.92, 0);
+        CGGradientRelease(g);
+        CGColorRelease(c0); CGColorRelease(c1); CGColorRelease(c2);
+    } else {
+        CGFloat headY = sz.height - 6.0;
+        CGFloat headR = 3.0;
+        /* 头部柔和光晕 */
+        CGColorRef g0 = CGColorCreateCopyWithAlpha(col.CGColor, 0.70);
+        CGColorRef g1 = CGColorCreateCopyWithAlpha(col.CGColor, 0.0);
+        CGGradientRef hg = CGGradientCreateWithColors(csp, (__bridge CFArrayRef)@[(id)g0, (id)g1], NULL);
+        CGContextDrawRadialGradient(ctx, hg, CGPointMake(cx, headY), 0.0,
+                                    CGPointMake(cx, headY), 8.5, 0);
+        CGGradientRelease(hg);
+        CGColorRelease(g0); CGColorRelease(g1);
+
+        /* 渐细尾迹: 顶部细、近头部渐宽 */
+        CGContextSaveGState(ctx);
+        CGContextMoveToPoint(ctx, cx, 1.0);
+        CGContextAddQuadCurveToPoint(ctx, cx - 0.4, headY - 14.0, cx - headR, headY);
+        CGContextAddLineToPoint(ctx, cx + headR, headY);
+        CGContextAddQuadCurveToPoint(ctx, cx + 0.4, headY - 14.0, cx, 1.0);
+        CGContextClosePath(ctx);
+        CGContextClip(ctx);
+        CGColorRef t0 = CGColorCreateCopyWithAlpha(col.CGColor, 0.0);
+        CGColorRef t1 = CGColorCreateCopyWithAlpha(col.CGColor, 0.28);
+        CGColorRef t2 = CGColorCreateCopyWithAlpha(col.CGColor, 1.0);
+        CGFloat locs[3] = {0.0, 0.55, 1.0};
+        CGGradientRef tg = CGGradientCreateWithColors(csp,
+            (__bridge CFArrayRef)@[(id)t0, (id)t1, (id)t2], locs);
+        CGContextDrawLinearGradient(ctx, tg, CGPointMake(cx, 1.0),
+                                    CGPointMake(cx, headY + headR), 0);
+        CGGradientRelease(tg);
+        CGColorRelease(t0); CGColorRelease(t1); CGColorRelease(t2);
+        CGContextRestoreGState(ctx);
+
+        /* 圆亮头 */
+        CGColorRef hd0 = CGColorCreateCopyWithAlpha(col.CGColor, 1.0);
+        CGColorRef hd1 = CGColorCreateCopyWithAlpha(col.CGColor, 0.0);
+        CGGradientRef hd = CGGradientCreateWithColors(csp, (__bridge CFArrayRef)@[(id)hd0, (id)hd1], NULL);
+        CGContextDrawRadialGradient(ctx, hd, CGPointMake(cx, headY), 0.0,
+                                    CGPointMake(cx, headY), headR + 0.6, 0);
+        CGGradientRelease(hd);
+        CGColorRelease(hd0); CGColorRelease(hd1);
+
+        /* 亮头白色高光点, 提高饱和度与通透感 */
+        CGColorRef hc0 = CGColorCreateCopyWithAlpha([UIColor whiteColor].CGColor, 0.85);
+        CGColorRef hc1 = CGColorCreateCopyWithAlpha([UIColor whiteColor].CGColor, 0.0);
+        CGGradientRef hc = CGGradientCreateWithColors(csp, (__bridge CFArrayRef)@[(id)hc0, (id)hc1], NULL);
+        CGContextDrawRadialGradient(ctx, hc, CGPointMake(cx, headY + 0.5), 0.0,
+                                    CGPointMake(cx, headY + 0.5), 1.8, 0);
+        CGGradientRelease(hc);
+        CGColorRelease(hc0); CGColorRelease(hc1);
+    }
+
+    CGImageRef cg = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    CGColorSpaceRelease(csp);
+    if (!cg) return nil;
+    UIImage *img = [UIImage imageWithCGImage:cg scale:sc orientation:UIImageOrientationUp];
+    CGImageRelease(cg);
+    if (img) [cache setObject:img forKey:key];
+    return img;
+}
+
+static void diLSSpawnGlow(UIWindow *win, CALayer *container, NSInteger colorIdx, BOOL isDot) {
+    if (!win || !container) return;
+    UIImage *img = diLSGlowImage(colorIdx, isDot);
+    if (!img) return;
+    CGSize ws = win.bounds.size;
+    if (ws.width < 10 || ws.height < 10) return;
+
+    CGFloat r0 = (CGFloat)arc4random_uniform(1000) / 1000.0;
+    CGFloat r1 = (CGFloat)arc4random_uniform(1000) / 1000.0;
+    CGFloat r2 = (CGFloat)arc4random_uniform(1000) / 1000.0;
+    CGFloat r3 = (CGFloat)arc4random_uniform(1000) / 1000.0;
+    CGFloat s = 0.60 + 0.85 * r0;
+    CGFloat w = (isDot ? 9.0 * s : 7.2 * s);
+    CGFloat h = (isDot ? 9.0 * s : 23.4 * s);
+
+    CALayer *d = [CALayer layer];
+    d.bounds = CGRectMake(0, 0, w, h);
+    d.contents = (__bridge id)img.CGImage;
+    d.contentsScale = diLSScreenScale();
+    d.opacity = 0.0f;
+
+    CGFloat startX = ws.width * (0.05 + 0.90 * r1);
+    CGFloat endX = startX + (r2 - 0.5) * 32.0;
+    CGFloat endY = ws.height * (0.42 + 0.58 * r3);
+    if (endY > ws.height + 10.0) endY = ws.height + 10.0;
+    d.position = CGPointMake(endX, endY);   /* 模型终点, 动画从屏幕上方落下 */
+    [container addSublayer:d];
+    diLSGlowActive++;
+
+    double sp = MAX(40.0, gDILSP.speed);
+    double dur = (isDot ? (1.5 + 1.1 * r0) : (1.6 + 1.1 * r0)) * (90.0 / sp);
+    if (dur < 0.8) dur = 0.8; if (dur > 4.5) dur = 4.5;
+
+    CABasicAnimation *pos = [CABasicAnimation animationWithKeyPath:@"position"];
+    pos.fromValue = [NSValue valueWithCGPoint:CGPointMake(startX, -h - 8.0)];
+    pos.toValue = [NSValue valueWithCGPoint:CGPointMake(endX, endY)];
+    pos.duration = dur;
+    pos.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseIn];
+    pos.fillMode = kCAFillModeBackwards;
+    [d addAnimation:pos forKey:@"diLSGlowFall"];
+
+    CAKeyframeAnimation *op = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
+    op.values = @[@0.0, @1.0, @1.0, @0.0];
+    op.keyTimes = @[@0.0, @0.10, @0.78, @1.0];
+    op.duration = dur;
+    op.fillMode = kCAFillModeBackwards;
+    [d addAnimation:op forKey:@"diLSGlowOp"];
+    d.opacity = 0.0f;
+
+    __weak CALayer *wd = d;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((dur + 0.12) * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [wd removeFromSuperlayer];
+        if (diLSGlowActive > 0) diLSGlowActive--;
+    });
+}
+
+/* 前方声明: 状态变量在文件后半段定义 */
+static NSInteger diLSState;
+static CFAbsoluteTime diLSLastSeen;
+static CALayer *diLSCurrentContainer;
+static UIWindow *diLSCurrentWindow;
+
+static NSTimer *diLSGlowTimer;
+static void diLSGlowEmit(void) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ diLSGlowEmit(); });
+        return;
+    }
+    diLSPrefsReloadIfNeeded(NO);
+    if (!gDILSP.on || !gDILSP.glowOn || gDILSP.glowCount <= 0) return;
+    if (diLSState != 3 || diLSLastSeen <= 0 || CACurrentMediaTime() - diLSLastSeen > 2.0) return;
+    UIWindow *win = diLSCurrentWindow;
+    CALayer *c = diLSCurrentContainer;
+    if (!win || !c || c.superlayer == nil) return;
+    NSArray *pal = diLSGlowPalette();
+    int perTick = (int)ceil((double)gDILSP.glowCount / 8.0);
+    if (perTick < 1) perTick = 1;
+    for (int i = 0; i < perTick && diLSGlowActive < 90; i++) {
+        NSInteger ci = (NSInteger)arc4random_uniform((uint32_t)pal.count);
+        BOOL isDot = arc4random_uniform(100) < 22;
+        @try { diLSSpawnGlow(win, c, ci, isDot); } @catch (__unused NSException *e) {}
+    }
+}
+
 static NSInteger diLSEpoch = 0;      /* 仅在关闭开关/强制清空时递增; 换句不作废旧句 */
 static NSString *diLSLastText;
 static CALayer *diLSCurrentContainer;
@@ -949,6 +1166,10 @@ static void diLSInstall(void) {
     /* 0.5s 轮询只作兜底(判断过期/偏好); 歌词变化由 Darwin 通知即时触发 */
     diLSTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t) {
         @try { diLSTickNow(); } @catch (__unused NSException *e) {}
+    }];
+    /* 3.2.89: 高饱和掉落光粒持续发射器 */
+    diLSGlowTimer = [NSTimer scheduledTimerWithTimeInterval:0.16 repeats:YES block:^(NSTimer *t) {
+        @try { diLSGlowEmit(); } @catch (__unused NSException *e) {}
     }];
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, diLSNotify,
                                     (__bridge CFStringRef)kDILSPrefsNotify, NULL,
