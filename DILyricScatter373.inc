@@ -848,7 +848,7 @@ static UIImage *diLSGlowImage(NSInteger idx, BOOL isDot) {
         CGColorRef c0 = CGColorCreateCopyWithAlpha(col.CGColor, 0.95);
         CGColorRef c1 = CGColorCreateCopyWithAlpha(col.CGColor, 0.55);
         CGColorRef c2 = CGColorCreateCopyWithAlpha(col.CGColor, 0.0);
-        CGGradientRef g = CGGradientCreateWithColors(csp, (__bridge CFArrayRef)@[(id)c0, (id)c1, (id)c2], NULL);
+        CGGradientRef g = CGGradientCreateWithColors(csp, (__bridge CFArrayRef)@[(__bridge id)c0, (__bridge id)c1, (__bridge id)c2], NULL);
         CGContextDrawRadialGradient(ctx, g, CGPointMake(cx, cx), 0.0,
                                     CGPointMake(cx, cx), cx * 0.92, 0);
         CGGradientRelease(g);
@@ -859,7 +859,7 @@ static UIImage *diLSGlowImage(NSInteger idx, BOOL isDot) {
         /* 头部柔和光晕 */
         CGColorRef g0 = CGColorCreateCopyWithAlpha(col.CGColor, 0.70);
         CGColorRef g1 = CGColorCreateCopyWithAlpha(col.CGColor, 0.0);
-        CGGradientRef hg = CGGradientCreateWithColors(csp, (__bridge CFArrayRef)@[(id)g0, (id)g1], NULL);
+        CGGradientRef hg = CGGradientCreateWithColors(csp, (__bridge CFArrayRef)@[(__bridge id)g0, (__bridge id)g1], NULL);
         CGContextDrawRadialGradient(ctx, hg, CGPointMake(cx, headY), 0.0,
                                     CGPointMake(cx, headY), 8.5, 0);
         CGGradientRelease(hg);
@@ -878,7 +878,7 @@ static UIImage *diLSGlowImage(NSInteger idx, BOOL isDot) {
         CGColorRef t2 = CGColorCreateCopyWithAlpha(col.CGColor, 1.0);
         CGFloat locs[3] = {0.0, 0.55, 1.0};
         CGGradientRef tg = CGGradientCreateWithColors(csp,
-            (__bridge CFArrayRef)@[(id)t0, (id)t1, (id)t2], locs);
+            (__bridge CFArrayRef)@[(__bridge id)t0, (__bridge id)t1, (__bridge id)t2], locs);
         CGContextDrawLinearGradient(ctx, tg, CGPointMake(cx, 1.0),
                                     CGPointMake(cx, headY + headR), 0);
         CGGradientRelease(tg);
@@ -888,7 +888,7 @@ static UIImage *diLSGlowImage(NSInteger idx, BOOL isDot) {
         /* 圆亮头 */
         CGColorRef hd0 = CGColorCreateCopyWithAlpha(col.CGColor, 1.0);
         CGColorRef hd1 = CGColorCreateCopyWithAlpha(col.CGColor, 0.0);
-        CGGradientRef hd = CGGradientCreateWithColors(csp, (__bridge CFArrayRef)@[(id)hd0, (id)hd1], NULL);
+        CGGradientRef hd = CGGradientCreateWithColors(csp, (__bridge CFArrayRef)@[(__bridge id)hd0, (__bridge id)hd1], NULL);
         CGContextDrawRadialGradient(ctx, hd, CGPointMake(cx, headY), 0.0,
                                     CGPointMake(cx, headY), headR + 0.6, 0);
         CGGradientRelease(hd);
@@ -897,7 +897,7 @@ static UIImage *diLSGlowImage(NSInteger idx, BOOL isDot) {
         /* 亮头白色高光点, 提高饱和度与通透感 */
         CGColorRef hc0 = CGColorCreateCopyWithAlpha([UIColor whiteColor].CGColor, 0.85);
         CGColorRef hc1 = CGColorCreateCopyWithAlpha([UIColor whiteColor].CGColor, 0.0);
-        CGGradientRef hc = CGGradientCreateWithColors(csp, (__bridge CFArrayRef)@[(id)hc0, (id)hc1], NULL);
+        CGGradientRef hc = CGGradientCreateWithColors(csp, (__bridge CFArrayRef)@[(__bridge id)hc0, (__bridge id)hc1], NULL);
         CGContextDrawRadialGradient(ctx, hc, CGPointMake(cx, headY + 0.5), 0.0,
                                     CGPointMake(cx, headY + 0.5), 1.8, 0);
         CGGradientRelease(hc);
@@ -969,34 +969,6 @@ static void diLSSpawnGlow(UIWindow *win, CALayer *container, NSInteger colorIdx,
         [wd removeFromSuperlayer];
         if (diLSGlowActive > 0) diLSGlowActive--;
     });
-}
-
-/* 前方声明: 状态变量在文件后半段定义 */
-static NSInteger diLSState;
-static CFAbsoluteTime diLSLastSeen;
-static CALayer *diLSCurrentContainer;
-static UIWindow *diLSCurrentWindow;
-
-static NSTimer *diLSGlowTimer;
-static void diLSGlowEmit(void) {
-    if (!NSThread.isMainThread) {
-        dispatch_async(dispatch_get_main_queue(), ^{ diLSGlowEmit(); });
-        return;
-    }
-    diLSPrefsReloadIfNeeded(NO);
-    if (!gDILSP.on || !gDILSP.glowOn || gDILSP.glowCount <= 0) return;
-    if (diLSState != 3 || diLSLastSeen <= 0 || CACurrentMediaTime() - diLSLastSeen > 2.0) return;
-    UIWindow *win = diLSCurrentWindow;
-    CALayer *c = diLSCurrentContainer;
-    if (!win || !c || c.superlayer == nil) return;
-    NSArray *pal = diLSGlowPalette();
-    int perTick = (int)ceil((double)gDILSP.glowCount / 8.0);
-    if (perTick < 1) perTick = 1;
-    for (int i = 0; i < perTick && diLSGlowActive < 90; i++) {
-        NSInteger ci = (NSInteger)arc4random_uniform((uint32_t)pal.count);
-        BOOL isDot = arc4random_uniform(100) < 22;
-        @try { diLSSpawnGlow(win, c, ci, isDot); } @catch (__unused NSException *e) {}
-    }
 }
 
 static NSInteger diLSEpoch = 0;      /* 仅在关闭开关/强制清空时递增; 换句不作废旧句 */
@@ -1152,6 +1124,28 @@ static void diLSTickNow(void) {
         UIWindow *win = diLSCurrentWindow;
         CGRect island = diLSIslandRect(win);
         diLSLaunchLine(win, diLSCurrentContainer, island, text);
+    }
+}
+
+static NSTimer *diLSGlowTimer;
+static void diLSGlowEmit(void) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ diLSGlowEmit(); });
+        return;
+    }
+    diLSPrefsReloadIfNeeded(NO);
+    if (!gDILSP.on || !gDILSP.glowOn || gDILSP.glowCount <= 0) return;
+    if (diLSState != 3 || diLSLastSeen <= 0 || CACurrentMediaTime() - diLSLastSeen > 2.0) return;
+    UIWindow *win = diLSCurrentWindow;
+    CALayer *c = diLSCurrentContainer;
+    if (!win || !c || c.superlayer == nil) return;
+    NSArray *pal = diLSGlowPalette();
+    int perTick = (int)ceil((double)gDILSP.glowCount / 8.0);
+    if (perTick < 1) perTick = 1;
+    for (int i = 0; i < perTick && diLSGlowActive < 90; i++) {
+        NSInteger ci = (NSInteger)arc4random_uniform((uint32_t)pal.count);
+        BOOL isDot = arc4random_uniform(100) < 22;
+        @try { diLSSpawnGlow(win, c, ci, isDot); } @catch (__unused NSException *e) {}
     }
 }
 
