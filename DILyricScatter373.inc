@@ -99,6 +99,36 @@ static CFAbsoluteTime gDILSPT = -1;
 static BOOL gDILSPDirty = YES;
 static int diLSGlowActive = 0;   /* 3.2.89: 当前在屏光粒数, 防止过多影响流畅度 */
 
+/* 3.2.90: 播放状态硬判据 —— MediaRemote 的 PlaybackRate>0 才算真正在放歌。
+   MRU 停止播放后可能仍保留最后一句歌词并刷新 ts 心跳, 只靠歌词心跳会误判成一直在放。
+   异步刷新+缓存, 不阻塞主线程。 */
+static BOOL diLSPlaying = NO;
+static CFAbsoluteTime diLSPlayingCheckAt = -1;
+static void diLSRefreshPlaying(void) {
+    CFAbsoluteTime now = CACurrentMediaTime();
+    if (diLSPlayingCheckAt > 0 && now - diLSPlayingCheckAt < 0.6) return;
+    diLSPlayingCheckAt = now;
+    static void (*getInfo)(dispatch_queue_t, void (^)(NSDictionary *)) = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        void *h = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_LAZY);
+        if (h) getInfo = (void (*)(dispatch_queue_t, void (^)(NSDictionary *)))dlsym(h, "MRMediaRemoteGetNowPlayingInfo");
+    });
+    if (!getInfo) { diLSPlaying = NO; return; }
+    getInfo(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^(NSDictionary *info) {
+        BOOL p = NO;
+        if ([info isKindOfClass:NSDictionary.class] && info.count) {
+            double rate = [info[@"kMRMediaRemoteNowPlayingInfoPlaybackRate"] doubleValue];
+            p = isfinite(rate) && rate > 0.01;
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{ diLSPlaying = p; });
+    });
+}
+static BOOL diLSIsPlaying(void) {
+    diLSRefreshPlaying();
+    return diLSPlaying;
+}
+
 static id diLSRawPref(NSString *key) {
     CFStringRef dom = CFSTR("xc.lzsxcl.dynamic.prefs");
     return CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key, dom));
@@ -914,7 +944,8 @@ static UIImage *diLSGlowImage(NSInteger idx, BOOL isDot) {
     return img;
 }
 
-static void diLSSpawnGlow(UIWindow *win, CALayer *container, NSInteger colorIdx, BOOL isDot) {
+static void diLSSpawnGlow(UIWindow *win, CALayer *container, CGRect island,
+                          NSInteger colorIdx, BOOL isDot) {
     if (!win || !container) return;
     UIImage *img = diLSGlowImage(colorIdx, isDot);
     if (!img) return;
@@ -935,11 +966,16 @@ static void diLSSpawnGlow(UIWindow *win, CALayer *container, NSInteger colorIdx,
     d.contentsScale = diLSScreenScale();
     d.opacity = 0.0f;
 
-    CGFloat startX = ws.width * (0.05 + 0.90 * r1);
-    CGFloat endX = startX + (r2 - 0.5) * 32.0;
-    CGFloat endY = ws.height * (0.42 + 0.58 * r3);
-    if (endY > ws.height + 10.0) endY = ws.height + 10.0;
-    d.position = CGPointMake(endX, endY);   /* 模型终点, 动画从屏幕上方落下 */
+    /* 3.2.90: 只在灵动岛附近出生/掉落, 不从屏幕顶部全宽撒落 */
+    CGFloat startX = island.origin.x - 10.0 + (island.size.width + 20.0) * r1;
+    CGFloat startY = CGRectGetMaxY(island) - 4.0 + 10.0 * r0;
+    CGFloat out = (startX >= CGRectGetMidX(island) ? 1.0 : -1.0) * (6.0 + 24.0 * r2);
+    CGFloat endX = startX + out + (r3 - 0.5) * 10.0;
+    CGFloat drop = MAX(80.0, gDILSP.height) * (0.70 + 0.55 * r2);
+    CGFloat endY = CGRectGetMaxY(island) + drop;
+    if (endY > ws.height - 24.0) endY = ws.height - 24.0;
+    if (endY < startY + 20.0) endY = startY + 20.0;
+    d.position = CGPointMake(endX, endY);   /* 模型终点, 动画从岛边落下 */
     [container addSublayer:d];
     diLSGlowActive++;
 
@@ -948,7 +984,7 @@ static void diLSSpawnGlow(UIWindow *win, CALayer *container, NSInteger colorIdx,
     if (dur < 0.8) dur = 0.8; if (dur > 4.5) dur = 4.5;
 
     CABasicAnimation *pos = [CABasicAnimation animationWithKeyPath:@"position"];
-    pos.fromValue = [NSValue valueWithCGPoint:CGPointMake(startX, -h - 8.0)];
+    pos.fromValue = [NSValue valueWithCGPoint:CGPointMake(startX, startY - h)];
     pos.toValue = [NSValue valueWithCGPoint:CGPointMake(endX, endY)];
     pos.duration = dur;
     pos.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseIn];
@@ -1085,7 +1121,8 @@ static void diLSTickNow(void) {
     double ts = [d isKindOfClass:NSDictionary.class] && [d[@"ts"] isKindOfClass:NSNumber.class]
               ? [d[@"ts"] doubleValue] : 0;
     CFAbsoluteTime now = CACurrentMediaTime();
-    BOOL fresh = text.length && (ts <= 0 || now - ts < 7.0);
+    /* 3.2.90: 只有真正在播放歌曲才出歌词粒子, 暂停/停止后不再新增 */
+    BOOL fresh = text.length && (ts <= 0 || now - ts < 7.0) && diLSIsPlaying();
 
     /* 暂时没歌词/心跳过期 → 不清空已掉出的字, 只是不再出新字; 字会先落先消失 */
     if (!fresh) {
@@ -1135,17 +1172,20 @@ static void diLSGlowEmit(void) {
     }
     diLSPrefsReloadIfNeeded(NO);
     if (!gDILSP.on || !gDILSP.glowOn || gDILSP.glowCount <= 0) return;
+    /* 3.2.90: 必须真正在播放歌曲, 且歌词心跳有效 */
+    if (!diLSIsPlaying()) return;
     if (diLSState != 3 || diLSLastSeen <= 0 || CACurrentMediaTime() - diLSLastSeen > 2.0) return;
     UIWindow *win = diLSCurrentWindow;
     CALayer *c = diLSCurrentContainer;
     if (!win || !c || c.superlayer == nil) return;
+    CGRect island = diLSIslandRect(win);
     NSArray *pal = diLSGlowPalette();
     int perTick = (int)ceil((double)gDILSP.glowCount / 8.0);
     if (perTick < 1) perTick = 1;
     for (int i = 0; i < perTick && diLSGlowActive < 90; i++) {
         NSInteger ci = (NSInteger)arc4random_uniform((uint32_t)pal.count);
         BOOL isDot = arc4random_uniform(100) < 22;
-        @try { diLSSpawnGlow(win, c, ci, isDot); } @catch (__unused NSException *e) {}
+        @try { diLSSpawnGlow(win, c, island, ci, isDot); } @catch (__unused NSException *e) {}
     }
 }
 
