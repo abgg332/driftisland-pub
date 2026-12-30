@@ -12,6 +12,7 @@
 #import <spawn.h>
 #include <dlfcn.h>
 #include <sys/sysctl.h>
+#include <sys/stat.h>
 #include <signal.h>
 #include <string.h>
 #include <notify.h>
@@ -5400,6 +5401,20 @@ static void diInstallWatermarkAuthorFilter(void) {
 #define DI_KB_MASTER_CHANGED CFSTR("com.abgg332.driftisland.kbgate/changed")
 static const NSInteger kDIKBMasterCardTag = 0x4B424D53; /* "KBMS" */
 
+/* 3.4.0: 把总开关状态额外落一份纯文本文件, 供 DIMasterGate 在各沙盒进程里直接读取
+   (不依赖 cfprefsd 的跨进程缓存), "1" = 开, "0" = 关。 */
+static void diKBSyncGateFile(BOOL on) {
+    NSString *s = on ? @"1" : @"0";
+    NSArray<NSString *> *paths = @[
+        @"/var/tmp/com.abgg332.driftisland.kbgate",
+        @"/var/mobile/Library/Preferences/com.abgg332.driftisland.kbgate.txt",
+    ];
+    for (NSString *p in paths) {
+        [s writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+        chmod(p.fileSystemRepresentation, 0644);
+    }
+}
+
 static BOOL diKBReadPluginEnabled(void) {
     CFPreferencesAppSynchronize(DI_KB_MASTER_DOMAIN);
     CFPropertyListRef v = CFPreferencesCopyAppValue(DI_KB_MASTER_KEY, DI_KB_MASTER_DOMAIN);
@@ -5414,6 +5429,7 @@ static BOOL diKBReadPluginEnabled(void) {
         }
         CFRelease(v);
     }
+    diKBSyncGateFile(on);
     return on;
 }
 
@@ -5590,6 +5606,7 @@ static void diInstallWeChatMasterSwitchHook(void) {
     CFPreferencesSetValue(DI_KB_MASTER_KEY, on ? kCFBooleanTrue : kCFBooleanFalse,
                           DI_KB_MASTER_DOMAIN, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
     CFPreferencesSynchronize(DI_KB_MASTER_DOMAIN, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    diKBSyncGateFile(on);
     /* 3.3.10: 先通知门控刷新缓存, 再触发原插件重载 */
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                          DI_KB_MASTER_CHANGED, NULL, NULL,
