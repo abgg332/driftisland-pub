@@ -22,6 +22,8 @@
 #import <substrate.h>
 #import <stdlib.h>
 #import <dispatch/dispatch.h>
+#import <dlfcn.h>
+#import <string.h>
 
 static CFPropertyListRef (*di_orig_copyValue)(CFStringRef, CFStringRef, CFStringRef, CFStringRef);
 static CFPropertyListRef (*di_orig_copyAppValue)(CFStringRef, CFStringRef);
@@ -30,6 +32,7 @@ static CFDictionaryRef (*di_orig_copyMultiple)(CFArrayRef, CFStringRef, CFString
 static NSSet *diNKSBoolSet;
 static NSSet *diKBBoolSet;
 static NSSet *diKBStringSet;
+static NSSet *diKBOtherSet;
 
 static NSString *const kNKSDomain = @"com.charlie.nativekeyboardskin";
 static NSString *const kNKSNotify = @"com.charlie.nativekeyboardskin/preferenceschanged";
@@ -221,27 +224,51 @@ static IMP diFindDictOrig(Class cls, SEL sel) {
     return NULL;
 }
 
-static id diDictSanitize(id key, id origResult) {
+typedef struct { void *retAddr; int isKB; } DICallerCache;
+static DICallerCache gCallerCache[32];
+
+static BOOL diCallerIsKB(void *retAddr) {
+    if (!retAddr) return NO;
+    for (int i = 0; i < 32; i++) {
+        if (gCallerCache[i].retAddr == retAddr) return gCallerCache[i].isKB == 1;
+    }
+    int isKB = 0;
+    Dl_info info;
+    if (dladdr(retAddr, &info) && info.dli_fname && strstr(info.dli_fname, "KBBeautify")) isKB = 1;
+    for (int i = 0; i < 32; i++) {
+        if (!gCallerCache[i].retAddr) {
+            gCallerCache[i].retAddr = retAddr;
+            gCallerCache[i].isKB = isKB;
+            break;
+        }
+    }
+    return isKB == 1;
+}
+
+static id diDictSanitize(id key, id origResult, void *retAddr) {
     if (!key || ![key isKindOfClass:[NSString class]]) return origResult;
     CFStringRef cfk = (__bridge CFStringRef)key;
     if (diKeyIn(cfk, diKBBoolSet)) {
         return (id)kCFBooleanFalse;
     }
     if (diKeyIn(cfk, diKBStringSet)) return @"";
+    /* 数值/颜色等外观参数: 仅对 KBBeautify 自己的配置键生效, 当作没有偏好(返回 nil),
+       等价于全新安装, 圆角/阴影/描边等不依赖布尔开关的参数也一并失效。 */
+    if (diKeyIn(cfk, diKBOtherSet) && diCallerIsKB(retAddr)) return nil;
     return origResult;
 }
 
 static id diHookObjectForKey(id self, SEL _cmd, id key) {
     IMP orig = diFindDictOrig(object_getClass(self), _cmd);
     id r = orig ? ((id (*)(id, SEL, id))orig)(self, _cmd, key) : nil;
-    if (diKBDisabled()) return diDictSanitize(key, r);
+    if (diKBDisabled()) return diDictSanitize(key, r, __builtin_return_address(0));
     return r;
 }
 
 static id diHookObjectForKeyedSubscript(id self, SEL _cmd, id key) {
     IMP orig = diFindDictOrig(object_getClass(self), _cmd);
     id r = orig ? ((id (*)(id, SEL, id))orig)(self, _cmd, key) : nil;
-    if (diKBDisabled()) return diDictSanitize(key, r);
+    if (diKBDisabled()) return diDictSanitize(key, r, __builtin_return_address(0));
     return r;
 }
 
@@ -374,6 +401,50 @@ static void diMasterGateInit(void) {
         @"keyColorLightPressedEnabled",
         @"keyColorDarkNormalEnabled",
         @"keyColorDarkPressedEnabled",
+    ]];
+    diKBOtherSet = [NSSet setWithArray:@[
+        @"keyCornerRadius",
+        @"keyboardOuterCornerRadius",
+        @"lightBackgroundColor",
+        @"darkBackgroundColor",
+        @"candidateFixedColor",
+        @"candidateGradientStart",
+        @"candidateGradientEnd",
+        @"lightKeyShadowColor",
+        @"darkKeyShadowColor",
+        @"keyShadowAlphaPct",
+        @"keyShadowBlurPt",
+        @"keyShadowOffsetXPt",
+        @"keyShadowOffsetYPt",
+        @"keyShadowRadius",
+        @"keyShadowOpacity",
+        @"keyShadowOffsetX",
+        @"keyShadowOffsetY",
+        @"keyShadowUp",
+        @"keyShadowDown",
+        @"keyShadowLeft",
+        @"keyShadowRight",
+        @"lightKeyBorderColor",
+        @"darkKeyBorderColor",
+        @"lightKeyBorderOpacityPct",
+        @"lightKeyBorderWidth",
+        @"darkKeyBorderOpacityPct",
+        @"darkKeyBorderWidth",
+        @"keyDashedBorderWidth",
+        @"keyDashedBorderInset",
+        @"keyDashedBorderLength",
+        @"keyDashedBorderGap",
+        @"lightKeyDashedBorderColor",
+        @"darkKeyDashedBorderColor",
+        @"cellColor",
+        @"touchGlowBubbleSize",
+        @"touchGlowBubbleOpacity",
+        @"touchGlowBubbleColor",
+        @"touchGlowSizePct",
+        @"touchGlowBubbleOpacity",
+        @"perKeyColors",
+        @"perKeyLabels",
+        @"kbShadowSlidersV2",
     ]];
     diKBStringSet = [NSSet setWithArray:@[ @"skinName", @"skinPath" ]];
 
