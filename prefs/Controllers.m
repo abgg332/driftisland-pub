@@ -1077,6 +1077,9 @@ static UIFont *DI3DTitleFont(CGFloat size) {
 /* 3.3: 原生键盘 —— 内嵌 NativeKeyboardSkinPrefs 原版设置页 bundle */
 - (BOOL)diLoadNativeKeyboardPrefsBundle;
 - (PSSpecifier *)nativeKeyboardSpec:(NSString *)name;
+/* 3.3.6: 微信键盘 —— 内嵌 KBBeautifyPrefs 原版设置页 bundle */
+- (BOOL)diLoadWechatKeyboardPrefsBundle;
+- (PSSpecifier *)wechatKeyboardSpec:(NSString *)name;
 /* 3.1.89: 主页九宫格布局切换 */
 - (void)diToggleGridMode:(id)sender;
 - (void)diApplyGridMode;
@@ -1892,6 +1895,8 @@ static void diWriteColors(NSArray<NSString *> *colors) {
         DI_ADD([self watermarkSpec:@"全局水印"]);
         /* 3.3: 原生键盘 —— 内嵌 NativeKeyboardSkin Fixed 1.3.5-14 原版设置页 bundle */
         DI_ADD([self nativeKeyboardSpec:@"原生键盘"]);
+        /* 3.3.6: 微信键盘 —— 内嵌 KBBeautify 1.33 原版设置页 bundle */
+        DI_ADD([self wechatKeyboardSpec:@"微信键盘"]);
         /* 2.9.19: 组件隐藏 */
         DI_ADD([self linkSpec:@"组件隐藏" detail:[DIWidgetHidePage class]]);
         DI_ADD([self linkSpec:@"录屏功能" detail:[DIRecordEyeXPage class]]);
@@ -1958,15 +1963,15 @@ static NSDictionary *diHomeRowIconInfo(NSString *name) {
            title/icon/color 三者下标仍一一对应 */
         titles = @[@"总开关", @"灵动背景", @"灵动通知", @"锁屏通知", @"专辑遮罩",
                    @"频谱颜色", @"文字颜色", @"原生播放", @"控制中心", @"全局开关",
-                   @"全局水印", @"原生键盘", @"组件隐藏", @"录屏功能", @"录屏轨迹", @"跳转素材目录", @"跳转帧率目录", @"日志开关"];
+                   @"全局水印", @"原生键盘", @"微信键盘", @"组件隐藏", @"录屏功能", @"录屏轨迹", @"跳转素材目录", @"跳转帧率目录", @"日志开关"];
         icons  = @[@"power", @"sparkles", @"bell.badge.fill", @"bell.fill", @"music.note",
                    @"waveform", @"textformat", @"play.circle.fill", @"switch.2", @"switch.2",
-                   @"photo.on.rectangle", @"keyboard", @"square.grid.2x2", @"record.circle", @"scribble.variable", @"folder.fill",
+                   @"photo.on.rectangle", @"keyboard", @"keyboard", @"square.grid.2x2", @"record.circle", @"scribble.variable", @"folder.fill",
                    @"folder.badge.gearshape", @"doc.text.fill"];
         colors = @[[UIColor systemBlueColor], [UIColor systemBlueColor], [UIColor systemPinkColor], [UIColor systemPinkColor],
                    [UIColor systemPurpleColor], [UIColor systemOrangeColor], [UIColor systemIndigoColor],
                    [UIColor systemPurpleColor], [UIColor systemBlueColor], [UIColor systemYellowColor],
-                   [UIColor systemCyanColor], [UIColor systemIndigoColor], [UIColor systemPinkColor], [UIColor systemGreenColor], [UIColor systemOrangeColor],
+                   [UIColor systemCyanColor], [UIColor systemIndigoColor], [UIColor systemGreenColor], [UIColor systemPinkColor], [UIColor systemGreenColor], [UIColor systemOrangeColor],
                    [UIColor systemGreenColor], [UIColor systemOrangeColor], [UIColor systemTealColor]];
     });
     if (![name isKindOfClass:NSString.class]) return nil;
@@ -5027,6 +5032,10 @@ static void diOpenHomeBarPickWindow(void) {
         if ([cn isEqualToString:@"NKSRootListController"]) {
             if (!cls) { if ([self diLoadNativeKeyboardPrefsBundle]) cls = NSClassFromString(cn); }
         }
+        /* 3.3.6: 微信键盘走内嵌原版 KBBeautifyPrefs.bundle */
+        if ([cn isEqualToString:@"KBCompactRootController"]) {
+            if (!cls) { if ([self diLoadWechatKeyboardPrefsBundle]) cls = NSClassFromString(cn); }
+        }
         diStep(@"点进页: %@ → 类=%@ → class=%@ nav=%@",
                spec.name, cn, cls ? @"找到" : @"缺失", self.navigationController ? @"有" : @"无");
         if (!cls) { [self toast:[NSString stringWithFormat:@"页面未找到: %@", cn ?: @"(空)"]]; return; }
@@ -5177,6 +5186,12 @@ static void diOpenHomeBarPickWindow(void) {
     return s;
 }
 
+/* ===== 3.3.6: 全局水印设置页去掉作者区块(白色圆角卡片) =====
+   原版 blqjsyPrefs 的作者区是 IBPAuthorCell + 自定义绘制(IBPTextDrawingView),
+   3.3.2 试过遍历 UILabel 隐藏文字无效; 这里在 viewWillAppear 时从数据源移除
+   该 specifier(含紧邻分组), 表格重排后白色卡片消失, 下方设置项整体上移。 */
+static void diInstallWatermarkAuthorFilter(void);
+
 /* ===== 3.2.91: 全局水印Pro —— 内嵌原版 blqjsyPrefs.bundle =====
    原版设置控制器 BinglanRootListController 在 blqjsyPrefs.bundle 里,
    找到并 load 后交给 diOpenPage 走既有 push 流程, 100% 保留原版界面与功能。 */
@@ -5209,6 +5224,7 @@ static void diOpenHomeBarPickWindow(void) {
         }
         if (NSClassFromString(@"BinglanRootListController")) {
             loaded = YES;
+            diInstallWatermarkAuthorFilter();
             return YES;
         }
     }
@@ -5264,6 +5280,105 @@ static void diOpenHomeBarPickWindow(void) {
     return s;
 }
 
+/* ===== 3.3.6: 微信键盘美化 —— 内嵌原版 KBBeautifyPrefs.bundle =====
+   原版设置控制器 KBCompactRootController 在 bundle 里, 找到并 load 后交给 diOpenPage push。 */
+- (BOOL)diLoadWechatKeyboardPrefsBundle {
+    static BOOL loaded = NO;
+    if (loaded && NSClassFromString(@"KBCompactRootController")) return YES;
+    NSMutableArray *cands = [NSMutableArray array];
+    for (NSBundle *lb in [NSBundle allBundles]) {
+        NSString *bp = [lb bundlePath];
+        NSRange r = [bp rangeOfString:@"PreferenceBundles"];
+        if (r.location == NSNotFound) continue;
+        NSString *dir = [bp substringToIndex:NSMaxRange(r)];
+        [cands addObject:[dir stringByAppendingPathComponent:@"KBBeautifyPrefs.bundle"]];
+    }
+    [cands addObjectsFromArray:@[
+        @"/var/jb/Library/PreferenceBundles/KBBeautifyPrefs.bundle",
+        @"/Library/PreferenceBundles/KBBeautifyPrefs.bundle"
+    ]];
+    for (NSString *p in cands) {
+        NSBundle *b = [NSBundle bundleWithPath:p];
+        if (!b) continue;
+        NSError *err = nil;
+        BOOL ok = [b loadAndReturnError:&err];
+        diStep(@"微信键盘 bundle: %@ load=%d err=%@", p, ok, err.localizedDescription);
+        if (!ok) {
+            NSString *ep = [b executablePath];
+            void *h = ep.length ? dlopen(ep.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL) : NULL;
+            const char *de = dlerror();
+            diStep(@"微信键盘 dlopen %@ → %p err=%s", ep, h, de ? de : "");
+        }
+        if (NSClassFromString(@"KBCompactRootController")) {
+            loaded = YES;
+            return YES;
+        }
+    }
+    return NSClassFromString(@"KBCompactRootController") != nil;
+}
+
+- (PSSpecifier *)wechatKeyboardSpec:(NSString *)name {
+    PSSpecifier *s = [self pageSpec:name cls:NSClassFromString(@"KBCompactRootController") ?: [NSObject class]];
+    [s setProperty:@"KBCompactRootController" forKey:@"diPageCls"];
+    return s;
+}
+
+/* ===== 3.3.6: 全局水印作者区块(白色卡片)移除实现 ===== */
+static void (*gDIWMAuthorOrigViewWillAppear)(id, SEL, BOOL) = NULL;
+
+static void diWMAuthorViewWillAppear(id self, SEL _cmd, BOOL animated) {
+    if (gDIWMAuthorOrigViewWillAppear) gDIWMAuthorOrigViewWillAppear(self, _cmd, animated);
+    @try {
+        PSListController *lc = (PSListController *)self;
+        NSArray *specs = [[lc specifiers] copy];
+        NSMutableArray *dead = [NSMutableArray array];
+        for (NSUInteger i = 0; i < specs.count; i++) {
+            id obj = specs[i];
+            if (![obj isKindOfClass:PSSpecifier.class]) continue;
+            PSSpecifier *sp = (PSSpecifier *)obj;
+            NSString *ident = sp.identifier;
+            NSString *name = sp.name;
+            id cellObj = [sp propertyForKey:@"cell"];
+            if (!cellObj) cellObj = [sp propertyForKey:@"cellClass"];
+            NSString *cellCls = nil;
+            if ([cellObj isKindOfClass:NSString.class]) cellCls = cellObj;
+            else if (cellObj) cellCls = NSStringFromClass(cellObj);
+            diStep(@"[水印作者区] spec[%lu] ident=%@ name=%@ cell=%@ type=%d",
+                   (unsigned long)i, ident, name, cellCls, (int)sp.cellType);
+            BOOL hit = NO;
+            if ([ident isKindOfClass:NSString.class] && [ident rangeOfString:@"IBP_AUTHOR"].location != NSNotFound) hit = YES;
+            if ([cellCls isKindOfClass:NSString.class] && [cellCls rangeOfString:@"IBPAuthorCell"].location != NSNotFound) hit = YES;
+            if (hit) {
+                [dead addObject:sp];
+                if (i > 0) {
+                    id prev = specs[i - 1];
+                    if ([prev isKindOfClass:PSSpecifier.class] && ((PSSpecifier *)prev).cellType == PSGroupCell)
+                        [dead addObject:prev];
+                }
+            }
+        }
+        for (PSSpecifier *sp in dead) {
+            diStep(@"[水印作者区] 移除 spec ident=%@ name=%@", sp.identifier, sp.name);
+            [lc removeSpecifier:sp animated:NO];
+        }
+    } @catch (NSException *e) {
+        diStep(@"[水印作者区] 异常: %@ — %@", e.name, e.reason);
+    }
+}
+
+static void diInstallWatermarkAuthorFilter(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Class cls = NSClassFromString(@"BinglanRootListController");
+        if (!cls) return;
+        Method m = class_getInstanceMethod(cls, @selector(viewWillAppear:));
+        if (!m) { diStep(@"[水印作者区] 找不到 viewWillAppear:"); return; }
+        gDIWMAuthorOrigViewWillAppear = (void *)method_getImplementation(m);
+        class_replaceMethod(cls, @selector(viewWillAppear:), (IMP)diWMAuthorViewWillAppear, method_getTypeEncoding(m));
+        diStep(@"[水印作者区] hook 安装完成");
+    });
+}
+
 @end
 
 /* ===== 3.1.90: 根主页「原版列表 / 九宫格」切换 =====
@@ -5308,6 +5423,7 @@ static void diOpenHomeBarPickWindow(void) {
         @{@"title":@"全局开关",   @"icon":@"switch.2",          @"kind":@"page", @"value":@"DISaoqiangGlobalSwitchPage",      @"color":[UIColor systemOrangeColor]},
         @{@"title":@"全局水印",   @"icon":@"photo.on.rectangle",@"kind":@"page", @"value":@"BinglanRootListController",        @"color":[UIColor systemCyanColor]},
         @{@"title":@"原生键盘",   @"icon":@"keyboard",          @"kind":@"page", @"value":@"NKSRootListController",            @"color":[UIColor systemIndigoColor]},
+        @{@"title":@"微信键盘",   @"icon":@"keyboard",          @"kind":@"page", @"value":@"KBCompactRootController",           @"color":[UIColor systemGreenColor]},
         @{@"title":@"组件隐藏",   @"icon":@"square.grid.2x2",   @"kind":@"page", @"value":@"DIWidgetHidePage",                 @"color":[UIColor systemPinkColor]},
         @{@"title":@"录屏功能",   @"icon":@"record.circle",     @"kind":@"page", @"value":@"DIRecordEyeXPage",                 @"color":[UIColor systemTealColor]},
         @{@"title":@"录屏轨迹",   @"icon":@"scribble.variable", @"kind":@"page", @"value":@"DIRecordingTrailEmbeddedPage314",  @"color":[UIColor systemGreenColor]},
