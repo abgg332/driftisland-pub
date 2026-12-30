@@ -3,7 +3,7 @@ ARCHS = arm64 arm64e
 
 include $(THEOS)/makefiles/common.mk
 
-TWEAK_NAME = DriftIsland DIWidgetHide DIAudio
+TWEAK_NAME = DriftIsland DIWidgetHide DIAudio DIMasterGate
 DriftIsland_FILES = Tweak.mm DIAlbumMask.mm DIRecordingFrames364.mm DIWaveColor370.mm particles/ParticleEffect.mm
 DriftIsland_CFLAGS = -fobjc-arc -std=c++17 -I$(THEOS_PROJECT_DIR)/particles
 
@@ -20,6 +20,12 @@ DIWidgetHide_FILES = DIWidgetHide.mm
 DIWidgetHide_CFLAGS = -fobjc-arc
 DIWidgetHide_FRAMEWORKS = UIKit Foundation
 DIWidgetHide_LDFLAGS = -F$(THEOS_VENDOR_LIBRARY_PATH) -framework CydiaSubstrate
+
+# 3.3.7: 原生键盘/微信键盘 总开关门控 —— 拦截两个插件偏好域读取, 总开关关闭时所有布尔开关压成 false。
+DIMasterGate_FILES = mastergate/DIMasterGate.mm
+DIMasterGate_CFLAGS = -fobjc-arc -std=c++17
+DIMasterGate_FRAMEWORKS = Foundation UIKit CoreFoundation
+DIMasterGate_LDFLAGS = -F$(THEOS_VENDOR_LIBRARY_PATH) -framework CydiaSubstrate
 
 # 3.0.45: 音频能量采样端 —— 只注入 mediaserverd, hook AudioUnitRender 算 RMS,
 # 本机 socket 推给 SpringBoard 侧做专辑律动/粒子。不动音频数据, 卸载即还原。
@@ -42,6 +48,9 @@ after-stage::
 	@cp DriftIsland.plist "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/DriftIsland.plist"
 	@cp DIWidgetHide.plist "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/DIWidgetHide.plist"
 	@cp DIAudio.plist "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/DIAudio.plist"
+	@echo "==> 3.3.7: 总开关门控 DIMasterGate —— 原生键盘/微信键盘总开关关闭时所有功能彻底停用"
+	@cp DIMasterGate.plist "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/DIMasterGate.plist"
+	@chmod 755 "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/DIMasterGate.dylib" 2>/dev/null || true
 	@echo "==> 3.0.3 捆绑原生播放器 (0.3.20 原版二进制 + 启动自禁用两条指令补丁; 保留 rootless/roothide 双 rpath)"
 	@mkdir -p "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/"
 	@mkdir -p "$(THEOS_STAGING_DIR)/Library/Application Support/NativePlayerOriginal/"

@@ -1,0 +1,264 @@
+// 3.3.7: 原生键盘 / 微信键盘 的插件总开关彻底关闭门控
+//
+// 背景:
+//   1) 原生键盘 (NativeKeyboardSkin) 的 dylib 里很多 hook 只在部分分支检查 NKSPluginEnabled,
+//      NKSLayoutGuard.dylib 更是只认 NKSSkinOverlayEnabled / NKSHideOriginalSkinEnabled /
+//      NKSHideSystemKeyBackground 三个功能键(默认 True), 完全不看总开关, 所以总开关关掉后
+//      还会隐藏原始键帽/改布局, 表现为"关了还有残留效果"。
+//   2) 微信键盘 (KBBeautify) 原本没有插件总开关。
+//
+// 做法:
+//   两个插件都只通过 CFPreferences 读取 com.charlie.nativekeyboardskin / com.yourname.kbbeautify
+//   域的偏好(KB 用 CFPreferencesCopyValue/CopyAppValue, 原生键盘用 CFPreferencesCopyMultiple)。
+//   本 dylib 在进程内 hook 这三个读取函数:
+//     - 总开关开着: 原样返回, 插件行为与原来完全一致;
+//     - 总开关关着: 该域下所有布尔开关一律返回 false(缺失的 key 也补 false, 防止插件按
+//       硬编码默认 True 走开启分支), 微信键盘的 skinName/skinPath 返回空串。
+//   这样两个插件的所有功能开关同时熄灭, 包括 NKSLayoutGuard 依赖的三个键, 不需要改动原
+//   版二进制, 也不存在代码签名/重签问题。设置 App 进程跳过, 设置页仍显示真实存储值。
+#import <Foundation/Foundation.h>
+#import <CoreFoundation/CoreFoundation.h>
+#import <objc/runtime.h>
+#import <substrate.h>
+#import <stdlib.h>
+#import <dispatch/dispatch.h>
+
+static CFPropertyListRef (*di_orig_copyValue)(CFStringRef, CFStringRef, CFStringRef, CFStringRef);
+static CFPropertyListRef (*di_orig_copyAppValue)(CFStringRef, CFStringRef);
+static CFDictionaryRef (*di_orig_copyMultiple)(CFArrayRef, CFStringRef, CFStringRef, CFStringRef);
+
+static NSSet *diNKSBoolSet;
+static NSSet *diKBBoolSet;
+static NSSet *diKBStringSet;
+
+static NSString *const kNKSDomain = @"com.charlie.nativekeyboardskin";
+static NSString *const kNKSNotify = @"com.charlie.nativekeyboardskin/preferenceschanged";
+static NSString *const kKBDomain  = @"com.yourname.kbbeautify";
+static NSString *const kKBNotify  = @"com.yourname.kbbeautify/reload";
+
+// 0 = 不关心, 1 = 原生键盘域, 2 = 微信键盘域
+static int diDomainKind(CFStringRef appID) {
+    if (!appID) return 0;
+    if (CFEqual(appID, (__bridge CFStringRef)kNKSDomain)) return 1;
+    if (CFEqual(appID, (__bridge CFStringRef)kKBDomain)) return 2;
+    return 0;
+}
+
+static BOOL diReadBool(CFStringRef domain, CFStringRef key, BOOL def) {
+    if (!di_orig_copyAppValue) return def;
+    CFPropertyListRef v = di_orig_copyAppValue(key, domain);
+    BOOL r = def;
+    if (v) {
+        CFTypeID t = CFGetTypeID(v);
+        if (t == CFBooleanGetTypeID()) {
+            r = CFBooleanGetValue((CFBooleanRef)v);
+        } else if (t == CFNumberGetTypeID()) {
+            int iv = 0;
+            if (CFNumberGetValue((CFNumberRef)v, kCFNumberIntType, &iv)) r = (iv != 0);
+        }
+        CFRelease(v);
+    }
+    return r;
+}
+
+static BOOL diNKSDisabled(void) {
+    // 原生键盘总开关默认关闭(与原版 Root.plist 一致)
+    return !diReadBool((__bridge CFStringRef)kNKSDomain, CFSTR("NKSPluginEnabled"), NO);
+}
+
+static BOOL diKBDisabled(void) {
+    // 微信键盘总开关默认开启(老用户升级后保持原有功能)
+    return !diReadBool((__bridge CFStringRef)kKBDomain, CFSTR("KBPluginEnabled"), YES);
+}
+
+static inline BOOL diKeyIn(CFStringRef key, NSSet *set) {
+    return key && set && [set containsObject:(__bridge NSString *)key];
+}
+
+static CFPropertyListRef diApplySingle(int kind, CFStringRef key, CFPropertyListRef v) {
+    BOOL off = NO;
+    if (kind == 1) off = diNKSDisabled();
+    else if (kind == 2) off = diKBDisabled();
+    if (!off) return v;
+
+    if (diKeyIn(key, kind == 1 ? diNKSBoolSet : diKBBoolSet)) {
+        if (v) CFRelease(v);
+        return CFRetain(kCFBooleanFalse);
+    }
+    if (kind == 2 && diKeyIn(key, diKBStringSet)) {
+        if (v) CFRelease(v);
+        return CFRetain(CFSTR(""));
+    }
+    // 列表之外未知的布尔键也统一压成 false(总开关关闭=所有功能关闭)
+    if (v && CFGetTypeID(v) == CFBooleanGetTypeID()) {
+        CFRelease(v);
+        return CFRetain(kCFBooleanFalse);
+    }
+    return v;
+}
+
+static CFPropertyListRef diHookCopyValue(CFStringRef key, CFStringRef appID,
+                                         CFStringRef userName, CFStringRef hostName) {
+    CFPropertyListRef v = di_orig_copyValue(key, appID, userName, hostName);
+    int kind = diDomainKind(appID);
+    if (kind == 0) return v;
+    return diApplySingle(kind, key, v);
+}
+
+static CFPropertyListRef diHookCopyAppValue(CFStringRef key, CFStringRef appID) {
+    CFPropertyListRef v = di_orig_copyAppValue(key, appID);
+    int kind = diDomainKind(appID);
+    if (kind == 0) return v;
+    return diApplySingle(kind, key, v);
+}
+
+static CFDictionaryRef diHookCopyMultiple(CFArrayRef keys, CFStringRef appID,
+                                          CFStringRef userName, CFStringRef hostName) {
+    CFDictionaryRef d = di_orig_copyMultiple(keys, appID, userName, hostName);
+    int kind = diDomainKind(appID);
+    if (kind == 0) return d;
+    BOOL off = (kind == 1) ? diNKSDisabled() : diKBDisabled();
+    if (!off) return d;
+
+    NSSet *boolSet = (kind == 1) ? diNKSBoolSet : diKBBoolSet;
+    NSSet *strSet = (kind == 2) ? diKBStringSet : nil;
+
+    CFMutableDictionaryRef m = CFDictionaryCreateMutable(NULL, 0,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    if (!m) return d;
+
+    if (d) {
+        CFIndex n = CFDictionaryGetCount(d);
+        if (n > 0) {
+            const void **klist = (const void **)malloc(sizeof(void *) * (size_t)n);
+            const void **vlist = (const void **)malloc(sizeof(void *) * (size_t)n);
+            if (klist && vlist) {
+                CFDictionaryGetKeysAndValues(d, klist, vlist);
+                for (CFIndex i = 0; i < n; i++) {
+                    CFStringRef k = (CFStringRef)klist[i];
+                    CFPropertyListRef val = (CFPropertyListRef)vlist[i];
+                    CFPropertyListRef out = val;
+                    if (diKeyIn(k, boolSet)) {
+                        out = kCFBooleanFalse;
+                    } else if (strSet && diKeyIn(k, strSet)) {
+                        out = CFSTR("");
+                    } else if (val && CFGetTypeID(val) == CFBooleanGetTypeID()) {
+                        out = kCFBooleanFalse;
+                    }
+                    CFDictionarySetValue(m, klist[i], out);
+                }
+            }
+            if (klist) free(klist);
+            if (vlist) free(vlist);
+        }
+        CFRelease(d);
+    }
+
+    // keysToFetch == NULL 时调用方拿的是整个域的快照: 缺失的布尔键补 false,
+    // 防止插件对缺失键回退到硬编码默认 True。
+    if (keys == NULL) {
+        for (NSString *k in boolSet) {
+            CFStringRef cfk = (__bridge CFStringRef)k;
+            if (!CFDictionaryContainsKey(m, cfk))
+                CFDictionarySetValue(m, cfk, kCFBooleanFalse);
+        }
+        if (strSet) {
+            for (NSString *k in strSet) {
+                CFStringRef cfk = (__bridge CFStringRef)k;
+                if (!CFDictionaryContainsKey(m, cfk))
+                    CFDictionarySetValue(m, cfk, CFSTR(""));
+            }
+        }
+    }
+    return m;
+}
+
+__attribute__((constructor))
+static void diMasterGateInit(void) {
+    // 设置 App 里不拦截: 设置页仍按真实存储值显示各个开关
+    NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
+    if ([bid isEqualToString:@"com.apple.Preferences"]) return;
+
+    diNKSBoolSet = [NSSet setWithArray:@[
+        @"NKSWholeKeyboardCursorEnabled",
+        @"NKSCandidateGradientEnabled",
+        @"NKSCompactT9CandidateBarEnabled",
+        @"NKSCandidateBarBackgroundColorEnabled",
+        @"NKSCandidateArrowBackgroundColorEnabled",
+        @"NKSHideCandidateSeparatorLine",
+        @"NKSSkinOverlayEnabled",
+        @"NKSHideOriginalSkinEnabled",
+        @"NKSHideSystemKeyBackground",
+        @"NKSKeyboardBackgroundColorEnabled",
+        @"NKSTapGradientLayerEnabled",
+        @"NKSTapGradientUseHostView",
+        @"NKSHideOriginalTapPopup",
+        @"NKSHideOriginalTapPopup26Key",
+        @"NKSHideOriginalTapPopup9Key",
+        @"NKSHideOrdinaryKeyPressPopup",
+        @"NKSPressPopupDynamicGradientEnabled",
+        @"NKSDebugBordersEnabled",
+        @"NKSPerLetterSkinEnabled",
+    ]];
+    diKBBoolSet = [NSSet setWithArray:@[
+        @"toolbarFillRow",
+        @"hideToolbarIconBackground",
+        @"isEnableCandidateGradient",
+        @"candidateWordPopEnabled",
+        @"candidateUsePresetGradient",
+        @"candidateUseCustomGradient",
+        @"candidateUseFixedColor",
+        @"isEnableKeyShadow",
+        @"isEnableKeyBorder",
+        @"keyDashedBorderEnabled",
+        @"isEnableTouchRipple",
+        @"touchGlowColorBloom",
+        @"keyFireworksEnabled",
+        @"keyJellyBounceEnabled",
+        @"keyPressScaleEnabled",
+        @"keyGlowExpandEnabled",
+        @"keyWiggleEnabled",
+        @"touchGlowRandomized",
+        @"touchGlowBubblesEnabled",
+        @"touchGlowRisingBubblesEnabled",
+        @"touchGlowBubbleSpreadEnabled",
+        @"touchGlowBubbleRandomSize",
+        @"touchGlowBubbleRandomColor",
+        @"touchGlowFixedColorEnabled",
+        @"deleteKeyImplodeEnabled",
+        @"hideChineseEnglish",
+        @"hideSeparatorLine",
+        @"hideSystemKeyBackground",
+        @"enableSkinReplace",
+        @"isEnableBackgroundColor",
+        @"isEnableGenerateCellColor",
+        @"perKeyColorsEnabled",
+        @"perKeyLabelsEnabled",
+        @"lightBackgroundColorEnabled",
+        @"darkBackgroundColorEnabled",
+        @"keyColorLightNormalEnabled",
+        @"keyColorLightPressedEnabled",
+        @"keyColorDarkNormalEnabled",
+        @"keyColorDarkPressedEnabled",
+    ]];
+    diKBStringSet = [NSSet setWithArray:@[ @"skinName", @"skinPath" ]];
+
+    BOOL ok1 = MSHookFunction((void *)CFPreferencesCopyValue,
+                              (void *)diHookCopyValue, (void **)&di_orig_copyValue);
+    BOOL ok2 = MSHookFunction((void *)CFPreferencesCopyAppValue,
+                              (void *)diHookCopyAppValue, (void **)&di_orig_copyAppValue);
+    BOOL ok3 = MSHookFunction((void *)CFPreferencesCopyMultiple,
+                              (void *)diHookCopyMultiple, (void **)&di_orig_copyMultiple);
+    if (!ok1 || !ok2 || !ok3) return;
+
+    // 总开关处于关闭状态时: 本插件的 hook 可能比原插件构造器晚一行执行(首帧可能已读到旧值),
+    // 延迟补发一次重载通知, 让原插件再按"全 false"的配置刷新一遍。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        CFNotificationCenterRef c = CFNotificationCenterGetDarwinNotifyCenter();
+        if (diNKSDisabled())
+            CFNotificationCenterPostNotification(c, (__bridge CFStringRef)kNKSNotify, NULL, NULL, true);
+        if (diKBDisabled())
+            CFNotificationCenterPostNotification(c, (__bridge CFStringRef)kKBNotify, NULL, NULL, true);
+    });
+}
