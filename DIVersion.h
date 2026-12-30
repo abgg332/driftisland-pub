@@ -2,5 +2,5 @@
    以后只改这里, 两个目标都包含它。 */
 #ifndef DI_VERSION_H
 #define DI_VERSION_H
-#define DI_VERSION @"3.4.0"
+#define DI_VERSION @"3.4.1"
 #endif

@@ -22,10 +22,15 @@ prefs = lib / 'PreferenceBundles'
 tweaks.mkdir(parents=True, exist_ok=True)
 prefs.mkdir(parents=True, exist_ok=True)
 
-dylib = tweaks / 'KBBeautify.dylib'
+# 3.4.1: 不再让 Substrate 按 Filter 自动加载 (关闭总开关时无法撤销已安装的 hook)。
+# 改名为 KBBeautifyPayload.dylib 且不安装 KBBeautify.plist, 由 DIMasterGate 在进程内按
+# 总开关状态 dlopen —— 开=加载(100% 原版), 关=完全不加载(等于没装这个插件)。
+dylib = tweaks / 'KBBeautifyPayload.dylib'
 shutil.copy2(vendor / 'KBBeautify.dylib', dylib)
 dylib.chmod(0o755)
-shutil.copy2(vendor / 'KBBeautify.plist', tweaks / 'KBBeautify.plist')
+old_plist = tweaks / 'KBBeautify.plist'
+if old_plist.exists():
+    old_plist.unlink()
 
 bundle = prefs / 'KBBeautifyPrefs.bundle'
 if bundle.exists():

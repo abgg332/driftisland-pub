@@ -164,64 +164,85 @@ static CFNumberRef diZeroNumber(void) {
     return z;
 }
 
-/* ---------------- 函数级拦截：KBBeautify 的偏好读取函数 ---------------- */
+/* ---------------- 微信键盘载荷按总开关动态加载 ---------------- */
 
-// KBBeautify.dylib (arm64e) 所有偏好读取都走这个函数：输入 key(NSString)，返回配置值(id)
-static const uintptr_t kKBConfigGetterOffset = 0x17dac;
+// 3.4.1: 「关闭 = 等同于没装这个插件」。
+// 不再去拦截 KBBeautify 的偏好读取（它会绕过拦截直接读 kbskin 文件/缓存，导致皮肤仍生效），
+// 而是把 KBBeautify 本体改名为 KBBeautifyPayload.dylib（不再带注入 Filter 让 Substrate 自动加载），
+// 由本门控在进程内按总开关状态决定是否 dlopen：
+//   - 开：dlopen 载荷，原插件全部 hook/皮肤照常生效（100% 原版行为）。
+//   - 关：完全不加载，进程里根本没有这个插件，等于没安装。
+// 总开关在设置页切换时发 Darwin 通知：
+//   - 切到开：已存活进程内立即 dlopen 载荷并触发重载通知，立即生效。
+//   - 切到关：若当前是微信键盘扩展进程且已加载载荷，则主动退出该扩展进程，系统下次弹出键盘时
+//     会重新拉起一个不加载载荷的新进程；效果立刻消失。
 
-static uintptr_t gKBImageBase = 0;
-static id (*di_orig_kbGetter)(id) = NULL;
-static volatile int gKBHookHits = 0;
+static const char *kKBPayloadName = "KBBeautifyPayload.dylib";
 
-static id diSanitizeKBValue(id key, id orig) {
-    if ([key isKindOfClass:[NSString class]]) {
-        NSString *k = (NSString *)key;
-        if ([diKBBoolSet containsObject:k]) return @NO;
-        if ([diKBStringSet containsObject:k]) return @"";
-        if ([diKBNumberSet containsObject:k]) return @0;
+static void *gKBPayloadHandle = NULL;
+static volatile int gKBPayloadLoadAttempted = 0;
+
+static BOOL diIsKeyboardHost(void) {
+    NSBundle *mb = [NSBundle mainBundle];
+    NSString *bid = mb.bundleIdentifier.lowercaseString ?: @"";
+    if ([bid containsString:@"keyboard"] || [bid containsString:@"wxkb"] || [bid containsString:@"kbskin"]) return YES;
+    const char *pn = getprogname();
+    if (pn) {
+        NSString *p = [[NSString stringWithUTF8String:pn] lowercaseString] ?: @"";
+        if ([p containsString:@"keyboard"] || [p containsString:@"wxkb"]) return YES;
     }
-    if (orig) {
-        // 未知键按原值类型给出“无效果”的空值，避免原插件按默认值走开启分支
-        if ([orig isKindOfClass:[NSNumber class]]) return @0;
-        if ([orig isKindOfClass:[NSString class]]) return @"";
-        if ([orig isKindOfClass:[NSDictionary class]]) return @{};
-        if ([orig isKindOfClass:[NSArray class]]) return @[];
+    NSString *path = mb.bundlePath.lowercaseString ?: @"";
+    if ([path hasSuffix:@".appex"] &&
+        ([bid containsString:@"tencent"] || [bid containsString:@"wechat"] || [bid containsString:@"xin"] ||
+         [path containsString:@"tencent"] || [path containsString:@"wechat"] || [path containsString:@"wx"])) return YES;
+    return NO;
+}
+
+static void diKBLoadPayloadIfEnabled(void);
+
+static NSString *diKBPayloadPath(void) {
+    Dl_info info;
+    if (dladdr((void *)&diKBLoadPayloadIfEnabled, &info) && info.dli_fname && info.dli_fname[0]) {
+        NSString *selfPath = [NSString stringWithUTF8String:info.dli_fname];
+        NSString *dir = selfPath.stringByDeletingLastPathComponent;
+        if (dir.length) {
+            // 不先做 fileExists 检查: 键盘扩展沙盒可能限制 stat, 直接交给 dlopen 判断
+            return [dir stringByAppendingPathComponent:[NSString stringWithUTF8String:kKBPayloadName]];
+        }
+    }
+    NSArray<NSString *> *cands = @[
+        [@"/var/jb/Library/MobileSubstrate/DynamicLibraries" stringByAppendingPathComponent:[NSString stringWithUTF8String:kKBPayloadName]],
+        [@"/Library/MobileSubstrate/DynamicLibraries" stringByAppendingPathComponent:[NSString stringWithUTF8String:kKBPayloadName]],
+    ];
+    for (NSString *p in cands) {
+        if ([[NSFileManager defaultManager] fileExistsAtPath:p]) return p;
     }
     return nil;
 }
 
-static id diKBGetterHook(id key) {
-    id r = di_orig_kbGetter ? di_orig_kbGetter(key) : nil;
-    if (!diKBDisabled()) return r;
-    int n = __atomic_fetch_add(&gKBHookHits, 1, __ATOMIC_RELAXED);
-    if (n < 6) diGateLog(@"拦截 KB 配置读取 key=%@ 原值=%@", key, r);
-    return diSanitizeKBValue(key, r);
-}
-
-static void diInstallKBGetterHook(uintptr_t base) {
-    if (gKBImageBase) return;
-    gKBImageBase = base;
-    unsigned char *fn = (unsigned char *)(base + kKBConfigGetterOffset);
-    // 校验 pacibsp 指令（7f 23 03 d5），防止版本不匹配时误钩
-    if (!(fn[0] == 0x7f && fn[1] == 0x23 && fn[2] == 0x03 && fn[3] == 0xd5)) {
+static void diKBLoadPayloadIfEnabled(void) {
+    if (gKBPayloadHandle) return;
+    if (diKBDisabled()) return;
+    __atomic_store_n(&gKBPayloadLoadAttempted, 1, __ATOMIC_RELEASE);
+    NSString *path = diKBPayloadPath();
+    if (!path) {
         gGateVerbose = 1;
-        diGateLog(@"KBBeautify 配置读取函数校验失败(base=%p), 跳过函数级拦截", (void *)base);
+        diGateLog(@"找不到微信键盘载荷 %s", kKBPayloadName);
         return;
     }
-    MSHookFunction((void *)fn, (void *)diKBGetterHook, (void **)&di_orig_kbGetter);
-    diGateLog(@"KBBeautify 配置读取函数已拦截 base=%p orig=%p", (void *)base, di_orig_kbGetter);
-}
-
-static void diImageAdded(const struct mach_header *mh, intptr_t slide) {
-    (void)slide;
-    const char *nm = NULL;
-    uint32_t cnt = _dyld_image_count();
-    for (uint32_t i = 0; i < cnt; i++) {
-        if (_dyld_get_image_header(i) == mh) { nm = _dyld_get_image_name(i); break; }
+    void *h = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
+    if (!h) {
+        const char *err = dlerror();
+        h = dlopen(path.fileSystemRepresentation, RTLD_LAZY | RTLD_GLOBAL);
+        if (!h) {
+            gGateVerbose = 1;
+            diGateLog(@"微信键盘载荷加载失败 %@ err=%s", path, err ? err : "?");
+            return;
+        }
     }
-    if (!nm || !strstr(nm, "KBBeautify")) return;
+    gKBPayloadHandle = h;
     gGateVerbose = 1;
-    diInstallKBGetterHook((uintptr_t)mh);
+    diGateLog(@"微信键盘载荷已加载 %@ (总开关=开)", path);
 }
 
 /* ---------------- CFPreferences 门控（兜底 + 原生键盘） ---------------- */
@@ -323,17 +344,32 @@ static void diGateChangedCallback(CFNotificationCenterRef center, void *observer
                                   CFStringRef name, const void *object, CFDictionaryRef userInfo) {
     (void)center; (void)observer; (void)name; (void)object; (void)userInfo;
     diKBRefreshDisabled();
-    if (diKBDisabled()) {
-        CFNotificationCenterRef c = CFNotificationCenterGetDarwinNotifyCenter();
-        CFNotificationCenterPostNotification(c, (__bridge CFStringRef)kKBNotify, NULL, NULL,
-                                             CFNotificationSuspensionBehaviorDeliverImmediately);
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
-                (__bridge CFStringRef)kKBNotify, NULL, NULL,
-                CFNotificationSuspensionBehaviorDeliverImmediately);
-        });
-    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        diKBRefreshDisabled();
+        if (!diKBDisabled()) {
+            // 切到开: 若本进程还没加载载荷, 立即加载 → 插件马上生效
+            if (!gKBPayloadHandle) {
+                diKBLoadPayloadIfEnabled();
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                    if (!diKBDisabled())
+                        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                            (__bridge CFStringRef)kKBNotify, NULL, NULL,
+                            CFNotificationSuspensionBehaviorDeliverImmediately);
+                });
+            }
+        } else {
+            // 切到关: 键盘扩展进程里若已加载载荷, 直接退出进程; 下次弹出键盘会重新拉起
+            // 一个不加载载荷的干净进程 → 等价于没装这个插件。
+            if (gKBPayloadHandle && diIsKeyboardHost()) {
+                diGateLog(@"总开关已关闭, 退出键盘扩展进程以彻底停用微信键盘插件");
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                    _exit(0);
+                });
+            }
+        }
+    });
 }
 
 __attribute__((constructor))
@@ -442,35 +478,18 @@ static void diMasterGateInit(void) {
         diGateChangedCallback, (__bridge CFStringRef)kKBGateChanged, NULL,
         CFNotificationSuspensionBehaviorDeliverImmediately);
 
-    // 3.4.0: 找到已加载的 KBBeautify 就立刻挂钩；后续再加载的靠 add_image 回调
-    uint32_t imgCount = _dyld_image_count();
-    for (uint32_t i = 0; i < imgCount; i++) {
-        const char *nm = _dyld_get_image_name(i);
-        if (nm && strstr(nm, "KBBeautify")) {
-            gGateVerbose = 1;
-            const struct mach_header *mh = _dyld_get_image_header(i);
-            diInstallKBGetterHook((uintptr_t)mh);
-            diGateLog(@"本进程命中 KBBeautify 镜像: %s", nm);
-            break;
-        }
-    }
-    _dyld_register_func_for_add_image(diImageAdded);
+    // 3.4.1: 按总开关状态决定是否加载微信键盘载荷
+    BOOL kbHost = diIsKeyboardHost();
+    if (kbHost) gGateVerbose = 1;
+    if (kbHost)
+        diGateLog(@"微信键盘门控初始化: 状态=%@", diKBDisabled() ? @"关(不加载插件)" : @"开(加载插件)");
+    diKBLoadPayloadIfEnabled();
 
-    // 若总开关处于关闭状态，延迟补发一次重载通知，让原插件按全关重新渲染
+    // 原生键盘: 若总开关处于关闭状态, 延迟补发一次重载通知
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         CFNotificationCenterRef c = CFNotificationCenterGetDarwinNotifyCenter();
         if (diNKSDisabled())
             CFNotificationCenterPostNotification(c, (__bridge CFStringRef)kNKSNotify, NULL, NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
-        if (diKBDisabled()) {
-            CFNotificationCenterPostNotification(c, (__bridge CFStringRef)kKBNotify, NULL, NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
-                           dispatch_get_main_queue(), ^{
-                if (diKBDisabled())
-                    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
-                        (__bridge CFStringRef)kKBNotify, NULL, NULL,
-                        CFNotificationSuspensionBehaviorDeliverImmediately);
-            });
-        }
     });
 }
