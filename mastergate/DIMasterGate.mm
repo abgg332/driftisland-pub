@@ -243,13 +243,13 @@ static void diMasterGateInit(void) {
     ]];
     diKBStringSet = [NSSet setWithArray:@[ @"skinName", @"skinPath" ]];
 
-    BOOL ok1 = MSHookFunction((void *)CFPreferencesCopyValue,
-                              (void *)diHookCopyValue, (void **)&di_orig_copyValue);
-    BOOL ok2 = MSHookFunction((void *)CFPreferencesCopyAppValue,
-                              (void *)diHookCopyAppValue, (void **)&di_orig_copyAppValue);
-    BOOL ok3 = MSHookFunction((void *)CFPreferencesCopyMultiple,
-                              (void *)diHookCopyMultiple, (void **)&di_orig_copyMultiple);
-    if (!ok1 || !ok2 || !ok3) return;
+    MSHookFunction((void *)CFPreferencesCopyValue,
+                   (void *)diHookCopyValue, (void **)&di_orig_copyValue);
+    MSHookFunction((void *)CFPreferencesCopyAppValue,
+                   (void *)diHookCopyAppValue, (void **)&di_orig_copyAppValue);
+    MSHookFunction((void *)CFPreferencesCopyMultiple,
+                   (void *)diHookCopyMultiple, (void **)&di_orig_copyMultiple);
+    if (!di_orig_copyValue || !di_orig_copyAppValue || !di_orig_copyMultiple) return;
 
     // 总开关处于关闭状态时: 本插件的 hook 可能比原插件构造器晚一行执行(首帧可能已读到旧值),
     // 延迟补发一次重载通知, 让原插件再按"全 false"的配置刷新一遍。
@@ -257,8 +257,8 @@ static void diMasterGateInit(void) {
                    dispatch_get_main_queue(), ^{
         CFNotificationCenterRef c = CFNotificationCenterGetDarwinNotifyCenter();
         if (diNKSDisabled())
-            CFNotificationCenterPostNotification(c, (__bridge CFStringRef)kNKSNotify, NULL, NULL, true);
+            CFNotificationCenterPostNotification(c, (__bridge CFStringRef)kNKSNotify, NULL, NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
         if (diKBDisabled())
-            CFNotificationCenterPostNotification(c, (__bridge CFStringRef)kKBNotify, NULL, NULL, true);
+            CFNotificationCenterPostNotification(c, (__bridge CFStringRef)kKBNotify, NULL, NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
     });
 }
