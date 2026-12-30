@@ -84,6 +84,8 @@ static BOOL diKBDisabledRaw(void) {
 static BOOL diKBDisabled(void) {
     int c = __atomic_load_n(&gKBDisabledCache, __ATOMIC_ACQUIRE);
     if (c < 0) {
+        // 3.3.11: 延迟到首次真正用到时再读偏好, 不在构造器里任何进程都读,
+        // 避免 SpringBoard 启动早期重入/卡死。
         c = diKBDisabledRaw() ? 1 : 0;
         __atomic_store_n(&gKBDisabledCache, c, __ATOMIC_RELEASE);
     }
@@ -198,123 +200,49 @@ static CFDictionaryRef diHookCopyMultiple(CFArrayRef keys, CFStringRef appID,
 }
 
 
-/* ===== 3.3.10: 微信键盘内存配置字典门控 =====
-   KBBeautify 启动时把 com.yourname.kbbeautify 的偏好读进自己的 NSMutableDictionary 缓存,
-   之后绘制/按键都走 -objectForKey:。只 hook CFPreferences 只能拦住首次读取, 开关关闭后
-   内存里仍是旧的 true, 表现为"关了还有特效/功能仍生效"。
-   这里在总开关关闭时, 直接拦截 NSDictionary / NSMutableDictionary(含类簇子类) 的
-   objectForKey: / objectForKeyedSubscript:, 对微信键盘自己的配置键返回 false/空串,
-   相当于插件没读到任何开启项; 总开关打开时原样放行, 不影响任何其他代码。 */
-typedef struct {
-    Class cls;
-    SEL sel;
-    IMP orig;
-} DIHookEntry;
+/* ===== 3.3.11: 微信键盘偏好快照文件门控(替代 3.3.10 的全字典 hook) =====
+   3.3.10 曾把 NSDictionary / NSMutableDictionary 的 objectForKey: 全部 hook 一遍,
+   并会在 hook 内触发 CFPreferences 读取(其内部又使用 NSDictionary), 存在递归/重入风险,
+   且会进入 SpringBoard 等所有 UIKit 进程 -> 导致 SpringBoard 崩溃循环/卡死, 卡在安全模式。
+   这里彻底移除全局字典 hook, 改为只拦原插件自己的偏好快照文件读取:
+   KBBeautify 重载配置时会读 /var/tmp/com.yourname.kbbeautify.plist(dictionaryWithContentsOfFile:),
+   总开关关闭时直接返回空字典/失败, 配合 CFPreferences 门控即可让全部开关回落到默认(关闭)。
+   只重定向两个方法, 不枚举类、不在其中做任何偏好读取, 对系统进程零影响。 */
+static id (*di_orig_dictWithContentsOfFile)(id, SEL, NSString *);
+static id (*di_orig_dictInitWithContentsOfFile)(id, SEL, NSString *);
+static IMP di_prev_dictWithContentsOfFile = NULL;
+static IMP di_prev_dictInitWithContentsOfFile = NULL;
 
-static DIHookEntry gDictHookEntries[96];
-static int gDictHookCount = 0;
-
-static IMP diFindDictOrig(Class cls, SEL sel) {
-    for (Class c = cls; c; c = class_getSuperclass(c)) {
-        for (int i = 0; i < gDictHookCount; i++) {
-            if (gDictHookEntries[i].cls == c && sel_isEqual(gDictHookEntries[i].sel, sel))
-                return gDictHookEntries[i].orig;
-        }
-    }
-    return NULL;
+static BOOL diIsKBConfigPath(id path) {
+    if (!path || ![path isKindOfClass:[NSString class]]) return NO;
+    return [path rangeOfString:@"kbbeautify" options:NSCaseInsensitiveSearch].location != NSNotFound;
 }
 
-typedef struct { void *retAddr; int isKB; } DICallerCache;
-static DICallerCache gCallerCache[32];
-
-static BOOL diCallerIsKB(void *retAddr) {
-    if (!retAddr) return NO;
-    for (int i = 0; i < 32; i++) {
-        if (gCallerCache[i].retAddr == retAddr) return gCallerCache[i].isKB == 1;
-    }
-    int isKB = 0;
-    Dl_info info;
-    if (dladdr(retAddr, &info) && info.dli_fname && strstr(info.dli_fname, "KBBeautify")) isKB = 1;
-    for (int i = 0; i < 32; i++) {
-        if (!gCallerCache[i].retAddr) {
-            gCallerCache[i].retAddr = retAddr;
-            gCallerCache[i].isKB = isKB;
-            break;
-        }
-    }
-    return isKB == 1;
+static id diHookDictWithContentsOfFile(id self, SEL _cmd, NSString *path) {
+    if (diIsKBConfigPath(path) && diKBDisabled()) return @{};
+    IMP orig = di_prev_dictWithContentsOfFile ? di_prev_dictWithContentsOfFile : (IMP)di_orig_dictWithContentsOfFile;
+    return ((id (*)(id, SEL, NSString *))orig)(self, _cmd, path);
 }
 
-static id diDictSanitize(id key, id origResult, void *retAddr) {
-    if (!key || ![key isKindOfClass:[NSString class]]) return origResult;
-    CFStringRef cfk = (__bridge CFStringRef)key;
-    if (diKeyIn(cfk, diKBBoolSet)) {
-        return (id)kCFBooleanFalse;
+static id diHookDictInitWithContentsOfFile(id self, SEL _cmd, NSString *path) {
+    if (diIsKBConfigPath(path) && diKBDisabled()) {
+        return nil;
     }
-    if (diKeyIn(cfk, diKBStringSet)) return @"";
-    /* 数值/颜色等外观参数: 仅对 KBBeautify 自己的配置键生效, 当作没有偏好(返回 nil),
-       等价于全新安装, 圆角/阴影/描边等不依赖布尔开关的参数也一并失效。 */
-    if (diKeyIn(cfk, diKBOtherSet) && diCallerIsKB(retAddr)) return nil;
-    return origResult;
+    IMP orig = di_prev_dictInitWithContentsOfFile ? di_prev_dictInitWithContentsOfFile : (IMP)di_orig_dictInitWithContentsOfFile;
+    return ((id (*)(id, SEL, NSString *))orig)(self, _cmd, path);
 }
 
-static id diHookObjectForKey(id self, SEL _cmd, id key) {
-    IMP orig = diFindDictOrig(object_getClass(self), _cmd);
-    id r = orig ? ((id (*)(id, SEL, id))orig)(self, _cmd, key) : nil;
-    if (diKBDisabled()) return diDictSanitize(key, r, __builtin_return_address(0));
-    return r;
-}
-
-static id diHookObjectForKeyedSubscript(id self, SEL _cmd, id key) {
-    IMP orig = diFindDictOrig(object_getClass(self), _cmd);
-    id r = orig ? ((id (*)(id, SEL, id))orig)(self, _cmd, key) : nil;
-    if (diKBDisabled()) return diDictSanitize(key, r, __builtin_return_address(0));
-    return r;
-}
-
-static void diInstallDictHooks(void) {
-    static SEL sels[2];
-    sels[0] = @selector(objectForKey:);
-    sels[1] = @selector(objectForKeyedSubscript:);
-
-    int count = objc_getClassList(NULL, 0);
-    if (count <= 0) return;
-    Class *classes = (Class *)malloc(sizeof(Class) * (size_t)count);
-    if (!classes) return;
-    count = objc_getClassList(classes, count);
-
-    Class root1 = [NSDictionary class];
-    Class root2 = [NSMutableDictionary class];
-    for (int i = 0; i < count; i++) {
-        Class cls = classes[i];
-        BOOL isDict = NO;
-        for (Class c = cls; c; c = class_getSuperclass(c)) {
-            if (c == root1 || c == root2) { isDict = YES; break; }
-        }
-        if (!isDict) continue;
-        for (int s = 0; s < 2; s++) {
-            unsigned int mcount = 0;
-            Method *list = class_copyMethodList(cls, &mcount);
-            Method target = NULL;
-            for (unsigned int m = 0; m < mcount; m++) {
-                if (sel_isEqual(method_getName(list[m]), sels[s])) { target = list[m]; break; }
-            }
-            if (list) free(list);
-            if (!target) continue;
-            IMP orig = method_getImplementation(target);
-            // 跳过已经是我们自己 hook 的情况
-            if (s == 0 && orig == (IMP)diHookObjectForKey) continue;
-            if (s == 1 && orig == (IMP)diHookObjectForKeyedSubscript) continue;
-            if (gDictHookCount >= 96) break;
-            gDictHookEntries[gDictHookCount].cls = cls;
-            gDictHookEntries[gDictHookCount].sel = sels[s];
-            gDictHookEntries[gDictHookCount].orig = orig;
-            gDictHookCount++;
-            method_setImplementation(target,
-                s == 0 ? (IMP)diHookObjectForKey : (IMP)diHookObjectForKeyedSubscript);
-        }
+static void diInstallSnapshotHooks(void) {
+    Method cm = class_getClassMethod([NSDictionary class], @selector(dictionaryWithContentsOfFile:));
+    if (cm) {
+        di_orig_dictWithContentsOfFile = (id (*)(id, SEL, NSString *))method_getImplementation(cm);
+        di_prev_dictWithContentsOfFile = method_setImplementation(cm, (IMP)diHookDictWithContentsOfFile);
     }
-    free(classes);
+    Method im = class_getInstanceMethod([NSDictionary class], @selector(initWithContentsOfFile:));
+    if (im) {
+        di_orig_dictInitWithContentsOfFile = (id (*)(id, SEL, NSString *))method_getImplementation(im);
+        di_prev_dictInitWithContentsOfFile = method_setImplementation(im, (IMP)diHookDictInitWithContentsOfFile);
+    }
 }
 
 static void diGateChangedCallback(CFNotificationCenterRef center, void *observer,
@@ -456,12 +384,11 @@ static void diMasterGateInit(void) {
                    (void *)diHookCopyMultiple, (void **)&di_orig_copyMultiple);
     if (!di_orig_copyValue || !di_orig_copyAppValue || !di_orig_copyMultiple) return;
 
-    // 3.3.10: 订阅总开关变化 + 拦截微信键盘内存配置字典, 让关闭实时生效
-    diKBRefreshDisabled();
+    // 3.3.11: 订阅总开关变化 + 仅拦截原插件偏好快照文件读取
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
         diGateChangedCallback, (__bridge CFStringRef)kKBGateChanged, NULL,
         CFNotificationSuspensionBehaviorDeliverImmediately);
-    diInstallDictHooks();
+    diInstallSnapshotHooks();
 
     // 总开关处于关闭状态时: 本插件的 hook 可能比原插件构造器晚一行执行(首帧可能已读到旧值),
     // 延迟补发一次重载通知, 让原插件再按"全 false"的配置刷新一遍。
