@@ -78,6 +78,8 @@ static BOOL diNKSDisabled(void) {
 
 static BOOL diKBDisabledRaw(void) {
     // 3.3.9: 总开关存独立域(避免被 KBBeautify 重写自己的偏好文件覆盖), 默认开启
+    // 3.3.12: 先 Synchronize, 避免长驻进程内 cfprefsd 缓存拿不到设置页刚写的值
+    if (di_orig_copyAppValue) CFPreferencesAppSynchronize((__bridge CFStringRef)kKBGateDomain);
     return !diReadBool((__bridge CFStringRef)kKBGateDomain, CFSTR("KBPluginEnabled"), YES);
 }
 
