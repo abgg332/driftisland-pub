@@ -5177,6 +5177,67 @@ static void diOpenHomeBarPickWindow(void) {
     return s;
 }
 
+/* ===== 3.4: 水印设置页顶部头像换为「全局水印」图标 =====
+   不改动原版远程头像 URL(改成 file:// 在无 /var/jb 的 RootHide 环境会让 NSURLSession
+   加载失败并导致设置页闪退), 只在原版控制器自己的方法表上包一层 viewDidLoad,
+   把顶部头像视图的 image 换成 bundle 内的 g.png。 */
+static BOOL diWMSwapAvatarInView(UIView *root, UIView *cur, UIImage *av, BOOL *done) {
+    if (*done || !cur) return NO;
+    @try {
+        if ([cur isKindOfClass:UIImageView.class]) {
+            UIImageView *iv = (UIImageView *)cur;
+            CGSize s = iv.bounds.size;
+            if (s.width >= 34 && s.width <= 120 && s.height >= 34 && s.height <= 120 &&
+                fabs(s.width - s.height) <= 10 && iv.image) {
+                CGRect r = [iv convertRect:iv.bounds toView:root];
+                if (r.origin.y >= 0 && r.origin.y < 160) {
+                    iv.image = av;
+                    iv.contentMode = UIViewContentModeScaleAspectFill;
+                    iv.clipsToBounds = YES;
+                    *done = YES;
+                    return YES;
+                }
+            }
+        }
+        for (UIView *sub in cur.subviews) {
+            if (diWMSwapAvatarInView(root, sub, av, done)) return YES;
+        }
+    } @catch (__unused NSException *e) {}
+    return NO;
+}
+static void diInstallWatermarkAvatarPatch(void) {
+    static BOOL installed = NO;
+    if (installed) return;
+    Class cls = NSClassFromString(@"BinglanRootListController");
+    if (!cls) return;
+    Method m = class_getInstanceMethod(cls, @selector(viewDidLoad));
+    if (!m) return;
+    IMP orig = method_getImplementation(m);
+    IMP fwd = imp_implementationWithBlock(^(id slf) {
+        if (orig) ((void (*)(id, SEL))orig)(slf, @selector(viewDidLoad));
+        __weak id wk = slf;
+        for (NSNumber *sec in @[@0.3, @1.0, @2.0]) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(sec.doubleValue * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                @try {
+                    id s = wk;
+                    if (!s) return;
+                    UIView *root = [s valueForKey:@"view"];
+                    if (!root) return;
+                    NSString *bp = [[NSBundle bundleForClass:cls] bundlePath];
+                    NSString *gp = [bp stringByAppendingPathComponent:@"g.png"];
+                    UIImage *av = [UIImage imageWithContentsOfFile:gp];
+                    if (!av) return;
+                    BOOL done = NO;
+                    diWMSwapAvatarInView(root, root, av, &done);
+                } @catch (__unused NSException *e) {}
+            });
+        }
+    });
+    class_replaceMethod(cls, @selector(viewDidLoad), fwd, method_getTypeEncoding(m));
+    installed = YES;
+}
+
 /* ===== 3.2.91: 全局水印Pro —— 内嵌原版 blqjsyPrefs.bundle =====
    原版设置控制器 BinglanRootListController 在 blqjsyPrefs.bundle 里,
    找到并 load 后交给 diOpenPage 走既有 push 流程, 100% 保留原版界面与功能。 */
@@ -5209,9 +5270,11 @@ static void diOpenHomeBarPickWindow(void) {
         }
         if (NSClassFromString(@"BinglanRootListController")) {
             loaded = YES;
+            diInstallWatermarkAvatarPatch();
             return YES;
         }
     }
+    if (NSClassFromString(@"BinglanRootListController")) diInstallWatermarkAvatarPatch();
     return NSClassFromString(@"BinglanRootListController") != nil;
 }
 
@@ -6937,7 +7000,50 @@ static NSString *gDIIslandColorKey = nil;
 }
 @end
 
+/* 3.4: 控制中心全局果冻弹性动画 2.2 —— 与原版共用偏好域和刷新通知 */
+static NSString *const kJADomain = @"com.junzai.jellyanimation";
+static NSString *const kJAReload = @"com.junzai.jellyanimation/ReloadPrefs";
+
 @implementation DICCSettings
+- (id)diJAReadValue:(PSSpecifier *)spec {
+    NSString *key = [spec propertyForKey:@"key"];
+    if (!key.length) return nil;
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kJADomain);
+    id v = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key,
+                                                       (__bridge CFStringRef)kJADomain));
+    if ([v isKindOfClass:NSNumber.class]) return v;
+    return [spec propertyForKey:@"default"];
+}
+- (void)diJASetValue:(id)value specifier:(PSSpecifier *)spec {
+    NSString *key = [spec propertyForKey:@"key"];
+    if (!key.length || !value) return;
+    CFPreferencesSetAppValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)value,
+                             (__bridge CFStringRef)kJADomain);
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kJADomain);
+    [[NSNotificationCenter defaultCenter] postNotificationName:kJAReload object:nil];
+}
+- (PSSpecifier *)diJASwitch:(NSString *)name key:(NSString *)key def:(BOOL)def {
+    PSSpecifier *sp = [PSSpecifier preferenceSpecifierNamed:name target:self
+        set:@selector(diJASetValue:specifier:) get:@selector(diJAReadValue:)
+        detail:nil cell:PSSwitchCell edit:nil];
+    [sp setProperty:key forKey:@"key"];
+    [sp setProperty:kJADomain forKey:@"defaults"];
+    [sp setProperty:@(def) forKey:@"default"];
+    return sp;
+}
+- (PSSpecifier *)diJASlider:(NSString *)label key:(NSString *)key def:(double)def mn:(double)mn mx:(double)mx {
+    PSSpecifier *sp = [PSSpecifier preferenceSpecifierNamed:label target:self
+        set:@selector(diJASetValue:specifier:) get:@selector(diJAReadValue:)
+        detail:nil cell:PSSliderCell edit:nil];
+    [sp setProperty:key forKey:@"key"];
+    [sp setProperty:kJADomain forKey:@"defaults"];
+    [sp setProperty:@(def) forKey:@"default"];
+    [sp setProperty:@(mn) forKey:@"min"];
+    [sp setProperty:@(mx) forKey:@"max"];
+    [sp setProperty:@{ @"min": @(mn), @"max": @(mx), @"label": label } forKey:@"range"];
+    [sp setProperty:@0.05 forKey:@"diStep"];
+    return sp;
+}
 - (NSArray *)buildSpecifiers {
     NSMutableArray *specs = [NSMutableArray array];
     [specs addObject:[self groupSpec:@"控制中心" footer:@"控制中心播放器背景素材(图片/视频), 素材目录: /var/mobile/灵动岛/壁纸素材"]];
@@ -6954,6 +7060,12 @@ static NSString *gDIIslandColorKey = nil;
     [specs addObject:[self numSlider:@"背景模糊" key:@"wpBlur" def:0 mn:0 mx:100]];
     [specs addObject:[self switchSpec:@"声音" key:@"ccSoundOn" def:@NO]];
     [specs addObject:[self switchSpec:@"长按换素材" key:@"ccLongPressOn" def:@YES]];
+    /* 3.4: 果冻弹性动画(原版 JellyAnimation 2.2 全套设置并入控制中心页) */
+    [specs addObject:[self groupSpec:@"果冻弹性动画" footer:@"控制中心全局果冻弹性动画 2.2"]];
+    [specs addObject:[self diJASwitch:@"启用果冻动画" key:@"enabled" def:YES]];
+    [specs addObject:[self diJASlider:@"动画时长 (秒)" key:@"animationDuration" def:1.8 mn:0.5 mx:3.0]];
+    [specs addObject:[self diJASlider:@"速度倍率" key:@"animationSpeed" def:1.0 mn:0.1 mx:2.0]];
+    [specs addObject:[self diJASlider:@"果冻强度" key:@"jellyIntensity" def:0.85 mn:0.5 mx:1.2]];
     return specs;
 }
 
