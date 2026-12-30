@@ -200,49 +200,84 @@ static CFDictionaryRef diHookCopyMultiple(CFArrayRef keys, CFStringRef appID,
 }
 
 
-/* ===== 3.3.11: 微信键盘偏好快照文件门控(替代 3.3.10 的全字典 hook) =====
-   3.3.10 曾把 NSDictionary / NSMutableDictionary 的 objectForKey: 全部 hook 一遍,
-   并会在 hook 内触发 CFPreferences 读取(其内部又使用 NSDictionary), 存在递归/重入风险,
-   且会进入 SpringBoard 等所有 UIKit 进程 -> 导致 SpringBoard 崩溃循环/卡死, 卡在安全模式。
-   这里彻底移除全局字典 hook, 改为只拦原插件自己的偏好快照文件读取:
-   KBBeautify 重载配置时会读 /var/tmp/com.yourname.kbbeautify.plist(dictionaryWithContentsOfFile:),
-   总开关关闭时直接返回空字典/失败, 配合 CFPreferences 门控即可让全部开关回落到默认(关闭)。
-   只重定向两个方法, 不枚举类、不在其中做任何偏好读取, 对系统进程零影响。 */
-static id (*di_orig_dictWithContentsOfFile)(id, SEL, NSString *);
-static id (*di_orig_dictInitWithContentsOfFile)(id, SEL, NSString *);
+/* ===== 3.3.12: 微信键盘配置读取门控 =====
+   3.3.10 的全局 NSDictionary hook 会进入 SpringBoard 且可能递归, 导致安全模式, 已彻底移除。
+   3.3.11 只拦 dictionaryWithContentsOfFile:, 实测仍无效 —— 反查 KBBeautify 二进制的 arm64e
+   切片后确认: 它并不用 dictionaryWithContentsOfFile:, 而是 dlsym 拿 CFPropertyListCreateWithData /
+   CFPropertyListCreateFromXMLData, 先 [NSData dataWithContentsOfFile:] 读
+   /var/mobile(或 /var/jb、/var/tmp、插件容器)/.../com.yourname.kbbeautify.plist 再自己解析。
+   因此这里只拦「NSData / NSDictionary 读 com.yourname.kbbeautify(.plist) 或 com.yourname.kbskin(.txt)」,
+   总开关关闭时返回空数据/空字典 -> 原插件解析不到任何开启项, 回落到默认(全关)。
+   只重定向少量类方法, 不枚举类、不触碰全局字典, 不影响其他进程与系统代码。 */
+static inline BOOL diIsKBConfigPath(id path) {
+    if (!path || ![path isKindOfClass:[NSString class]]) return NO;
+    NSString *p = [(NSString *)path lowercaseString];
+    if ([p rangeOfString:@"com.yourname.kbbeautify"].location == NSNotFound &&
+        [p rangeOfString:@"com.yourname.kbskin"].location == NSNotFound) return NO;
+    return [p rangeOfString:@".plist"].location != NSNotFound ||
+           [p rangeOfString:@".txt"].location != NSNotFound;
+}
+
 static IMP di_prev_dictWithContentsOfFile = NULL;
 static IMP di_prev_dictInitWithContentsOfFile = NULL;
-
-static BOOL diIsKBConfigPath(id path) {
-    if (!path || ![path isKindOfClass:[NSString class]]) return NO;
-    return [path rangeOfString:@"kbbeautify" options:NSCaseInsensitiveSearch].location != NSNotFound;
-}
+static IMP di_prev_dataWithContentsOfFile = NULL;
+static IMP di_prev_dataWithContentsOfFileOpts = NULL;
+static IMP di_prev_dataInitWithContentsOfFile = NULL;
+static IMP di_prev_dataInitWithContentsOfFileOpts = NULL;
+static IMP di_prev_fmContentsAtPath = NULL;
 
 static id diHookDictWithContentsOfFile(id self, SEL _cmd, NSString *path) {
     if (diIsKBConfigPath(path) && diKBDisabled()) return @{};
-    IMP orig = di_prev_dictWithContentsOfFile ? di_prev_dictWithContentsOfFile : (IMP)di_orig_dictWithContentsOfFile;
-    return ((id (*)(id, SEL, NSString *))orig)(self, _cmd, path);
+    return ((id (*)(id, SEL, NSString *))di_prev_dictWithContentsOfFile)(self, _cmd, path);
 }
 
 static id diHookDictInitWithContentsOfFile(id self, SEL _cmd, NSString *path) {
-    if (diIsKBConfigPath(path) && diKBDisabled()) {
-        return nil;
-    }
-    IMP orig = di_prev_dictInitWithContentsOfFile ? di_prev_dictInitWithContentsOfFile : (IMP)di_orig_dictInitWithContentsOfFile;
-    return ((id (*)(id, SEL, NSString *))orig)(self, _cmd, path);
+    if (diIsKBConfigPath(path) && diKBDisabled()) return nil;
+    return ((id (*)(id, SEL, NSString *))di_prev_dictInitWithContentsOfFile)(self, _cmd, path);
+}
+
+static id diHookDataWithContentsOfFile(id self, SEL _cmd, NSString *path) {
+    if (diIsKBConfigPath(path) && diKBDisabled()) return [NSData data];
+    return ((id (*)(id, SEL, NSString *))di_prev_dataWithContentsOfFile)(self, _cmd, path);
+}
+
+static id diHookDataWithContentsOfFileOpts(id self, SEL _cmd, NSString *path, NSUInteger mask, NSError **err) {
+    if (diIsKBConfigPath(path) && diKBDisabled()) return [NSData data];
+    return ((id (*)(id, SEL, NSString *, NSUInteger, NSError **))di_prev_dataWithContentsOfFileOpts)(self, _cmd, path, mask, err);
+}
+
+static id diHookDataInitWithContentsOfFile(id self, SEL _cmd, NSString *path) {
+    if (diIsKBConfigPath(path) && diKBDisabled()) return [[NSData alloc] init];
+    return ((id (*)(id, SEL, NSString *))di_prev_dataInitWithContentsOfFile)(self, _cmd, path);
+}
+
+static id diHookDataInitWithContentsOfFileOpts(id self, SEL _cmd, NSString *path, NSUInteger mask, NSError **err) {
+    if (diIsKBConfigPath(path) && diKBDisabled()) return [[NSData alloc] init];
+    return ((id (*)(id, SEL, NSString *, NSUInteger, NSError **))di_prev_dataInitWithContentsOfFileOpts)(self, _cmd, path, mask, err);
+}
+
+static id diHookFMContentsAtPath(id self, SEL _cmd, NSString *path) {
+    if (diIsKBConfigPath(path) && diKBDisabled()) return [NSData data];
+    return ((id (*)(id, SEL, NSString *))di_prev_fmContentsAtPath)(self, _cmd, path);
 }
 
 static void diInstallSnapshotHooks(void) {
-    Method cm = class_getClassMethod([NSDictionary class], @selector(dictionaryWithContentsOfFile:));
-    if (cm) {
-        di_orig_dictWithContentsOfFile = (id (*)(id, SEL, NSString *))method_getImplementation(cm);
-        di_prev_dictWithContentsOfFile = method_setImplementation(cm, (IMP)diHookDictWithContentsOfFile);
-    }
-    Method im = class_getInstanceMethod([NSDictionary class], @selector(initWithContentsOfFile:));
-    if (im) {
-        di_orig_dictInitWithContentsOfFile = (id (*)(id, SEL, NSString *))method_getImplementation(im);
-        di_prev_dictInitWithContentsOfFile = method_setImplementation(im, (IMP)diHookDictInitWithContentsOfFile);
-    }
+    Method m;
+    m = class_getClassMethod([NSDictionary class], @selector(dictionaryWithContentsOfFile:));
+    if (m) di_prev_dictWithContentsOfFile = method_setImplementation(m, (IMP)diHookDictWithContentsOfFile);
+    m = class_getInstanceMethod([NSDictionary class], @selector(initWithContentsOfFile:));
+    if (m) di_prev_dictInitWithContentsOfFile = method_setImplementation(m, (IMP)diHookDictInitWithContentsOfFile);
+
+    m = class_getClassMethod([NSData class], @selector(dataWithContentsOfFile:));
+    if (m) di_prev_dataWithContentsOfFile = method_setImplementation(m, (IMP)diHookDataWithContentsOfFile);
+    m = class_getClassMethod([NSData class], @selector(dataWithContentsOfFile:options:error:));
+    if (m) di_prev_dataWithContentsOfFileOpts = method_setImplementation(m, (IMP)diHookDataWithContentsOfFileOpts);
+    m = class_getInstanceMethod([NSData class], @selector(initWithContentsOfFile:));
+    if (m) di_prev_dataInitWithContentsOfFile = method_setImplementation(m, (IMP)diHookDataInitWithContentsOfFile);
+    m = class_getInstanceMethod([NSData class], @selector(initWithContentsOfFile:options:error:));
+    if (m) di_prev_dataInitWithContentsOfFileOpts = method_setImplementation(m, (IMP)diHookDataInitWithContentsOfFileOpts);
+    m = class_getInstanceMethod([NSFileManager class], @selector(contentsAtPath:));
+    if (m) di_prev_fmContentsAtPath = method_setImplementation(m, (IMP)diHookFMContentsAtPath);
 }
 
 static void diGateChangedCallback(CFNotificationCenterRef center, void *observer,
