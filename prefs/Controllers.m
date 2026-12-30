@@ -41,6 +41,10 @@ static NSString *const kDIWallpaperRoot = @"/var/mobile/灵动岛/壁纸素材";
 /* 2.6.11: 通用字符串排序 —— 不用 sortedArrayUsingSelector:@selector(localizedCompare),
    它在部分系统上会对 __NSCFString 抛 unrecognized selector("点遮罩素材闪退"的根因)。 */
 static NSArray<NSString *> *diSortStrs(NSArray *arr);
+static void diInstallWeChatMasterSwitchHook(void);
+@interface UIViewController (DIKBPluginMaster)
+- (void)diKBPluginSwitchChanged:(UISwitch *)sender;
+@end
 
 /* 偏好字符串读写 */
 static NSString *readPrefString(NSString *key) {
@@ -5035,6 +5039,8 @@ static void diOpenHomeBarPickWindow(void) {
         /* 3.3.6: 微信键盘走内嵌原版 KBBeautifyPrefs.bundle */
         if ([cn isEqualToString:@"KBCompactRootController"]) {
             if (!cls) { if ([self diLoadWechatKeyboardPrefsBundle]) cls = NSClassFromString(cn); }
+            /* 3.3.8: 微信键盘原版设置页是代码自绘卡片, 不读 Root.plist; 注入独立总开关卡片 */
+            if (cls) diInstallWeChatMasterSwitchHook();
         }
         diStep(@"点进页: %@ → 类=%@ → class=%@ nav=%@",
                spec.name, cn, cls ? @"找到" : @"缺失", self.navigationController ? @"有" : @"无");
@@ -5379,6 +5385,212 @@ static void diInstallWatermarkAuthorFilter(void) {
     });
 }
 
+/* ===== 3.3.8: 微信键盘独立总开关(只控制微信键盘, 与原生键盘总开关互不影响) =====
+   原版 KBCompactRootController 是代码自绘的卡片页(不读 Root.plist 的 items), 之前往
+   Root.plist 顶部塞开关在界面上看不到。这里在其 viewDidLoad / viewDidLayoutSubviews 后,
+   找到页面主纵向 UIStackView, 插入一张白色圆角「总开关」卡片 + UISwitch, 读写
+   com.yourname.kbbeautify 域 KBPluginEnabled(默认 YES), 开关变化后发 reload 通知。
+   关闭后由 DIMasterGate 把该域所有布尔偏好压成 false, 微信键盘全部功能彻底停用。 */
+#define DI_KB_MASTER_DOMAIN CFSTR("com.yourname.kbbeautify")
+#define DI_KB_MASTER_KEY    CFSTR("KBPluginEnabled")
+#define DI_KB_MASTER_NOTIFY CFSTR("com.yourname.kbbeautify/reload")
+static const NSInteger kDIKBMasterCardTag = 0x4B424D53; /* "KBMS" */
+
+static BOOL diKBReadPluginEnabled(void) {
+    CFPreferencesAppSynchronize(DI_KB_MASTER_DOMAIN);
+    CFPropertyListRef v = CFPreferencesCopyAppValue(DI_KB_MASTER_KEY, DI_KB_MASTER_DOMAIN);
+    BOOL on = YES; /* 默认开启, 老用户升级后功能不变 */
+    if (v) {
+        CFTypeID t = CFGetTypeID(v);
+        if (t == CFBooleanGetTypeID()) {
+            on = CFBooleanGetValue((CFBooleanRef)v);
+        } else if (t == CFNumberGetTypeID()) {
+            int iv = 0;
+            if (CFNumberGetValue((CFNumberRef)v, kCFNumberIntType, &iv)) on = (iv != 0);
+        }
+        CFRelease(v);
+    }
+    return on;
+}
+
+static void diKBCollectVerticalStacks(UIView *v, NSMutableArray<UIStackView *> *out) {
+    if (!v) return;
+    if ([v isKindOfClass:[UIStackView class]]) {
+        UIStackView *s = (UIStackView *)v;
+        if (s.axis == UILayoutConstraintAxisVertical) [out addObject:s];
+    }
+    for (UIView *c in v.subviews) diKBCollectVerticalStacks(c, out);
+}
+
+static UIStackView *diKBFindMainStack(UIView *root) {
+    NSMutableArray<UIStackView *> *arr = [NSMutableArray array];
+    diKBCollectVerticalStacks(root, arr);
+    UIStackView *best = nil;
+    CGFloat bestScore = -1;
+    for (UIStackView *s in arr) {
+        NSInteger n = (NSInteger)s.arrangedSubviews.count;
+        if (n <= 0) continue;
+        CGFloat h = s.bounds.size.height;
+        CGFloat w = s.bounds.size.width;
+        CGFloat score = h * (n >= 2 ? 1.0 : 0.25) + w * 0.01;
+        if (score > bestScore) { bestScore = score; best = s; }
+    }
+    if (!best && arr.count) best = arr.firstObject;
+    return best;
+}
+
+static UIView *diKBFindTaggedView(UIView *v, NSInteger tag) {
+    if (!v) return nil;
+    if (v.tag == tag) return v;
+    for (UIView *c in v.subviews) {
+        UIView *r = diKBFindTaggedView(c, tag);
+        if (r) return r;
+    }
+    return nil;
+}
+
+static void diKBUpdateMasterCardWidth(UIView *card, UIStackView *stack) {
+    if (!card || !stack || stack.bounds.size.width <= 100) return;
+    CGFloat w = stack.bounds.size.width - stack.layoutMargins.left - stack.layoutMargins.right;
+    if (w <= 100) return;
+    NSLayoutConstraint *wc = nil;
+    for (NSLayoutConstraint *c in card.constraints) {
+        if ([c.identifier isEqualToString:@"DIKBWidth"]) { wc = c; break; }
+    }
+    if (!wc) {
+        wc = [card.widthAnchor constraintEqualToConstant:w];
+        wc.identifier = @"DIKBWidth";
+        wc.priority = 999;
+        wc.active = YES;
+    } else if (fabs(wc.constant - w) > 0.5) {
+        wc.constant = w;
+    }
+}
+
+static void diKBEnsureMasterCard(id vcObj) {
+    if (![vcObj isKindOfClass:[UIViewController class]]) return;
+    UIViewController *vc = (UIViewController *)vcObj;
+    UIView *root = vc.view;
+    if (!root) return;
+    /* 只在微信键盘首页显示总开关; 进入「按键外观」等子页时不显示 */
+    SEL homeSel = NSSelectorFromString(@"kb_home");
+    if ([vcObj respondsToSelector:homeSel]) {
+        BOOL isHome = ((BOOL (*)(id, SEL))objc_msgSend)(vcObj, homeSel);
+        if (!isHome) return;
+    }
+    if (root.bounds.size.width <= 0 || root.bounds.size.height <= 0) [root layoutIfNeeded];
+    UIStackView *stack = diKBFindMainStack(root);
+    UIView *existing = diKBFindTaggedView(root, kDIKBMasterCardTag);
+    if (existing) {
+        /* 重建/旋转后只需同步宽度, 不重复插入 */
+        if (stack) diKBUpdateMasterCardWidth(existing, stack);
+        return;
+    }
+    if (!stack) { diStep(@"[微信键盘总开关] 未找到内容 stack, 暂不注入"); return; }
+
+    UIView *card = [[UIView alloc] initWithFrame:CGRectZero];
+    card.tag = kDIKBMasterCardTag;
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    card.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+    card.layer.cornerRadius = 18.0;
+    card.layer.cornerCurve = kCACornerCurveContinuous;
+    card.clipsToBounds = YES;
+
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectZero];
+    title.text = @"总开关";
+    title.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightSemibold];
+    title.textColor = [UIColor labelColor];
+
+    UILabel *sub = [[UILabel alloc] initWithFrame:CGRectZero];
+    sub.text = @"仅控制微信键盘，关闭后全部功能失效";
+    sub.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightRegular];
+    sub.textColor = [UIColor secondaryLabelColor];
+    sub.numberOfLines = 2;
+
+    UIStackView *texts = [[UIStackView alloc] initWithArrangedSubviews:@[title, sub]];
+    texts.axis = UILayoutConstraintAxisVertical;
+    texts.alignment = UIStackViewAlignmentLeading;
+    texts.spacing = 2.0;
+    texts.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UISwitch *sw = [[UISwitch alloc] initWithFrame:CGRectZero];
+    sw.on = diKBReadPluginEnabled();
+    [sw addTarget:vc action:@selector(diKBPluginSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+    sw.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[texts, sw]];
+    row.axis = UILayoutConstraintAxisHorizontal;
+    row.alignment = UIStackViewAlignmentCenter;
+    row.spacing = 12.0;
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+
+    [card addSubview:row];
+    [NSLayoutConstraint activateConstraints:@[
+        [row.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0],
+        [row.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0],
+        [row.topAnchor constraintEqualToAnchor:card.topAnchor constant:12.0],
+        [row.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-12.0],
+        [card.heightAnchor constraintGreaterThanOrEqualToConstant:68.0],
+    ]];
+
+    @try {
+        [stack insertArrangedSubview:card atIndex:0];
+        diStep(@"[微信键盘总开关] 已插入总开关卡片, 当前=%@", sw.isOn ? @"开" : @"关");
+    } @catch (NSException *e) {
+        diStep(@"[微信键盘总开关] 插入失败: %@ — %@", e.name, e.reason);
+        return;
+    }
+
+    /* 让卡片宽度跟随 stack 内容宽度(原版 stack 可能不是 fill 对齐) */
+    diKBUpdateMasterCardWidth(card, stack);
+    [stack layoutIfNeeded];
+}
+
+static void (*gDIKBMasterOrigViewDidLoad)(id, SEL) = NULL;
+static void (*gDIKBMasterOrigViewDidLayout)(id, SEL) = NULL;
+
+static void diKBMasterViewDidLoad(id self, SEL _cmd) {
+    if (gDIKBMasterOrigViewDidLoad) gDIKBMasterOrigViewDidLoad(self, _cmd);
+    diKBEnsureMasterCard(self);
+}
+
+static void diKBMasterViewDidLayoutSubviews(id self, SEL _cmd) {
+    if (gDIKBMasterOrigViewDidLayout) gDIKBMasterOrigViewDidLayout(self, _cmd);
+    diKBEnsureMasterCard(self);
+}
+
+static void diInstallWeChatMasterSwitchHook(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Class cls = NSClassFromString(@"KBCompactRootController");
+        if (!cls) { diStep(@"[微信键盘总开关] 找不到 KBCompactRootController"); return; }
+        Method m1 = class_getInstanceMethod(cls, @selector(viewDidLoad));
+        if (m1) {
+            gDIKBMasterOrigViewDidLoad = (void *)method_getImplementation(m1);
+            class_replaceMethod(cls, @selector(viewDidLoad), (IMP)diKBMasterViewDidLoad, method_getTypeEncoding(m1));
+        }
+        Method m2 = class_getInstanceMethod(cls, @selector(viewDidLayoutSubviews));
+        if (m2) {
+            gDIKBMasterOrigViewDidLayout = (void *)method_getImplementation(m2);
+            class_replaceMethod(cls, @selector(viewDidLayoutSubviews), (IMP)diKBMasterViewDidLayout, method_getTypeEncoding(m2));
+        }
+        diStep(@"[微信键盘总开关] hook 安装完成 viewDidLoad=%d layout=%d", m1 != NULL, m2 != NULL);
+    });
+}
+
+@end
+
+@implementation UIViewController (DIKBPluginMaster)
+- (void)diKBPluginSwitchChanged:(UISwitch *)sender {
+    BOOL on = sender.isOn;
+    CFPreferencesSetValue(DI_KB_MASTER_KEY, on ? kCFBooleanTrue : kCFBooleanFalse,
+                          DI_KB_MASTER_DOMAIN, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    CFPreferencesSynchronize(DI_KB_MASTER_DOMAIN, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                         DI_KB_MASTER_NOTIFY, NULL, NULL,
+                                         CFNotificationSuspensionBehaviorDeliverImmediately);
+    diStep(@"[微信键盘总开关] 切换为 %@ (仅控制微信键盘)", on ? @"开" : @"关");
+}
 @end
 
 /* ===== 3.1.90: 根主页「原版列表 / 九宫格」切换 =====
