@@ -5446,6 +5446,43 @@ static int diKBReadGateFile(BOOL *outOn) {
 /* 3.4.3: 直接结束所有第三方键盘扩展进程(同 mobile 用户, kill 权限够)。
    旧进程(装着旧版门控/插件还在内存里)不退出的话, 开关关闭后仍会生效;
    结束掉之后下次弹出键盘一定是新进程: 关=不加载插件, 开=加载插件。 */
+
+/* 3.4.5: 直接从磁盘改名/恢复微信键盘载荷, 关闭时任何进程都 dlopen 不到它。 */
+static void diKBSetPayloadAvailable(BOOL available) {
+    NSMutableArray<NSString *> *dirs = [NSMutableArray array];
+    NSString *selfPath = [[NSBundle mainBundle] bundlePath];
+    if (selfPath) {
+        NSString *jb = selfPath;
+        for (int i = 0; i < 4; i++) jb = [jb stringByDeletingLastPathComponent];
+        [dirs addObject:[jb stringByAppendingPathComponent:@"usr/lib/TweakInject"]];
+    }
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *base = @"/var/containers/Bundle/Application";
+    for (NSString *sub in [fm contentsOfDirectoryAtPath:base error:NULL]) {
+        if (![sub hasPrefix:@".jbroot"]) continue;
+        [dirs addObject:[[base stringByAppendingPathComponent:sub] stringByAppendingPathComponent:@"usr/lib/TweakInject"]];
+    }
+    for (NSString *d in @[@"/var/jb/usr/lib/TweakInject", @"/usr/lib/TweakInject"]) [dirs addObject:d];
+    NSError *lastErr = nil; int done = 0;
+    for (NSString *dir in dirs) {
+        NSString *onPath = [dir stringByAppendingPathComponent:@"KBBeautifyPayload.dylib"];
+        NSString *offPath = [dir stringByAppendingPathComponent:@"KBBeautifyPayload.dylib.off"];
+        BOOL onExists = [fm fileExistsAtPath:onPath];
+        BOOL offExists = [fm fileExistsAtPath:offPath];
+        if (available && onExists && offExists) [fm removeItemAtPath:offPath error:NULL];
+        if (available && !onExists && offExists) {
+            if ([fm moveItemAtPath:offPath toPath:onPath error:NULL]) done++;
+            else lastErr = [NSError errorWithDomain:@"DIKB" code:1 userInfo:nil];
+        } else if (!available && onExists) {
+            if (offExists) [fm removeItemAtPath:offPath error:NULL];
+            if ([fm moveItemAtPath:onPath toPath:offPath error:NULL]) done++;
+            else lastErr = [NSError errorWithDomain:@"DIKB" code:2 userInfo:nil];
+        }
+    }
+    diStep(@"[微信键盘总开关] 载荷磁盘%@: 成功=%d %@", available ? @"恢复" : @"禁用", done,
+           lastErr ? @"(部分失败)" : @"");
+}
+
 static int diKBKillKeyboardExtensions(void) {
     int killed = 0;
     int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0};
@@ -5696,6 +5733,8 @@ static void diInstallWeChatMasterSwitchHook(void) {
                                              DI_KB_MASTER_NOTIFY, NULL, NULL,
                                              CFNotificationSuspensionBehaviorDeliverImmediately);
     }
+    /* 3.4.5: 关闭时把载荷 dylib 从磁盘改名禁掉(任何进程都加载不到), 开启时恢复 */
+    diKBSetPayloadAvailable(on);
     /* 3.4.4: 结束时也写一行独立记录(不受日志限速影响), 便于确认清理个数 */
     int killed = diKBKillKeyboardExtensions();
     diStep(@"[微信键盘总开关] 已结束键盘扩展进程=%d", killed);

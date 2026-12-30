@@ -296,6 +296,115 @@ static void diCleanupLegacyKBInject(void) {
     }
 }
 
+
+/* ---------------- 3.4.5: 跨沙盒诊断 (写 CFPreferences, SpringBoard 汇总进 driftisland.log) ------- */
+static const NSString *kKBDiagDomain = @"com.abgg332.driftisland.kbdiag";
+static void diCFDiag(NSString *msg) {
+    static int seq = 0;
+    NSString *key = [NSString stringWithFormat:@"d_%ld_%d", (long)getpid(), seq++];
+    NSString *val = [NSString stringWithFormat:@"[%ld] p=%s %@", (long)time(NULL), getprogname() ?: "?", msg];
+    CFPreferencesSetValue((__bridge CFStringRef)key, (__bridge CFStringRef)val,
+                          (__bridge CFStringRef)kKBDiagDomain,
+                          kCFPreferencesAnyUser, kCFPreferencesAnyHost);
+    CFPreferencesSetValue((__bridge CFStringRef)key, (__bridge CFStringRef)val,
+                          (__bridge CFStringRef)kKBDiagDomain,
+                          kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    CFPreferencesSynchronize((__bridge CFStringRef)kKBDiagDomain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+}
+
+static void diCFDiagDrain(void) {
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kKBDiagDomain);
+    CFArrayRef keys = CFPreferencesCopyKeyList((__bridge CFStringRef)kKBDiagDomain,
+                                               kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    if (!keys) return;
+    NSMutableArray *lines = [NSMutableArray array];
+    CFIndex n = CFArrayGetCount(keys);
+    for (CFIndex i = 0; i < n; i++) {
+        CFStringRef k = (CFStringRef)CFArrayGetValueAtIndex(keys, i);
+        CFPropertyListRef v = CFPreferencesCopyAppValue(k, (__bridge CFStringRef)kKBDiagDomain);
+        if (v && CFGetTypeID(v) == CFStringGetTypeID()) [lines addObject:(__bridge NSString *)v];
+        if (v) CFRelease(v);
+        CFPreferencesSetValue(k, NULL, (__bridge CFStringRef)kKBDiagDomain,
+                              kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    }
+    CFRelease(keys);
+    if (!lines.count) return;
+    NSMutableString *out = [NSMutableString string];
+    for (NSString *l in lines) [out appendFormat:@"[门控诊断] %@\n", l];
+    NSData *d = [out dataUsingEncoding:NSUTF8StringEncoding];
+    int fd = open("/var/mobile/灵动岛/driftisland.log", O_WRONLY | O_APPEND | O_CREAT, 0644);
+    if (fd >= 0) { ssize_t wr = write(fd, d.bytes, d.length); (void)wr; close(fd); }
+    int fd2 = open("/var/tmp/diriftisland_gate.log", O_WRONLY | O_APPEND | O_CREAT, 0644);
+    if (fd2 >= 0) { ssize_t wr = write(fd2, d.bytes, d.length); (void)wr; close(fd2); }
+}
+
+/* 3.4.5: 把「微信键盘载荷 dylib」从磁盘上改名来硬禁用:
+   开关关 -> KBBeautifyPayload.dylib 改名为 .off, 任何进程 dlopen 都必然失败(不受沙盒读不到状态影响);
+   开关开 -> 改回来。由 SpringBoard / 设置页执行(以 mobile 身份, 对 jbroot 下的 TweakInject 目录一般可写)。 */
+static NSArray<NSString *> *diKBTweakDirs(void) {
+    NSMutableArray *dirs = [NSMutableArray array];
+    Dl_info info;
+    if (dladdr((void *)&diKBTweakDirs, &info) && info.dli_fname && info.dli_fname[0]) {
+        NSString *dir = [[NSString stringWithUTF8String:info.dli_fname] stringByDeletingLastPathComponent];
+        if (dir.length) [dirs addObject:dir];
+    }
+    NSArray *extra = @[
+        @"/var/jb/usr/lib/TweakInject",
+        @"/usr/lib/TweakInject",
+        @"/var/jb/Library/MobileSubstrate/DynamicLibraries",
+        @"/Library/MobileSubstrate/DynamicLibraries",
+    ];
+    for (NSString *e in extra) if (![dirs containsObject:e]) [dirs addObject:e];
+    // jbroot 通配
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *base = @"/var/containers/Bundle/Application";
+    for (NSString *sub in [fm contentsOfDirectoryAtPath:base error:NULL]) {
+        if (![sub hasPrefix:@".jbroot"]) continue;
+        NSArray *tail = @[@"usr/lib/TweakInject", @"Library/MobileSubstrate/DynamicLibraries"];
+        for (NSString *t in tail) {
+            NSString *d = [[base stringByAppendingPathComponent:sub] stringByAppendingPathComponent:t];
+            if (![dirs containsObject:d]) [dirs addObject:d];
+        }
+    }
+    return dirs;
+}
+
+static void diKBSetPayloadAvailable(BOOL available) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    const char *onName = "KBBeautifyPayload.dylib";
+    const char *offName = "KBBeautifyPayload.dylib.off";
+    for (NSString *dir in diKBTweakDirs()) {
+        NSString *onPath = [dir stringByAppendingPathComponent:[NSString stringWithUTF8String:onName]];
+        NSString *offPath = [dir stringByAppendingPathComponent:[NSString stringWithUTF8String:offName]];
+        BOOL onExists = [fm fileExistsAtPath:onPath];
+        BOOL offExists = [fm fileExistsAtPath:offPath];
+        NSError *err = nil;
+        if (available) {
+            if (onExists && offExists) [fm removeItemAtPath:offPath error:NULL];
+            if (!onExists && offExists) {
+                if (![fm moveItemAtPath:offPath toPath:onPath error:&err]) {
+                    gGateVerbose = 1;
+                    diGateLog(@"恢复载荷失败 %@ err=%@", onPath, err.localizedDescription);
+                } else {
+                    gGateVerbose = 1;
+                    diGateLog(@"总开关=开, 已恢复微信键盘载荷 %@", onPath);
+                }
+            }
+        } else {
+            if (onExists) {
+                if (offExists) [fm removeItemAtPath:offPath error:NULL];
+                if (![fm moveItemAtPath:onPath toPath:offPath error:&err]) {
+                    gGateVerbose = 1;
+                    diGateLog(@"禁用载荷(改名)失败 %@ err=%@", onPath, err.localizedDescription);
+                } else {
+                    gGateVerbose = 1;
+                    diGateLog(@"总开关=关, 已改名禁用微信键盘载荷 %@", onPath);
+                }
+            }
+        }
+    }
+}
+
 static void diKBLoadPayloadIfEnabled(void);
 
 static NSString *diKBPayloadPath(void) {
@@ -446,6 +555,7 @@ static void diGateChangedCallback(CFNotificationCenterRef center, void *observer
     dispatch_async(dispatch_get_main_queue(), ^{
         diKBRefreshDisabled();
         if (diIsSpringBoardProc()) {
+            diKBSetPayloadAvailable(!diKBDisabled());
             int k = diKillKeyboardExtensionProcesses();
             diGateLog(@"总开关=%@, SpringBoard 结束键盘扩展进程 %d 个", diKBDisabled() ? @"关" : @"开", k);
         }
@@ -586,7 +696,9 @@ static void diMasterGateInit(void) {
     BOOL kbHost = diShouldHostKBPayload();
     if (diIsSpringBoardProc()) {
         gGateVerbose = 1;
-        if (diKBDisabled()) {
+        BOOL off = diKBDisabled();
+        diKBSetPayloadAvailable(!off);
+        if (off) {
             int k = diKillKeyboardExtensionProcesses();
             diGateLog(@"SpringBoard 启动时总开关=关, 结束键盘扩展进程 %d 个", k);
         }
@@ -614,6 +726,9 @@ static void diMasterGateInit(void) {
         }
         if (diKBDisabled())
             diGateLog(@"总开关=关, 本进程不加载微信键盘载荷");
+        diCFDiag([NSString stringWithFormat:@"init state=%@ prog=%s bid=%@ path=%@",
+                  diKBDisabled() ? @"OFF" : @"ON", getprogname() ?: "?",
+                  mb.bundleIdentifier ?: @"?", mb.bundlePath ?: @"?"]);
     }
     diKBLoadPayloadIfEnabled();
 
@@ -628,7 +743,20 @@ static void diMasterGateInit(void) {
             dispatch_source_set_event_handler(t, ^{
                 if (gKBPayloadHandle && diKBDisabled()) {
                     diGateLog(@"轮询: 总开关=关, 本进程已加载载荷, 退出进程以停用微信键盘插件 (prog=%s)", getprogname() ?: "?");
+                    diCFDiag(@"poll-off exit self (payload was loaded)");
                     _exit(0);
+                }
+                // 检测本进程是否被old版/残留 KBBeautify 自动注入: 只记一次
+                static volatile int residualLogged = 0;
+                if (__atomic_exchange_n(&residualLogged, 1, __ATOMIC_ACQ_REL) == 0) {
+                    uint32_t n = _dyld_image_count();
+                    for (uint32_t i = 0; i < n; i++) {
+                        const char *nm = _dyld_get_image_name(i);
+                        if (nm && strstr(nm, "KBBeautify") && !strstr(nm, "Payload")) {
+                            diCFDiag([NSString stringWithFormat:@"RESIDUAL IMAGE %s", nm]);
+                            break;
+                        }
+                    }
                 }
             });
             dispatch_resume(t);
@@ -640,9 +768,13 @@ static void diMasterGateInit(void) {
             dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
                                       (uint64_t)(2.0 * NSEC_PER_SEC), (uint64_t)(0.2 * NSEC_PER_SEC));
             dispatch_source_set_event_handler(t, ^{
+                diCFDiagDrain();
                 if (diKBDisabled()) {
+                    diKBSetPayloadAvailable(NO);
                     int k = diKillKeyboardExtensionProcesses();
                     if (k > 0) diGateLog(@"轮询: 总开关=关, 再次结束键盘扩展进程 %d 个", k);
+                } else {
+                    diKBSetPayloadAvailable(YES);
                 }
             });
             dispatch_resume(t);

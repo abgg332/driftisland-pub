@@ -1,3 +1,21 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict><key>Filter</key><dict><key>Bundles</key><array><string>com.apple.UIKit</string></array></dict></dict></plist>
+<plist version="1.0">
+<dict>
+	<key>Filter</key>
+	<dict>
+		<key>Bundles</key>
+		<array>
+			<string>com.apple.UIKit</string>
+			<string>com.tencent.wxkb</string>
+			<string>com.tencent.wxkb.app</string>
+			<string>com.tencent.wxkb.plugin</string>
+			<string>com.tencent.wxkb.keyboard</string>
+			<string>com.tencent.wxkb.extension</string>
+			<string>com.tencent.wxkb.ime</string>
+			<string>com.tencent.xin</string>
+			<string>com.tencent.xinWeChat</string>
+		</array>
+	</dict>
+</dict>
+</plist>
