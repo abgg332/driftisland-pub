@@ -48,8 +48,11 @@ static NSString *const kKBGateChanged = @"com.abgg332.driftisland.kbgate/changed
 static NSString *const kKBNotify  = @"com.yourname.kbbeautify/reload";
 
 // 总开关门控文件（设置页写入，纯文本 "1" 开 / "0" 关）
-static const char *kKBGatePath = "/var/tmp/com.abgg332.driftisland.kbgate";
-static const char *kKBGatePathAlt = "/var/mobile/Library/Preferences/com.abgg332.driftisland.kbgate.txt";
+static const char *kKBGatePaths[] = {
+    "/var/mobile/灵动岛/kbgate",
+    "/var/tmp/com.abgg332.driftisland.kbgate",
+    "/var/mobile/Library/Preferences/com.abgg332.driftisland.kbgate.txt",
+};
 
 // 只有本进程加载了微信键盘插件时才写诊断日志，避免污染其他进程/系统日志
 static volatile int gGateVerbose = 0;
@@ -118,13 +121,11 @@ static BOOL diNKSDisabled(void) {
 
 static BOOL diKBDisabledRaw(void) {
     char buf[16];
-    if (diReadSmallFile(kKBGatePath, buf, sizeof(buf)) > 0) {
-        if (buf[0] == '0') return YES;
-        if (buf[0] == '1') return NO;
-    }
-    if (diReadSmallFile(kKBGatePathAlt, buf, sizeof(buf)) > 0) {
-        if (buf[0] == '0') return YES;
-        if (buf[0] == '1') return NO;
+    for (unsigned i = 0; i < sizeof(kKBGatePaths)/sizeof(kKBGatePaths[0]); i++) {
+        if (diReadSmallFile(kKBGatePaths[i], buf, sizeof(buf)) > 0) {
+            if (buf[0] == '0') return YES;
+            if (buf[0] == '1') return NO;
+        }
     }
     // 回落 CFPreferences(独立域, 避免被原插件重写自己的偏好覆盖)
     if (di_orig_copyAppValue) {
@@ -247,7 +248,8 @@ static int diKillKeyboardExtensionProcesses(void) {
             strncpy(comm, procs[i].kp_proc.p_comm, sizeof(comm) - 1);
             for (char *q = comm; *q; q++) *q = (char)tolower((unsigned char)*q);
             BOOL hit = (strstr(comm, "keyboard") || strstr(comm, "wxkb") ||
-                        strstr(comm, "wetype") || strstr(comm, "kbext"));
+                        strstr(comm, "wetype") || strstr(comm, "kbext") ||
+                        strstr(comm, "kbskin") || strstr(comm, "input"));
             if (!hit && pidpath) {
                 char path[1024] = {0};
                 if (pidpath(pid, path, sizeof(path)) > 0) {
@@ -255,8 +257,10 @@ static int diKillKeyboardExtensionProcesses(void) {
                     size_t pl = strlen(path);
                     if (pl >= sizeof(low)) pl = sizeof(low) - 1;
                     for (size_t k = 0; k < pl; k++) low[k] = (char)tolower((unsigned char)path[k]);
-                    if (strstr(low, ".appex") &&
-                        (strstr(low, "keyboard") || strstr(low, "wxkb") || strstr(low, "wetype")))
+                    if (strstr(low, ".appex") && !strstr(low, "/system/") &&
+                        (strstr(low, "keyboard") || strstr(low, "wxkb") || strstr(low, "wetype") ||
+                         strstr(low, "weixin") || strstr(low, "wechat") || strstr(low, "tencent") ||
+                         strstr(low, "input")))
                         hit = YES;
                 }
             }
@@ -460,8 +464,8 @@ static void diGateChangedCallback(CFNotificationCenterRef center, void *observer
         } else {
             // 切到关: 键盘扩展进程里若已加载载荷, 直接退出进程; 下次弹出键盘会重新拉起
             // 一个不加载载荷的干净进程 → 等价于没装这个插件。
-            if (gKBPayloadHandle && diShouldHostKBPayload()) {
-                diGateLog(@"总开关已关闭, 退出键盘扩展进程以彻底停用微信键盘插件");
+            if (gKBPayloadHandle) {
+                diGateLog(@"总开关已关闭, 本进程已加载载荷, 退出进程以彻底停用微信键盘插件 (prog=%s)", getprogname() ?: "?");
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)),
                                dispatch_get_main_queue(), ^{
                     _exit(0);
@@ -587,25 +591,63 @@ static void diMasterGateInit(void) {
             diGateLog(@"SpringBoard 启动时总开关=关, 结束键盘扩展进程 %d 个", k);
         }
     }
-    if (kbHost) {
+    // 3.4.4: 除 SpringBoard/设置外, 每个进程都记录一次身份与读取到的门控状态,
+    // 便于确认键盘扩展进程到底是谁、读到的是开还是关(此前因 host 判定失败导致这些日志全丢失)。
+    if (!diIsSpringBoardProc()) {
         gGateVerbose = 1;
         NSBundle *mb = [NSBundle mainBundle];
         id ext = mb.infoDictionary[@"NSExtension"];
         id pt = [ext isKindOfClass:[NSDictionary class]] ? ((NSDictionary *)ext)[@"NSExtensionPointIdentifier"] : nil;
-        diGateLog(@"微信键盘门控初始化: 状态=%@ prog=%s bid=%@ ext=%@ path=%@",
-                  diKBDisabled() ? @"关(不加载插件)" : @"开(加载插件)",
+        diGateLog(@"门控初始化: 状态=%@ prog=%s bid=%@ ext=%@ path=%@",
+                  diKBDisabled() ? @"关(不加载插件)" : @"开",
                   getprogname() ?: "?", mb.bundleIdentifier ?: @"?", pt ?: @"-", mb.bundlePath ?: @"-");
-        // 检查是否还有旧版自动注入的 KBBeautify 残留在本进程
-        uint32_t imgCount = _dyld_image_count();
-        for (uint32_t i = 0; i < imgCount; i++) {
-            const char *nm = _dyld_get_image_name(i);
-            if (nm && strstr(nm, "KBBeautify") && !strstr(nm, "Payload")) {
-                diGateLog(@"警告: 检测到旧版自动注入的 KBBeautify 仍在加载: %s", nm);
-                break;
+        if (kbHost) {
+            // 检查是否还有旧版自动注入的 KBBeautify 残留在本进程
+            uint32_t imgCount = _dyld_image_count();
+            for (uint32_t i = 0; i < imgCount; i++) {
+                const char *nm = _dyld_get_image_name(i);
+                if (nm && strstr(nm, "KBBeautify") && !strstr(nm, "Payload")) {
+                    diGateLog(@"警告: 检测到旧版自动注入的 KBBeautify 仍在加载: %s", nm);
+                    break;
+                }
             }
         }
+        if (diKBDisabled())
+            diGateLog(@"总开关=关, 本进程不加载微信键盘载荷");
     }
     diKBLoadPayloadIfEnabled();
+
+    // 3.4.4: 轮询兜底。Darwin 通知在 RootHide 沙盒下可能丢失; 已加载载荷的进程
+    // 一旦发现总开关变为关闭就立即退出自己(不再依赖不可靠的 host 判定),
+    // 下次弹出键盘必然是干净的新进程(不加载载荷)。
+    if (!diIsSpringBoardProc()) {
+        dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+        if (t) {
+            dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
+                                      (uint64_t)(0.4 * NSEC_PER_SEC), (uint64_t)(0.1 * NSEC_PER_SEC));
+            dispatch_source_set_event_handler(t, ^{
+                if (gKBPayloadHandle && diKBDisabled()) {
+                    diGateLog(@"轮询: 总开关=关, 本进程已加载载荷, 退出进程以停用微信键盘插件 (prog=%s)", getprogname() ?: "?");
+                    _exit(0);
+                }
+            });
+            dispatch_resume(t);
+        }
+    } else {
+        // SpringBoard: 总开关关闭期间持续清理键盘扩展进程, 防止旧进程残留
+        dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+        if (t) {
+            dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                                      (uint64_t)(2.0 * NSEC_PER_SEC), (uint64_t)(0.2 * NSEC_PER_SEC));
+            dispatch_source_set_event_handler(t, ^{
+                if (diKBDisabled()) {
+                    int k = diKillKeyboardExtensionProcesses();
+                    if (k > 0) diGateLog(@"轮询: 总开关=关, 再次结束键盘扩展进程 %d 个", k);
+                }
+            });
+            dispatch_resume(t);
+        }
+    }
 
     // 原生键盘: 若总开关处于关闭状态, 延迟补发一次重载通知
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),

@@ -13,6 +13,8 @@
 #include <dlfcn.h>
 #include <sys/sysctl.h>
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <signal.h>
 #include <ctype.h>
 #include <string.h>
@@ -5405,15 +5407,40 @@ static const NSInteger kDIKBMasterCardTag = 0x4B424D53; /* "KBMS" */
 /* 3.4.0: 把总开关状态额外落一份纯文本文件, 供 DIMasterGate 在各沙盒进程里直接读取
    (不依赖 cfprefsd 的跨进程缓存), "1" = 开, "0" = 关。 */
 static void diKBSyncGateFile(BOOL on) {
-    NSString *s = on ? @"1" : @"0";
+    const char *v = on ? "1" : "0";
+    /* 3.4.4: 主状态文件放进共享日志目录(设置页与 SpringBoard/键盘扩展都实测可读写),
+       /var/tmp 与旧路径保留为备用。用 POSIX 写, 避免 writeToFile 原子写入在沙盒下失败。 */
     NSArray<NSString *> *paths = @[
+        @"/var/mobile/灵动岛/kbgate",
         @"/var/tmp/com.abgg332.driftisland.kbgate",
         @"/var/mobile/Library/Preferences/com.abgg332.driftisland.kbgate.txt",
     ];
     for (NSString *p in paths) {
-        [s writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:NULL];
-        chmod(p.fileSystemRepresentation, 0644);
+        int fd = open(p.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) {
+            ssize_t wr = write(fd, v, 1);
+            (void)wr;
+            close(fd);
+            chmod(p.fileSystemRepresentation, 0644);
+        }
     }
+}
+
+static int diKBReadGateFile(BOOL *outOn) {
+    const char *paths[] = {
+        "/var/mobile/灵动岛/kbgate",
+        "/var/tmp/com.abgg332.driftisland.kbgate",
+        "/var/mobile/Library/Preferences/com.abgg332.driftisland.kbgate.txt",
+    };
+    for (int i = 0; i < 3; i++) {
+        int fd = open(paths[i], O_RDONLY);
+        if (fd < 0) continue;
+        char c = 0;
+        ssize_t r = read(fd, &c, 1);
+        close(fd);
+        if (r == 1 && (c == '0' || c == '1')) { *outOn = (c == '1'); return 1; }
+    }
+    return 0;
 }
 
 /* 3.4.3: 直接结束所有第三方键盘扩展进程(同 mobile 用户, kill 权限够)。
@@ -5459,6 +5486,8 @@ static int diKBKillKeyboardExtensions(void) {
 }
 
 static BOOL diKBReadPluginEnabled(void) {
+    BOOL fileOn = YES;
+    if (diKBReadGateFile(&fileOn)) return fileOn;   /* 文件优先: 不受 cfprefsd 缓存/虚拟化不一致影响 */
     CFPreferencesAppSynchronize(DI_KB_MASTER_DOMAIN);
     CFPropertyListRef v = CFPreferencesCopyAppValue(DI_KB_MASTER_KEY, DI_KB_MASTER_DOMAIN);
     BOOL on = YES; /* 默认开启, 老用户升级后功能不变 */
@@ -5656,7 +5685,9 @@ static void diInstallWeChatMasterSwitchHook(void) {
                           DI_KB_MASTER_DOMAIN, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
     CFPreferencesSynchronize(DI_KB_MASTER_DOMAIN, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
     diKBSyncGateFile(on);
-    /* 先通知门控刷新状态 */
+    /* 先落日志(放在最前, 避免被前面的耗时/异常吞掉) */
+    diStep(@"[微信键盘总开关] 切换为 %@ (仅控制微信键盘)", on ? @"开" : @"关");
+    /* 通知门控刷新状态 */
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                          DI_KB_MASTER_CHANGED, NULL, NULL,
                                          CFNotificationSuspensionBehaviorDeliverImmediately);
@@ -5665,9 +5696,9 @@ static void diInstallWeChatMasterSwitchHook(void) {
                                              DI_KB_MASTER_NOTIFY, NULL, NULL,
                                              CFNotificationSuspensionBehaviorDeliverImmediately);
     }
-    /* 3.4.3: 结束所有键盘扩展进程, 保证下次弹出键盘一定是按新状态加载的新进程 */
+    /* 3.4.4: 结束时也写一行独立记录(不受日志限速影响), 便于确认清理个数 */
     int killed = diKBKillKeyboardExtensions();
-    diStep(@"[微信键盘总开关] 切换为 %@ (仅控制微信键盘), 已结束键盘扩展进程=%d", on ? @"开" : @"关", killed);
+    diStep(@"[微信键盘总开关] 已结束键盘扩展进程=%d", killed);
 }
 @end
 
