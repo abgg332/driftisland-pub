@@ -27,6 +27,9 @@
 #import <fcntl.h>
 #import <sys/stat.h>
 #import <time.h>
+#import <signal.h>
+#import <ctype.h>
+#import <sys/sysctl.h>
 
 static CFPropertyListRef (*di_orig_copyValue)(CFStringRef, CFStringRef, CFStringRef, CFStringRef);
 static CFPropertyListRef (*di_orig_copyAppValue)(CFStringRef, CFStringRef);
