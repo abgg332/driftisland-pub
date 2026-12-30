@@ -182,20 +182,63 @@ static const char *kKBPayloadName = "KBBeautifyPayload.dylib";
 static void *gKBPayloadHandle = NULL;
 static volatile int gKBPayloadLoadAttempted = 0;
 
+static BOOL diIsAppExtension(void) {
+    NSBundle *mb = [NSBundle mainBundle];
+    NSString *path = mb.bundlePath.lowercaseString ?: @"";
+    if ([path containsString:@".appex"]) return YES;
+    id ext = mb.infoDictionary[@"NSExtension"];
+    if (ext) return YES;
+    return NO;
+}
+
 static BOOL diIsKeyboardHost(void) {
     NSBundle *mb = [NSBundle mainBundle];
+    NSDictionary *info = mb.infoDictionary;
+    id ext = info[@"NSExtension"];
+    if ([ext isKindOfClass:[NSDictionary class]]) {
+        id pt = ((NSDictionary *)ext)[@"NSExtensionPointIdentifier"];
+        if ([pt isKindOfClass:[NSString class]] &&
+            [(NSString *)pt rangeOfString:@"keyboard" options:NSCaseInsensitiveSearch].location != NSNotFound)
+            return YES;
+    }
     NSString *bid = mb.bundleIdentifier.lowercaseString ?: @"";
     if ([bid containsString:@"keyboard"] || [bid containsString:@"wxkb"] || [bid containsString:@"kbskin"]) return YES;
     const char *pn = getprogname();
     if (pn) {
-        NSString *p = [[NSString stringWithUTF8String:pn] lowercaseString] ?: @"";
-        if ([p containsString:@"keyboard"] || [p containsString:@"wxkb"]) return YES;
+        NSString *pr = [[NSString stringWithUTF8String:pn] lowercaseString] ?: @"";
+        if ([pr containsString:@"keyboard"] || [pr containsString:@"wxkb"]) return YES;
     }
-    NSString *path = mb.bundlePath.lowercaseString ?: @"";
-    if ([path hasSuffix:@".appex"] &&
-        ([bid containsString:@"tencent"] || [bid containsString:@"wechat"] || [bid containsString:@"xin"] ||
-         [path containsString:@"tencent"] || [path containsString:@"wechat"] || [path containsString:@"wx"])) return YES;
     return NO;
+}
+
+// 只有键盘扩展(以及其它 appex)里才需要加载微信键盘插件; SpringBoard/普通 App 不加载
+static BOOL diShouldHostKBPayload(void) {
+    return diIsKeyboardHost() || diIsAppExtension();
+}
+
+// 3.4.2: 清理旧版由 Substrate 按 Filter 自动注入的 KBBeautify(只删旧文件, 不碰我们的 Payload)
+static void diCleanupLegacyKBInject(void) {
+    static volatile int done = 0;
+    if (__atomic_exchange_n(&done, 1, __ATOMIC_ACQ_REL) != 0) return;
+    NSArray<NSString *> *dirs = @[
+        @"/usr/lib/TweakInject",
+        @"/var/jb/usr/lib/TweakInject",
+        @"/Library/MobileSubstrate/DynamicLibraries",
+        @"/var/jb/Library/MobileSubstrate/DynamicLibraries",
+    ];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *d in dirs) {
+        for (NSString *f in @[@"KBBeautify.plist", @"KBBeautify.dylib"]) {
+            NSString *p = [d stringByAppendingPathComponent:f];
+            if ([fm fileExistsAtPath:p]) {
+                NSError *err = nil;
+                if ([fm removeItemAtPath:p error:&err]) {
+                    gGateVerbose = 1;
+                    diGateLog(@"已清理旧版自动注入文件 %@", p);
+                }
+            }
+        }
+    }
 }
 
 static void diKBLoadPayloadIfEnabled(void);
@@ -222,6 +265,7 @@ static NSString *diKBPayloadPath(void) {
 
 static void diKBLoadPayloadIfEnabled(void) {
     if (gKBPayloadHandle) return;
+    if (!diShouldHostKBPayload()) return;
     if (diKBDisabled()) return;
     __atomic_store_n(&gKBPayloadLoadAttempted, 1, __ATOMIC_RELEASE);
     NSString *path = diKBPayloadPath();
@@ -361,7 +405,7 @@ static void diGateChangedCallback(CFNotificationCenterRef center, void *observer
         } else {
             // 切到关: 键盘扩展进程里若已加载载荷, 直接退出进程; 下次弹出键盘会重新拉起
             // 一个不加载载荷的干净进程 → 等价于没装这个插件。
-            if (gKBPayloadHandle && diIsKeyboardHost()) {
+            if (gKBPayloadHandle && diShouldHostKBPayload()) {
                 diGateLog(@"总开关已关闭, 退出键盘扩展进程以彻底停用微信键盘插件");
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)),
                                dispatch_get_main_queue(), ^{
@@ -375,6 +419,7 @@ static void diGateChangedCallback(CFNotificationCenterRef center, void *observer
 __attribute__((constructor))
 static void diMasterGateInit(void) {
     // 设置 App 里不拦截: 设置页仍按真实存储值显示各个开关
+    diCleanupLegacyKBInject();
     NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
     if ([bid isEqualToString:@"com.apple.Preferences"]) return;
 
@@ -478,11 +523,26 @@ static void diMasterGateInit(void) {
         diGateChangedCallback, (__bridge CFStringRef)kKBGateChanged, NULL,
         CFNotificationSuspensionBehaviorDeliverImmediately);
 
-    // 3.4.1: 按总开关状态决定是否加载微信键盘载荷
-    BOOL kbHost = diIsKeyboardHost();
-    if (kbHost) gGateVerbose = 1;
-    if (kbHost)
-        diGateLog(@"微信键盘门控初始化: 状态=%@", diKBDisabled() ? @"关(不加载插件)" : @"开(加载插件)");
+    // 3.4.2: 仅键盘扩展/appex 按总开关状态决定是否加载微信键盘载荷
+    BOOL kbHost = diShouldHostKBPayload();
+    if (kbHost) {
+        gGateVerbose = 1;
+        NSBundle *mb = [NSBundle mainBundle];
+        id ext = mb.infoDictionary[@"NSExtension"];
+        id pt = [ext isKindOfClass:[NSDictionary class]] ? ((NSDictionary *)ext)[@"NSExtensionPointIdentifier"] : nil;
+        diGateLog(@"微信键盘门控初始化: 状态=%@ prog=%s bid=%@ ext=%@ path=%@",
+                  diKBDisabled() ? @"关(不加载插件)" : @"开(加载插件)",
+                  getprogname() ?: "?", mb.bundleIdentifier ?: @"?", pt ?: @"-", mb.bundlePath ?: @"-");
+        // 检查是否还有旧版自动注入的 KBBeautify 残留在本进程
+        uint32_t imgCount = _dyld_image_count();
+        for (uint32_t i = 0; i < imgCount; i++) {
+            const char *nm = _dyld_get_image_name(i);
+            if (nm && strstr(nm, "KBBeautify") && !strstr(nm, "Payload")) {
+                diGateLog(@"警告: 检测到旧版自动注入的 KBBeautify 仍在加载: %s", nm);
+                break;
+            }
+        }
+    }
     diKBLoadPayloadIfEnabled();
 
     // 原生键盘: 若总开关处于关闭状态, 延迟补发一次重载通知
