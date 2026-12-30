@@ -34,6 +34,7 @@ static NSSet *diKBStringSet;
 static NSString *const kNKSDomain = @"com.charlie.nativekeyboardskin";
 static NSString *const kNKSNotify = @"com.charlie.nativekeyboardskin/preferenceschanged";
 static NSString *const kKBDomain  = @"com.yourname.kbbeautify";
+static NSString *const kKBGateDomain = @"com.abgg332.driftisland.kbgate";
 static NSString *const kKBNotify  = @"com.yourname.kbbeautify/reload";
 
 // 0 = 不关心, 1 = 原生键盘域, 2 = 微信键盘域
@@ -67,8 +68,8 @@ static BOOL diNKSDisabled(void) {
 }
 
 static BOOL diKBDisabled(void) {
-    // 微信键盘总开关默认开启(老用户升级后保持原有功能)
-    return !diReadBool((__bridge CFStringRef)kKBDomain, CFSTR("KBPluginEnabled"), YES);
+    // 3.3.9: 总开关存独立域(避免被 KBBeautify 重写自己的偏好文件覆盖), 默认开启
+    return !diReadBool((__bridge CFStringRef)kKBGateDomain, CFSTR("KBPluginEnabled"), YES);
 }
 
 static inline BOOL diKeyIn(CFStringRef key, NSSet *set) {

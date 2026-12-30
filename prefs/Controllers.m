@@ -5391,7 +5391,10 @@ static void diInstallWatermarkAuthorFilter(void) {
    找到页面主纵向 UIStackView, 插入一张白色圆角「总开关」卡片 + UISwitch, 读写
    com.yourname.kbbeautify 域 KBPluginEnabled(默认 YES), 开关变化后发 reload 通知。
    关闭后由 DIMasterGate 把该域所有布尔偏好压成 false, 微信键盘全部功能彻底停用。 */
-#define DI_KB_MASTER_DOMAIN CFSTR("com.yourname.kbbeautify")
+/* 3.3.9: 总开关单独存独立域。KBBeautify 收到 reload 后会用内存快照重写自己整个
+   com.yourname.kbbeautify 偏好文件, 放在原域里的总开关会被覆盖回默认"开", 表现为
+   关闭后返回再进又自动打开。独立域不受其影响。 */
+#define DI_KB_MASTER_DOMAIN CFSTR("com.abgg332.driftisland.kbgate")
 #define DI_KB_MASTER_KEY    CFSTR("KBPluginEnabled")
 #define DI_KB_MASTER_NOTIFY CFSTR("com.yourname.kbbeautify/reload")
 static const NSInteger kDIKBMasterCardTag = 0x4B424D53; /* "KBMS" */
@@ -7268,23 +7271,46 @@ static NSString *gDIIslandColorKey = nil;
 /* 3.3.1: 控制中心全局果冻弹性动画 2.2 —— 与原版共用偏好域和刷新通知 */
 static NSString *const kJADomain = @"com.junzai.jellyanimation";
 static NSString *const kJAReload = @"com.junzai.jellyanimation/ReloadPrefs";
+static NSString *const kJAPlistPath = @"/var/mobile/Library/Preferences/com.junzai.jellyanimation.plist";
 
 @implementation DICCSettings
+/* 3.3.9: 原版 JellyAnimation.dylib 不读 CFPreferences, 而是直接
+   dictionaryWithContentsOfFile: 读 /var/mobile/Library/Preferences/com.junzai.jellyanimation.plist,
+   并且只监听 Darwin 通知 com.junzai.jellyanimation/ReloadPrefs 后重载。
+   这里按原版设置页的做法直接读写该 plist 文件, 并同步 CFPreferences, 再发 Darwin 通知,
+   开关/滑块改动即可实时生效(关即停, 开即恢复)。 */
+- (NSMutableDictionary *)diJAReadFile {
+    NSMutableDictionary *d = [NSMutableDictionary dictionaryWithContentsOfFile:kJAPlistPath];
+    if (!d) d = [NSMutableDictionary dictionary];
+    return d;
+}
 - (id)diJAReadValue:(PSSpecifier *)spec {
     NSString *key = [spec propertyForKey:@"key"];
     if (!key.length) return nil;
-    CFPreferencesAppSynchronize((__bridge CFStringRef)kJADomain);
-    id v = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key,
-                                                       (__bridge CFStringRef)kJADomain));
+    id v = [self diJAReadFile][key];
+    if (![v isKindOfClass:NSNumber.class]) {
+        CFPreferencesAppSynchronize((__bridge CFStringRef)kJADomain);
+        v = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key,
+                                                        (__bridge CFStringRef)kJADomain));
+    }
     if ([v isKindOfClass:NSNumber.class]) return v;
     return [spec propertyForKey:@"default"];
 }
 - (void)diJASetValue:(id)value specifier:(PSSpecifier *)spec {
     NSString *key = [spec propertyForKey:@"key"];
     if (!key.length || !value) return;
+    /* 1) 写原版 dylib 真正读取的 plist 文件 */
+    NSMutableDictionary *d = [self diJAReadFile];
+    d[key] = value;
+    [d writeToFile:kJAPlistPath atomically:YES];
+    /* 2) 同步 CFPreferences(其他读取方保持一致) */
     CFPreferencesSetAppValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)value,
                              (__bridge CFStringRef)kJADomain);
     CFPreferencesAppSynchronize((__bridge CFStringRef)kJADomain);
+    /* 3) 发原版监听的 Darwin 通知, SpringBoard 里的 dylib 立即 reloadPrefs */
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                         (__bridge CFStringRef)kJAReload, NULL, NULL,
+                                         CFNotificationSuspensionBehaviorDeliverImmediately);
     [[NSNotificationCenter defaultCenter] postNotificationName:kJAReload object:nil];
 }
 - (PSSpecifier *)diJASwitch:(NSString *)name key:(NSString *)key def:(BOOL)def {
