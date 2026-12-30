@@ -249,12 +249,12 @@ static id diHookDataWithContentsOfFileOpts(id self, SEL _cmd, NSString *path, NS
 }
 
 static id diHookDataInitWithContentsOfFile(id self, SEL _cmd, NSString *path) {
-    if (diIsKBConfigPath(path) && diKBDisabled()) return [[NSData alloc] init];
+    if (diIsKBConfigPath(path) && diKBDisabled()) return nil;
     return ((id (*)(id, SEL, NSString *))di_prev_dataInitWithContentsOfFile)(self, _cmd, path);
 }
 
 static id diHookDataInitWithContentsOfFileOpts(id self, SEL _cmd, NSString *path, NSUInteger mask, NSError **err) {
-    if (diIsKBConfigPath(path) && diKBDisabled()) return [[NSData alloc] init];
+    if (diIsKBConfigPath(path) && diKBDisabled()) return nil;
     return ((id (*)(id, SEL, NSString *, NSUInteger, NSError **))di_prev_dataInitWithContentsOfFileOpts)(self, _cmd, path, mask, err);
 }
 
