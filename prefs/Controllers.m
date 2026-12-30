@@ -5572,7 +5572,7 @@ static void diInstallWeChatMasterSwitchHook(void) {
         Method m2 = class_getInstanceMethod(cls, @selector(viewDidLayoutSubviews));
         if (m2) {
             gDIKBMasterOrigViewDidLayout = (void *)method_getImplementation(m2);
-            class_replaceMethod(cls, @selector(viewDidLayoutSubviews), (IMP)diKBMasterViewDidLayout, method_getTypeEncoding(m2));
+            class_replaceMethod(cls, @selector(viewDidLayoutSubviews), (IMP)diKBMasterViewDidLayoutSubviews, method_getTypeEncoding(m2));
         }
         diStep(@"[微信键盘总开关] hook 安装完成 viewDidLoad=%d layout=%d", m1 != NULL, m2 != NULL);
     });
