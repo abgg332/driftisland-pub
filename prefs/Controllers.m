@@ -5397,6 +5397,7 @@ static void diInstallWatermarkAuthorFilter(void) {
 #define DI_KB_MASTER_DOMAIN CFSTR("com.abgg332.driftisland.kbgate")
 #define DI_KB_MASTER_KEY    CFSTR("KBPluginEnabled")
 #define DI_KB_MASTER_NOTIFY CFSTR("com.yourname.kbbeautify/reload")
+#define DI_KB_MASTER_CHANGED CFSTR("com.abgg332.driftisland.kbgate/changed")
 static const NSInteger kDIKBMasterCardTag = 0x4B424D53; /* "KBMS" */
 
 static BOOL diKBReadPluginEnabled(void) {
@@ -5589,6 +5590,10 @@ static void diInstallWeChatMasterSwitchHook(void) {
     CFPreferencesSetValue(DI_KB_MASTER_KEY, on ? kCFBooleanTrue : kCFBooleanFalse,
                           DI_KB_MASTER_DOMAIN, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
     CFPreferencesSynchronize(DI_KB_MASTER_DOMAIN, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    /* 3.3.10: 先通知门控刷新缓存, 再触发原插件重载 */
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                         DI_KB_MASTER_CHANGED, NULL, NULL,
+                                         CFNotificationSuspensionBehaviorDeliverImmediately);
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                          DI_KB_MASTER_NOTIFY, NULL, NULL,
                                          CFNotificationSuspensionBehaviorDeliverImmediately);
@@ -7296,8 +7301,7 @@ static NSString *const kJAPlistPath = @"/var/mobile/Library/Preferences/com.junz
     if ([v isKindOfClass:NSNumber.class]) return v;
     return [spec propertyForKey:@"default"];
 }
-- (void)diJASetValue:(id)value specifier:(PSSpecifier *)spec {
-    NSString *key = [spec propertyForKey:@"key"];
+- (void)diJAWrite:(NSString *)key value:(id)value {
     if (!key.length || !value) return;
     /* 1) 写原版 dylib 真正读取的 plist 文件 */
     NSMutableDictionary *d = [self diJAReadFile];
@@ -7312,6 +7316,48 @@ static NSString *const kJAPlistPath = @"/var/mobile/Library/Preferences/com.junz
                                          (__bridge CFStringRef)kJAReload, NULL, NULL,
                                          CFNotificationSuspensionBehaviorDeliverImmediately);
     [[NSNotificationCenter defaultCenter] postNotificationName:kJAReload object:nil];
+}
+- (void)diJASetValue:(id)value specifier:(PSSpecifier *)spec {
+    NSString *key = [spec propertyForKey:@"key"];
+    if (!key.length || !value) return;
+    [self diJAWrite:key value:value];
+}
+/* 3.3.10: 果冻参数走本页的「单行盒子」滑杆时, 读写链路是
+   numValueD / diWrite(而不是 specifier 的 get/set), 之前它们读写的是漂流岛主域,
+   既显示不出原版值, 也没按原版 0.1 步进。这里对症覆盖。 */
+- (double)numStepForKey:(NSString *)key {
+    if ([key isKindOfClass:NSString.class]) {
+        if ([key isEqualToString:@"animationDuration"] ||
+            [key isEqualToString:@"animationSpeed"] ||
+            [key isEqualToString:@"jellyIntensity"]) return 0.1;
+    }
+    return [super numStepForKey:key];
+}
+- (double)numValueD:(NSString *)key def:(double)def {
+    if ([key isKindOfClass:NSString.class] &&
+        ([key isEqualToString:@"animationDuration"] ||
+         [key isEqualToString:@"animationSpeed"] ||
+         [key isEqualToString:@"jellyIntensity"])) {
+        id v = [self diJAReadFile][key];
+        if (![v isKindOfClass:NSNumber.class]) {
+            CFPreferencesAppSynchronize((__bridge CFStringRef)kJADomain);
+            v = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key,
+                                                            (__bridge CFStringRef)kJADomain));
+        }
+        if ([v isKindOfClass:NSNumber.class]) return [v doubleValue];
+        return def;
+    }
+    return [super numValueD:key def:def];
+}
+- (void)diWrite:(NSString *)key value:(double)v {
+    if ([key isKindOfClass:NSString.class] &&
+        ([key isEqualToString:@"animationDuration"] ||
+         [key isEqualToString:@"animationSpeed"] ||
+         [key isEqualToString:@"jellyIntensity"])) {
+        [self diJAWrite:key value:@(v)];
+        return;
+    }
+    [super diWrite:key value:v];
 }
 - (PSSpecifier *)diJASwitch:(NSString *)name key:(NSString *)key def:(BOOL)def {
     PSSpecifier *sp = [PSSpecifier preferenceSpecifierNamed:name target:self

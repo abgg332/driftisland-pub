@@ -35,7 +35,13 @@ static NSString *const kNKSDomain = @"com.charlie.nativekeyboardskin";
 static NSString *const kNKSNotify = @"com.charlie.nativekeyboardskin/preferenceschanged";
 static NSString *const kKBDomain  = @"com.yourname.kbbeautify";
 static NSString *const kKBGateDomain = @"com.abgg332.driftisland.kbgate";
+static NSString *const kKBGateChanged = @"com.abgg332.driftisland.kbgate/changed";
 static NSString *const kKBNotify  = @"com.yourname.kbbeautify/reload";
+
+// 3.3.10: 微信键盘总开关状态缓存。原插件把偏好读进内存字典后就不再走 CFPreferences,
+// 只压 CFPreferences 无法让"关闭"实时生效。缓存值由 Darwin 通知即时刷新, 供下方
+// ObjC 字典读取 hook 使用。
+static volatile int gKBDisabledCache = -1;
 
 // 0 = 不关心, 1 = 原生键盘域, 2 = 微信键盘域
 static int diDomainKind(CFStringRef appID) {
@@ -67,9 +73,23 @@ static BOOL diNKSDisabled(void) {
     return !diReadBool((__bridge CFStringRef)kNKSDomain, CFSTR("NKSPluginEnabled"), NO);
 }
 
-static BOOL diKBDisabled(void) {
+static BOOL diKBDisabledRaw(void) {
     // 3.3.9: 总开关存独立域(避免被 KBBeautify 重写自己的偏好文件覆盖), 默认开启
     return !diReadBool((__bridge CFStringRef)kKBGateDomain, CFSTR("KBPluginEnabled"), YES);
+}
+
+static BOOL diKBDisabled(void) {
+    int c = __atomic_load_n(&gKBDisabledCache, __ATOMIC_ACQUIRE);
+    if (c < 0) {
+        c = diKBDisabledRaw() ? 1 : 0;
+        __atomic_store_n(&gKBDisabledCache, c, __ATOMIC_RELEASE);
+    }
+    return c == 1;
+}
+
+static void diKBRefreshDisabled(void) {
+    int c = diKBDisabledRaw() ? 1 : 0;
+    __atomic_store_n(&gKBDisabledCache, c, __ATOMIC_RELEASE);
 }
 
 static inline BOOL diKeyIn(CFStringRef key, NSSet *set) {
@@ -174,6 +194,119 @@ static CFDictionaryRef diHookCopyMultiple(CFArrayRef keys, CFStringRef appID,
     return m;
 }
 
+
+/* ===== 3.3.10: 微信键盘内存配置字典门控 =====
+   KBBeautify 启动时把 com.yourname.kbbeautify 的偏好读进自己的 NSMutableDictionary 缓存,
+   之后绘制/按键都走 -objectForKey:。只 hook CFPreferences 只能拦住首次读取, 开关关闭后
+   内存里仍是旧的 true, 表现为"关了还有特效/功能仍生效"。
+   这里在总开关关闭时, 直接拦截 NSDictionary / NSMutableDictionary(含类簇子类) 的
+   objectForKey: / objectForKeyedSubscript:, 对微信键盘自己的配置键返回 false/空串,
+   相当于插件没读到任何开启项; 总开关打开时原样放行, 不影响任何其他代码。 */
+typedef struct {
+    Class cls;
+    SEL sel;
+    IMP orig;
+} DIHookEntry;
+
+static DIHookEntry gDictHookEntries[96];
+static int gDictHookCount = 0;
+
+static IMP diFindDictOrig(Class cls, SEL sel) {
+    for (Class c = cls; c; c = class_getSuperclass(c)) {
+        for (int i = 0; i < gDictHookCount; i++) {
+            if (gDictHookEntries[i].cls == c && sel_isEqual(gDictHookEntries[i].sel, sel))
+                return gDictHookEntries[i].orig;
+        }
+    }
+    return NULL;
+}
+
+static id diDictSanitize(id key, id origResult) {
+    if (!key || ![key isKindOfClass:[NSString class]]) return origResult;
+    CFStringRef cfk = (__bridge CFStringRef)key;
+    if (diKeyIn(cfk, diKBBoolSet)) {
+        return (id)kCFBooleanFalse;
+    }
+    if (diKeyIn(cfk, diKBStringSet)) return @"";
+    return origResult;
+}
+
+static id diHookObjectForKey(id self, SEL _cmd, id key) {
+    IMP orig = diFindDictOrig(object_getClass(self), _cmd);
+    id r = orig ? ((id (*)(id, SEL, id))orig)(self, _cmd, key) : nil;
+    if (diKBDisabled()) return diDictSanitize(key, r);
+    return r;
+}
+
+static id diHookObjectForKeyedSubscript(id self, SEL _cmd, id key) {
+    IMP orig = diFindDictOrig(object_getClass(self), _cmd);
+    id r = orig ? ((id (*)(id, SEL, id))orig)(self, _cmd, key) : nil;
+    if (diKBDisabled()) return diDictSanitize(key, r);
+    return r;
+}
+
+static void diInstallDictHooks(void) {
+    static SEL sels[2];
+    sels[0] = @selector(objectForKey:);
+    sels[1] = @selector(objectForKeyedSubscript:);
+
+    int count = objc_getClassList(NULL, 0);
+    if (count <= 0) return;
+    Class *classes = (Class *)malloc(sizeof(Class) * (size_t)count);
+    if (!classes) return;
+    count = objc_getClassList(classes, count);
+
+    Class root1 = [NSDictionary class];
+    Class root2 = [NSMutableDictionary class];
+    for (int i = 0; i < count; i++) {
+        Class cls = classes[i];
+        BOOL isDict = NO;
+        for (Class c = cls; c; c = class_getSuperclass(c)) {
+            if (c == root1 || c == root2) { isDict = YES; break; }
+        }
+        if (!isDict) continue;
+        for (int s = 0; s < 2; s++) {
+            unsigned int mcount = 0;
+            Method *list = class_copyMethodList(cls, &mcount);
+            Method target = NULL;
+            for (unsigned int m = 0; m < mcount; m++) {
+                if (sel_isEqual(method_getName(list[m]), sels[s])) { target = list[m]; break; }
+            }
+            if (list) free(list);
+            if (!target) continue;
+            IMP orig = method_getImplementation(target);
+            // 跳过已经是我们自己 hook 的情况
+            if (s == 0 && orig == (IMP)diHookObjectForKey) continue;
+            if (s == 1 && orig == (IMP)diHookObjectForKeyedSubscript) continue;
+            if (gDictHookCount >= 96) break;
+            gDictHookEntries[gDictHookCount].cls = cls;
+            gDictHookEntries[gDictHookCount].sel = sels[s];
+            gDictHookEntries[gDictHookCount].orig = orig;
+            gDictHookCount++;
+            method_setImplementation(target,
+                s == 0 ? (IMP)diHookObjectForKey : (IMP)diHookObjectForKeyedSubscript);
+        }
+    }
+    free(classes);
+}
+
+static void diGateChangedCallback(CFNotificationCenterRef center, void *observer,
+                                  CFStringRef name, const void *object, CFDictionaryRef userInfo) {
+    diKBRefreshDisabled();
+    // 关闭瞬间补发原插件的重载通知(延迟两次), 让已渲染的键盘立即按"全关"重刷
+    if (diKBDisabled()) {
+        CFNotificationCenterRef c = CFNotificationCenterGetDarwinNotifyCenter();
+        CFNotificationCenterPostNotification(c, (__bridge CFStringRef)kKBNotify, NULL, NULL,
+                                             CFNotificationSuspensionBehaviorDeliverImmediately);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                (__bridge CFStringRef)kKBNotify, NULL, NULL,
+                CFNotificationSuspensionBehaviorDeliverImmediately);
+        });
+    }
+}
+
 __attribute__((constructor))
 static void diMasterGateInit(void) {
     // 设置 App 里不拦截: 设置页仍按真实存储值显示各个开关
@@ -252,6 +385,13 @@ static void diMasterGateInit(void) {
                    (void *)diHookCopyMultiple, (void **)&di_orig_copyMultiple);
     if (!di_orig_copyValue || !di_orig_copyAppValue || !di_orig_copyMultiple) return;
 
+    // 3.3.10: 订阅总开关变化 + 拦截微信键盘内存配置字典, 让关闭实时生效
+    diKBRefreshDisabled();
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
+        diGateChangedCallback, (__bridge CFStringRef)kKBGateChanged, NULL,
+        CFNotificationSuspensionBehaviorDeliverImmediately);
+    diInstallDictHooks();
+
     // 总开关处于关闭状态时: 本插件的 hook 可能比原插件构造器晚一行执行(首帧可能已读到旧值),
     // 延迟补发一次重载通知, 让原插件再按"全 false"的配置刷新一遍。
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
@@ -259,7 +399,15 @@ static void diMasterGateInit(void) {
         CFNotificationCenterRef c = CFNotificationCenterGetDarwinNotifyCenter();
         if (diNKSDisabled())
             CFNotificationCenterPostNotification(c, (__bridge CFStringRef)kNKSNotify, NULL, NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
-        if (diKBDisabled())
+        if (diKBDisabled()) {
             CFNotificationCenterPostNotification(c, (__bridge CFStringRef)kKBNotify, NULL, NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                if (diKBDisabled())
+                    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                        (__bridge CFStringRef)kKBNotify, NULL, NULL,
+                        CFNotificationSuspensionBehaviorDeliverImmediately);
+            });
+        }
     });
 }
