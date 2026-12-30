@@ -14,6 +14,7 @@
 #include <sys/sysctl.h>
 #include <sys/stat.h>
 #include <signal.h>
+#include <ctype.h>
 #include <string.h>
 #include <notify.h>
 #include "../DIVersion.h"   /* 3.0.28: 版本号唯一来源(与 Tweak.mm 共用) */
@@ -5415,6 +5416,48 @@ static void diKBSyncGateFile(BOOL on) {
     }
 }
 
+/* 3.4.3: 直接结束所有第三方键盘扩展进程(同 mobile 用户, kill 权限够)。
+   旧进程(装着旧版门控/插件还在内存里)不退出的话, 开关关闭后仍会生效;
+   结束掉之后下次弹出键盘一定是新进程: 关=不加载插件, 开=加载插件。 */
+static int diKBKillKeyboardExtensions(void) {
+    int killed = 0;
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0};
+    size_t len = 0;
+    if (sysctl(mib, 4, NULL, &len, NULL, 0) < 0 || len == 0) return 0;
+    struct kinfo_proc *procs = malloc(len + sizeof(struct kinfo_proc));
+    if (!procs) return 0;
+    if (sysctl(mib, 4, procs, &len, NULL, 0) == 0) {
+        int (*pidpath)(int, char *, uint32_t) =
+            (int (*)(int, char *, uint32_t))dlsym(RTLD_DEFAULT, "proc_pidpath");
+        pid_t self = getpid();
+        int n = (int)(len / sizeof(struct kinfo_proc));
+        for (int i = 0; i < n; i++) {
+            pid_t pid = procs[i].kp_proc.p_pid;
+            if (pid <= 1 || pid == self) continue;
+            char comm[32] = {0};
+            strncpy(comm, procs[i].kp_proc.p_comm, sizeof(comm) - 1);
+            for (char *q = comm; *q; q++) *q = (char)tolower((unsigned char)*q);
+            BOOL hit = (strstr(comm, "keyboard") || strstr(comm, "wxkb") ||
+                        strstr(comm, "wetype") || strstr(comm, "kbext"));
+            if (!hit && pidpath) {
+                char path[1024] = {0};
+                if (pidpath(pid, path, sizeof(path)) > 0) {
+                    char low[1024] = {0};
+                    size_t pl = strlen(path);
+                    if (pl >= sizeof(low)) pl = sizeof(low) - 1;
+                    for (size_t k = 0; k < pl; k++) low[k] = (char)tolower((unsigned char)path[k]);
+                    if (strstr(low, ".appex") &&
+                        (strstr(low, "keyboard") || strstr(low, "wxkb") || strstr(low, "wetype")))
+                        hit = YES;
+                }
+            }
+            if (hit) { kill(pid, SIGKILL); killed++; }
+        }
+    }
+    free(procs);
+    return killed;
+}
+
 static BOOL diKBReadPluginEnabled(void) {
     CFPreferencesAppSynchronize(DI_KB_MASTER_DOMAIN);
     CFPropertyListRef v = CFPreferencesCopyAppValue(DI_KB_MASTER_KEY, DI_KB_MASTER_DOMAIN);
@@ -5571,6 +5614,12 @@ static void (*gDIKBMasterOrigViewDidLayout)(id, SEL) = NULL;
 
 static void diKBMasterViewDidLoad(id self, SEL _cmd) {
     if (gDIKBMasterOrigViewDidLoad) gDIKBMasterOrigViewDidLoad(self, _cmd);
+    /* 3.4.3: 打开本页时清一次旧的键盘扩展进程(可能还运行着老版本代码/旧载荷) */
+    static volatile int cleaned = 0;
+    if (__atomic_exchange_n(&cleaned, 1, __ATOMIC_ACQ_REL) == 0) {
+        int k = diKBKillKeyboardExtensions();
+        diStep(@"[微信键盘总开关] 打开页面清理键盘扩展进程=%d", k);
+    }
     diKBEnsureMasterCard(self);
 }
 
@@ -5607,14 +5656,18 @@ static void diInstallWeChatMasterSwitchHook(void) {
                           DI_KB_MASTER_DOMAIN, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
     CFPreferencesSynchronize(DI_KB_MASTER_DOMAIN, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
     diKBSyncGateFile(on);
-    /* 3.3.10: 先通知门控刷新缓存, 再触发原插件重载 */
+    /* 先通知门控刷新状态 */
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                          DI_KB_MASTER_CHANGED, NULL, NULL,
                                          CFNotificationSuspensionBehaviorDeliverImmediately);
-    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
-                                         DI_KB_MASTER_NOTIFY, NULL, NULL,
-                                         CFNotificationSuspensionBehaviorDeliverImmediately);
-    diStep(@"[微信键盘总开关] 切换为 %@ (仅控制微信键盘)", on ? @"开" : @"关");
+    if (on) {
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                             DI_KB_MASTER_NOTIFY, NULL, NULL,
+                                             CFNotificationSuspensionBehaviorDeliverImmediately);
+    }
+    /* 3.4.3: 结束所有键盘扩展进程, 保证下次弹出键盘一定是按新状态加载的新进程 */
+    int killed = diKBKillKeyboardExtensions();
+    diStep(@"[微信键盘总开关] 切换为 %@ (仅控制微信键盘), 已结束键盘扩展进程=%d", on ? @"开" : @"关", killed);
 }
 @end
 

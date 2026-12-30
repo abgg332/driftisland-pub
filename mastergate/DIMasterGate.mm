@@ -211,9 +211,57 @@ static BOOL diIsKeyboardHost(void) {
     return NO;
 }
 
-// 只有键盘扩展(以及其它 appex)里才需要加载微信键盘插件; SpringBoard/普通 App 不加载
 static BOOL diShouldHostKBPayload(void) {
     return diIsKeyboardHost() || diIsAppExtension();
+}
+
+static BOOL diIsSpringBoardProc(void) {
+    NSString *bid = [NSBundle mainBundle].bundleIdentifier.lowercaseString ?: @"";
+    if ([bid containsString:@"springboard"]) return YES;
+    const char *pn = getprogname();
+    if (pn && strcasecmp(pn, "SpringBoard") == 0) return YES;
+    return NO;
+}
+
+// 3.4.3: 通知接口不可靠/旧进程还在跑旧代码时, 直接从进程表结束所有键盘扩展进程,
+// 下次弹出键盘必然是新进程: 开=加载载荷, 关=不加载, 彻底解决"旧进程残留导致开关无效"。
+static int diKillKeyboardExtensionProcesses(void) {
+    int killed = 0;
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0};
+    size_t len = 0;
+    if (sysctl(mib, 4, NULL, &len, NULL, 0) < 0 || len == 0) return 0;
+    struct kinfo_proc *procs = malloc(len + sizeof(struct kinfo_proc));
+    if (!procs) return 0;
+    if (sysctl(mib, 4, procs, &len, NULL, 0) == 0) {
+        int (*pidpath)(int, char *, uint32_t) =
+            (int (*)(int, char *, uint32_t))dlsym(RTLD_DEFAULT, "proc_pidpath");
+        pid_t self = getpid();
+        int n = (int)(len / sizeof(struct kinfo_proc));
+        for (int i = 0; i < n; i++) {
+            pid_t pid = procs[i].kp_proc.p_pid;
+            if (pid <= 1 || pid == self) continue;
+            char comm[32] = {0};
+            strncpy(comm, procs[i].kp_proc.p_comm, sizeof(comm) - 1);
+            for (char *q = comm; *q; q++) *q = (char)tolower((unsigned char)*q);
+            BOOL hit = (strstr(comm, "keyboard") || strstr(comm, "wxkb") ||
+                        strstr(comm, "wetype") || strstr(comm, "kbext"));
+            if (!hit && pidpath) {
+                char path[1024] = {0};
+                if (pidpath(pid, path, sizeof(path)) > 0) {
+                    char low[1024] = {0};
+                    size_t pl = strlen(path);
+                    if (pl >= sizeof(low)) pl = sizeof(low) - 1;
+                    for (size_t k = 0; k < pl; k++) low[k] = (char)tolower((unsigned char)path[k]);
+                    if (strstr(low, ".appex") &&
+                        (strstr(low, "keyboard") || strstr(low, "wxkb") || strstr(low, "wetype")))
+                        hit = YES;
+                }
+            }
+            if (hit) { kill(pid, SIGKILL); killed++; }
+        }
+    }
+    free(procs);
+    return killed;
 }
 
 // 3.4.2: 清理旧版由 Substrate 按 Filter 自动注入的 KBBeautify(只删旧文件, 不碰我们的 Payload)
@@ -265,7 +313,7 @@ static NSString *diKBPayloadPath(void) {
 
 static void diKBLoadPayloadIfEnabled(void) {
     if (gKBPayloadHandle) return;
-    if (!diShouldHostKBPayload()) return;
+    if (diIsSpringBoardProc()) return;   // SpringBoard 不需要这个插件
     if (diKBDisabled()) return;
     __atomic_store_n(&gKBPayloadLoadAttempted, 1, __ATOMIC_RELEASE);
     NSString *path = diKBPayloadPath();
@@ -390,6 +438,10 @@ static void diGateChangedCallback(CFNotificationCenterRef center, void *observer
     diKBRefreshDisabled();
     dispatch_async(dispatch_get_main_queue(), ^{
         diKBRefreshDisabled();
+        if (diIsSpringBoardProc()) {
+            int k = diKillKeyboardExtensionProcesses();
+            diGateLog(@"总开关=%@, SpringBoard 结束键盘扩展进程 %d 个", diKBDisabled() ? @"关" : @"开", k);
+        }
         if (!diKBDisabled()) {
             // 切到开: 若本进程还没加载载荷, 立即加载 → 插件马上生效
             if (!gKBPayloadHandle) {
@@ -523,8 +575,15 @@ static void diMasterGateInit(void) {
         diGateChangedCallback, (__bridge CFStringRef)kKBGateChanged, NULL,
         CFNotificationSuspensionBehaviorDeliverImmediately);
 
-    // 3.4.2: 仅键盘扩展/appex 按总开关状态决定是否加载微信键盘载荷
+    // 3.4.3: 按总开关状态决定是否加载微信键盘载荷(除 SpringBoard/设置外所有进程)
     BOOL kbHost = diShouldHostKBPayload();
+    if (diIsSpringBoardProc()) {
+        gGateVerbose = 1;
+        if (diKBDisabled()) {
+            int k = diKillKeyboardExtensionProcesses();
+            diGateLog(@"SpringBoard 启动时总开关=关, 结束键盘扩展进程 %d 个", k);
+        }
+    }
     if (kbHost) {
         gGateVerbose = 1;
         NSBundle *mb = [NSBundle mainBundle];
