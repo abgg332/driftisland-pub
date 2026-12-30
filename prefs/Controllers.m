@@ -1071,6 +1071,9 @@ static UIFont *DI3DTitleFont(CGFloat size) {
 /* 3.2.29: 全局开关 —— 内嵌骚强开关原版设置页 bundle, load 后 push 原控制器(完整界面) */
 - (BOOL)diLoadSaoqiangPrefsBundle;
 - (PSSpecifier *)saoqiangSwitchSpec:(NSString *)name;
+/* 3.2.91: 全局水印 —— 内嵌全局水印Pro 原版设置页 bundle */
+- (BOOL)diLoadWatermarkPrefsBundle;
+- (PSSpecifier *)watermarkSpec:(NSString *)name;
 /* 3.1.89: 主页九宫格布局切换 */
 - (void)diToggleGridMode:(id)sender;
 - (void)diApplyGridMode;
