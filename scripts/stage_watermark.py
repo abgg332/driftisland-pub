@@ -10,7 +10,7 @@ dylib 同时带 /var/jb 与 @loader_path/.jbroot 两套 rpath, rootless / roothi
 不安装 PreferenceLoader 独立入口 blqjsyPrefs.plist —— 系统设置根列表不出现重复项,
 设置入口由漂流岛主页「全局开关」后的「全局水印」承载。
 """
-import pathlib, sys, shutil
+import pathlib, sys, shutil, subprocess
 
 root = pathlib.Path(__file__).resolve().parents[1]
 stage = pathlib.Path(sys.argv[1])
@@ -32,7 +32,16 @@ bundle = prefs / 'blqjsyPrefs.bundle'
 if bundle.exists():
     shutil.rmtree(bundle)
 shutil.copytree(vendor / 'blqjsyPrefs.bundle', bundle)
-(bundle / 'blqjsyPrefs').chmod(0o755)
+pref_bin = bundle / 'blqjsyPrefs'
+pref_bin.chmod(0o755)
+
+# 3.3.3: 删文字补丁改过二进制字节, 必须重签代码签名, 否则系统 dyld 加载
+# blqjsyPrefs.bundle 时签名校验失败直接闪退(3.3/3.4/3.3.1 的根因)。
+ldid = shutil.which('ldid') or '/usr/local/bin/ldid'
+if not pathlib.Path(ldid).is_file():
+    raise SystemExit('全局水印重签失败: 找不到 ldid, 拒绝打包未签名的 blqjsyPrefs')
+subprocess.check_call([ldid, '-S', str(pref_bin)])
+print('watermark blqjsyPrefs re-signed with ldid -S')
 
 sounds = stage / 'var/mobile/Library/blqjsySounds'
 sounds.mkdir(parents=True, exist_ok=True)

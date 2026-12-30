@@ -5177,73 +5177,6 @@ static void diOpenHomeBarPickWindow(void) {
     return s;
 }
 
-/* ===== 3.3.2: 全局水印「删文字」改为界面层隐藏, 原版 blqjsyPrefs 二进制 0 字节改动 =====
-   3.3 / 3.4 / 3.3.1 三次直接改 blqjsyPrefs 二进制(URL 或 __cfstring.length)后
-   点击「全局水印」必闪退; 3.2.91 原版二进制点开正常。该加固插件的设置页不能改字节,
-   因此这里只在 BinglanRootListController 的视图层把指定文案的UILabel置空,
-   全程 @try 兜底, 不动原版二进制任何字节。 */
-static NSString *diWMZeroWidth(void) {
-    static NSString *zw = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ zw = [NSString stringWithFormat:@"%C", (unichar)0x200B]; });
-    return zw;
-}
-static BOOL diWMTextShouldHide(NSString *s) {
-    if (!s.length) return NO;
-    NSString *norm = [s stringByReplacingOccurrencesOfString:diWMZeroWidth() withString:@""];
-    norm = [norm stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (!norm.length) return NO;
-    static NSArray<NSString *> *exact = nil;
-    static NSArray<NSString *> *partial = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        exact = @[@"让简单截图，", @"拥有更多", @"可能", @"插件作者", @"冰蓝",
-                  @"如果插件出问题了，那肯定是苹果的锅", @"授权状态"];
-        partial = @[@"感谢支持本插件。完整功能需要完成授权后使用",
-                    @"冰蓝的全局水印 / 祝大家"];
-    });
-    for (NSString *t in exact) if ([norm isEqualToString:t]) return YES;
-    for (NSString *t in partial) if ([norm containsString:t]) return YES;
-    return NO;
-}
-static void diWMHideTextInView(UIView *v, int depth) {
-    if (!v || depth > 14) return;
-    @try {
-        NSString *t = nil;
-        if ([v isKindOfClass:[UILabel class]]) t = ((UILabel *)v).text;
-        else if ([v isKindOfClass:[UITextView class]]) t = ((UITextView *)v).text;
-        else if ([v isKindOfClass:[UITextField class]]) t = ((UITextField *)v).text;
-        if (t.length && diWMTextShouldHide(t)) {
-            if ([v isKindOfClass:[UILabel class]]) ((UILabel *)v).text = @"";
-            else if ([v isKindOfClass:[UITextView class]]) ((UITextView *)v).text = @"";
-            else ((UITextField *)v).text = @"";
-            diStep(@"全局水印文字隐藏: %@", [t stringByReplacingOccurrencesOfString:diWMZeroWidth() withString:@""]);
-        }
-    } @catch (NSException *e) { /* 视图层清理失败一律忽略, 绝不影响原版页面 */ }
-    @try {
-        for (UIView *sub in v.subviews) diWMHideTextInView(sub, depth + 1);
-    } @catch (NSException *e) {}
-}
-static IMP diWMOrigLayoutIMP = NULL;
-static void diWMViewDidLayout(id self, SEL _cmd) {
-    if (diWMOrigLayoutIMP) ((void (*)(id, SEL))diWMOrigLayoutIMP)(self, _cmd);
-    @try { diWMHideTextInView(((UIViewController *)self).view, 0); } @catch (NSException *e) {}
-}
-static void diWMInstallTextHide(Class cls) {
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        @try {
-            Method m = class_getInstanceMethod(cls, @selector(viewDidLayoutSubviews));
-            if (!m) return;
-            diWMOrigLayoutIMP = method_getImplementation(m);
-            class_replaceMethod(cls, @selector(viewDidLayoutSubviews), (IMP)diWMViewDidLayout, method_getTypeEncoding(m));
-            diStep(@"全局水印文字隐藏: 已安装(原版二进制0改动)");
-        } @catch (NSException *e) {
-            diStep(@"全局水印文字隐藏安装失败(不影响原版页面): %@", e.reason);
-        }
-    });
-}
-
 /* ===== 3.2.91: 全局水印Pro —— 内嵌原版 blqjsyPrefs.bundle =====
    原版设置控制器 BinglanRootListController 在 blqjsyPrefs.bundle 里,
    找到并 load 后交给 diOpenPage 走既有 push 流程, 100% 保留原版界面与功能。 */
@@ -5276,13 +5209,10 @@ static void diWMInstallTextHide(Class cls) {
         }
         if (NSClassFromString(@"BinglanRootListController")) {
             loaded = YES;
-            diWMInstallTextHide(NSClassFromString(@"BinglanRootListController"));
             return YES;
         }
     }
-    Class wmc = NSClassFromString(@"BinglanRootListController");
-    if (wmc) diWMInstallTextHide(wmc);
-    return wmc != nil;
+    return NSClassFromString(@"BinglanRootListController") != nil;
 }
 
 - (PSSpecifier *)watermarkSpec:(NSString *)name {
