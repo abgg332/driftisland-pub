@@ -233,7 +233,7 @@ static int diKillKeyboardExtensionProcesses(void) {
     int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0};
     size_t len = 0;
     if (sysctl(mib, 4, NULL, &len, NULL, 0) < 0 || len == 0) return 0;
-    struct kinfo_proc *procs = malloc(len + sizeof(struct kinfo_proc));
+    struct kinfo_proc *procs = (struct kinfo_proc *)malloc(len + sizeof(struct kinfo_proc));
     if (!procs) return 0;
     if (sysctl(mib, 4, procs, &len, NULL, 0) == 0) {
         int (*pidpath)(int, char *, uint32_t) =
