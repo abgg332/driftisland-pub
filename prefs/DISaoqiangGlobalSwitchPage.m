@@ -7,36 +7,34 @@
 /* 3.2.42 —— 全局开关页（以 3.2.32.1 原版骚强设置页为基础改浅色版）:
    保留原来的三块内容：实时预览卡片 / 启用插件 / 内置主题；
    删除顶部「星瞳 · 一触开合，星河始终流动…」文案区与「换上你的宇宙」自定义素材区；
-   所有颜色改为浅色，导航标题改为「全局开关」。 */
+   所有颜色改为浅色，导航标题改为「全局开关」。
+   3.5.2: 界面、浅色背景、语言、卡片布局全部保持原样, 仅把 0.5.26 合并版的新开关
+   款式素材接入原来的浅色菜单; 索引与 0.5.26 引擎内置目录严格一致。 */
 
 static NSString *const kDISGPrefsDomain = @"com.saoqiang.switchart";
 static NSString *const kDISGPrefsChanged = @"com.saoqiang.switchart.preferences-changed";
+static NSInteger const kDISGDefaultTheme = 7; /* 0.5.26 目录中「昼夜」的索引 */
 
 static NSArray<NSDictionary *> *DISGThemeList(void) {
     static NSArray<NSDictionary *> *list = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        /* 3.2.48: 按用户划线/圈注删掉 6 套 —— 须佐与夜凯(1)/极光(3)/日落(4)/
-           鬼面封印(16)/魔刀出鞘(17)/冥龙锁链(18), 保留 13 套。
-           索引仍与 dylib 的 themeNames 数组顺序严格一致(不可改动索引值):
-           0 鸦群与白鸽 / 2 彩虹云 / 5 萤火花园 / 6 荧光珊瑚 / 7 樱花 / 8 星云 /
-           9 写轮眼·紫 / 10 写轮眼·蓝 / 11 写轮眼·红 / 12 写轮眼·粉 /
-           13 写轮眼·绿 / 14 果冻 / 15 昼夜。 */
-        list = @[
-            @{@"title": @"鸦群与白鸽", @"index": @0},
-            @{@"title": @"彩虹云",     @"index": @2},
-            @{@"title": @"萤火花园",   @"index": @5},
-            @{@"title": @"荧光珊瑚",   @"index": @6},
-            @{@"title": @"樱花",       @"index": @7},
-            @{@"title": @"星云",       @"index": @8},
-            @{@"title": @"写轮眼·紫",  @"index": @9},
-            @{@"title": @"写轮眼·蓝",  @"index": @10},
-            @{@"title": @"写轮眼·红",  @"index": @11},
-            @{@"title": @"写轮眼·粉",  @"index": @12},
-            @{@"title": @"写轮眼·绿",  @"index": @13},
-            @{@"title": @"果冻",       @"index": @14},
-            @{@"title": @"昼夜",       @"index": @15},
+        /* 3.5.2: 0.5.26 合并版开关款式目录(从新版 prefs 二进制的主题表提取)。
+           只换素材清单, 不改浅色页结构/配色/语言; 索引顺序与新版引擎一致。 */
+        NSArray<NSString *> *names = @[
+            @"鸦群与白鸽", @"须佐与夜凯", @"彩虹云", @"写轮眼·蓝", @"写轮眼·红",
+            @"写轮眼·粉", @"果冻", @"昼夜", @"苔光", @"柔雾粉",
+            @"墨海", @"极简", @"星河旋涡", @"暗黑漩涡", @"彩虹云朵",
+            @"兔子胡萝卜", @"猫咪肉垫", @"半透简约", @"方圆日月",
+            @"双环流转", @"像素表情", @"黑胶唱针", @"猫咪醒了", @"离子涡轮",
+            @"引力透镜", @"仿生视窗", @"草莓小兔", @"双色圆点", @"方形拨片",
+            @"动态牙齿"
         ];
+        NSMutableArray<NSDictionary *> *arr = [NSMutableArray arrayWithCapacity:names.count];
+        for (NSUInteger i = 0; i < names.count; i++) {
+            [arr addObject:@{@"title": names[i], @"index": @(i)}];
+        }
+        list = [arr copy];
     });
     return list;
 }
@@ -401,8 +399,8 @@ static UIColor *DISGColor(unsigned hex) {
 
     NSDictionary *prefs = DISGReadPrefsDict();
     NSInteger theme = [prefs[@"builtinTheme"] respondsToSelector:@selector(integerValue)]
-                        ? [prefs[@"builtinTheme"] integerValue] : 15;
-    if (!DISGThemeIndexValid(theme)) theme = 15;
+                        ? [prefs[@"builtinTheme"] integerValue] : kDISGDefaultTheme;
+    if (!DISGThemeIndexValid(theme)) theme = kDISGDefaultTheme;
     self.themeIndex = theme;
     self.previewOn = YES;
 
@@ -722,7 +720,7 @@ static UIColor *DISGColor(unsigned hex) {
 
 /* 3.2.50/3.2.51: 用原版预览控件(SaoqiangSwitchArtPrefsPreview)离屏渲染开关缩略图。
    与主预览是同一套渲染器, 缩略图外观与原版设置页一致(图一)。
-   3.2.51: 全部 13 套一次性并发渲染, 等一个统一延时后批量截图、一次刷新菜单 ——
+   3.2.51: 全部款式一次性并发渲染, 等一个统一延时后批量截图、一次刷新菜单 ——
    不再逐个渲染慢慢一个个冒出来。 */
 - (void)generateThemeThumbs {
     if (self.themeThumbs) return;

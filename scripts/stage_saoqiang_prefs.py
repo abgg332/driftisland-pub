@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """将「骚强动态开关」原版设置页 bundle (SaoqiangSwitchArtPrefs.bundle) 嵌入漂流岛 deb。
 
-目的: 让漂流岛设置页里的「全局开关」入口点进去就是 0.5.26 合并版原版设置界面
-  (LIVE PREVIEW / 31 款内置主题 / 启用插件 / 持续动态 / 拇指旋转 / 旋转速度),
-  100% 用作者原版控制器 SaoqiangSwitchArtRootListController。
+目的: 仅提供 0.5.26 合并版预览渲染类 SaoqiangSwitchArtPrefsPreview, 供漂流岛
+  原来的浅色「全局开关」页 (DISaoqiangGlobalSwitchPage) 渲染实时预览与主题缩略图。
+  3.5.2 起入口不再指向作者深色控制器 SaoqiangSwitchArtRootListController,
+  因此深色背景 / 语言按钮 / 星瞳文案 / 0.5.26 新增设置项均不会出现。
 
 做法: 与通知特效 bundle 一致 —— 原样装入 Library/PreferenceBundles, 不装
   PreferenceLoader 独立入口 (系统设置根列表仍不出现「骚强动态开关」)。

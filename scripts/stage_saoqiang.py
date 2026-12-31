@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Stage 用户上传的「骚强动态开关」0.5.26 合并隐根版原版二进制嵌入漂流岛 deb。
 
-100% 保真原则: 不重写 hook、不重写动画场景, 直接内嵌作者编译好的
-  - SaoqiangSwitchArt.dylib / .plist  (hook 系统 UISwitch, 31 款内置主题款式)
-  - PengSwitchCore.dylib / .plist     (0.5.26 合并版新增的 PengSwitch 核心, 隐根 dep)
+3.5.2 只接入开关款式素材: 不替换漂流岛原来的浅色设置界面, 仅内嵌作者编译好的
+新款开关引擎, 让原来的「全局开关」页里能选到并渲染 0.5.26 的新开关款式。
+  - SaoqiangSwitchArt.dylib / .plist  (hook 系统 UISwitch, 含新款开关动画素材)
+  - PengSwitchCore.dylib / .plist     (新款素材中的 PengSwitch 渲染核心, 隐根 dep)
 
 关键事实 (来自反汇编):
   * 2.5MB 动画素材 zlib 内嵌在 __const, 运行时解压, 不依赖外部图片文件。
