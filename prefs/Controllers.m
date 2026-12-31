@@ -5383,6 +5383,8 @@ static void diInstallWatermarkAuthorFilter(void) {
     });
 }
 
+@end
+
 /* ===== 3.1.90: 根主页「原版列表 / 九宫格」切换 =====
    参考视频:
    - 页头: 插件图标 + 名字 "Custom made"（点击名字切换布局）+ 换行欢迎语。
