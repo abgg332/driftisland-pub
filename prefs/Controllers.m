@@ -5025,8 +5025,6 @@ static void diOpenHomeBarPickWindow(void) {
         if ([cn isEqualToString:@"SaoqiangSwitchArtRootListController"] ||
             [cn isEqualToString:@"DISaoqiangGlobalSwitchPage"]) {
             if (!cls) { if ([self diLoadSaoqiangPrefsBundle]) cls = NSClassFromString(cn); }
-            /* 3.2.30: 无论类从何而来, 进入前确保定制补丁已安装 */
-            if (cls) [DISaoqiangPatch installIfNeeded];
         }
         /* 3.2.91: 全局水印走内嵌原版 blqjsyPrefs.bundle */
         if ([cn isEqualToString:@"BinglanRootListController"]) {
@@ -5069,20 +5067,6 @@ static void diOpenHomeBarPickWindow(void) {
             diStep(@"点进页: 模态弹出 %@", spec.name);
         } else {
             diStep(@"点进页: 已推入 %@", spec.name);
-        }
-        /* 3.2.31: 全局开关页外观(浅色背景/删语言按钮/过滤主题菜单)在 push 后直接调用,
-           不再 swizzle 原控制器的 viewDidLoad/viewWillAppear (3.2.30 闪退修复)。 */
-        if ([cn isEqualToString:@"SaoqiangSwitchArtRootListController"]) {
-            [DISaoqiangPatch applyAppearance:vc];
-            /* 3.2.32: 菜单可能在页面完全布局后才生成, 多点延迟兜底过滤被删主题 */
-            NSArray<NSNumber *> *diDelays = @[@0.08, @0.25, @0.6];
-            for (NSNumber *dn in diDelays) {
-                double d = dn.doubleValue;
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(d * NSEC_PER_SEC)),
-                               dispatch_get_main_queue(), ^{
-                    [DISaoqiangPatch applyAppearance:vc];
-                });
-            }
         }
     } @catch (NSException *e) {
         diStep(@"点进页异常: %@ — %@\n%@", e.name, e.reason, e.callStackSymbols);
@@ -5175,8 +5159,6 @@ static void diOpenHomeBarPickWindow(void) {
         }
         if (NSClassFromString(@"SaoqiangSwitchArtRootListController")) {
             loaded = YES;
-            /* 3.2.30: 在原控制器类可用后安装定制补丁(浅色背景/删语言按钮/过滤主题) */
-            [DISaoqiangPatch installIfNeeded];
             return YES;
         }
     }
@@ -5184,9 +5166,10 @@ static void diOpenHomeBarPickWindow(void) {
 }
 
 - (PSSpecifier *)saoqiangSwitchSpec:(NSString *)name {
-    /* 3.2.42: 全局开关改用本 bundle 里的浅色页面(删顶部文案/删自定义素材区)。 */
-    PSSpecifier *s = [self pageSpec:name cls:NSClassFromString(@"DISaoqiangGlobalSwitchPage") ?: [NSObject class]];
-    [s setProperty:@"DISaoqiangGlobalSwitchPage" forKey:@"diPageCls"];
+    /* 3.5.1: 全局开关 0.5.26 合并版内置 31 款主题, 入口直接使用作者原版设置页控制器,
+       款式列表/缩略图/预览全部 100% 原版, 不再套旧版主题过滤补丁。 */
+    PSSpecifier *s = [self pageSpec:name cls:NSClassFromString(@"SaoqiangSwitchArtRootListController") ?: [NSObject class]];
+    [s setProperty:@"SaoqiangSwitchArtRootListController" forKey:@"diPageCls"];
     return s;
 }
 
@@ -5424,7 +5407,7 @@ static void diInstallWatermarkAuthorFilter(void) {
         @{@"title":@"文字颜色",   @"icon":@"textformat",        @"kind":@"page", @"value":@"DITextStylePage",                  @"color":[UIColor systemPinkColor]},
         @{@"title":@"原生播放",   @"icon":@"play.circle.fill",  @"kind":@"page", @"value":@"DIPlayerEntryPage",                @"color":[UIColor systemPurpleColor]},
         @{@"title":@"控制中心",   @"icon":@"switch.2",          @"kind":@"page", @"value":@"DICCSettings",                     @"color":[UIColor systemBlueColor]},
-        @{@"title":@"全局开关",   @"icon":@"switch.2",          @"kind":@"page", @"value":@"DISaoqiangGlobalSwitchPage",      @"color":[UIColor systemOrangeColor]},
+        @{@"title":@"全局开关",   @"icon":@"switch.2",          @"kind":@"page", @"value":@"SaoqiangSwitchArtRootListController", @"color":[UIColor systemOrangeColor]},
         @{@"title":@"全局水印",   @"icon":@"photo.on.rectangle",@"kind":@"page", @"value":@"BinglanRootListController",        @"color":[UIColor systemCyanColor]},
         @{@"title":@"原生键盘",   @"icon":@"keyboard",          @"kind":@"page", @"value":@"NKSRootListController",            @"color":[UIColor systemIndigoColor]},
         @{@"title":@"微信键盘",   @"icon":@"keyboard",          @"kind":@"page", @"value":@"KBCompactRootController",           @"color":[UIColor systemGreenColor]},

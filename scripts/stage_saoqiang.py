@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Stage 用户上传的「骚强动态开关」原版二进制 (SaoqiangSwitchArt 0.1.3-18 roothide) 嵌入漂流岛 deb。
+"""Stage 用户上传的「骚强动态开关」0.5.26 合并隐根版原版二进制嵌入漂流岛 deb。
 
 100% 保真原则: 不重写 hook、不重写动画场景, 直接内嵌作者编译好的
-  - SaoqiangSwitchArt.dylib  (hook 系统 UISwitch: 写轮眼/果冻日夜/动态眼睛/幻术黑鸦等多套动画)
-  - SaoqiangSwitchArt.plist  (注入 com.apple.UIKit/UIKitCore/Preferences/SpringBoard, Classes=UISwitch)
+  - SaoqiangSwitchArt.dylib / .plist  (hook 系统 UISwitch, 31 款内置主题款式)
+  - PengSwitchCore.dylib / .plist     (0.5.26 合并版新增的 PengSwitch 核心, 隐根 dep)
 
 关键事实 (来自反汇编):
   * 2.5MB 动画素材 zlib 内嵌在 __const, 运行时解压, 不依赖外部图片文件。
@@ -31,7 +31,9 @@ manifest = {}
 for line in (vendor / 'SHA256-original.txt').read_text().splitlines():
     h, n = line.split(None, 1)
     manifest[n.strip()] = h
-for n in ['SaoqiangSwitchArt.dylib', 'SaoqiangSwitchArt.plist']:
+FILES = ['SaoqiangSwitchArt.dylib', 'SaoqiangSwitchArt.plist',
+         'PengSwitchCore.dylib', 'PengSwitchCore.plist']
+for n in FILES:
     got = hashlib.sha256((vendor / n).read_bytes()).hexdigest()
     assert got == manifest[n], n + ' vendor modified (got ' + got + ')'
 
@@ -44,21 +46,24 @@ lib = stage / 'Library'
 tweaks = lib / 'MobileSubstrate/DynamicLibraries'
 tweaks.mkdir(parents=True, exist_ok=True)
 
-dylib = tweaks / 'SaoqiangSwitchArt.dylib'
-shutil.copy2(vendor / 'SaoqiangSwitchArt.dylib', dylib)
-shutil.copy2(vendor / 'SaoqiangSwitchArt.plist', tweaks / 'SaoqiangSwitchArt.plist')
+for n in FILES:
+    p = tweaks / n
+    shutil.copy2(vendor / n, p)
+    p.chmod(0o755 if n.endswith('.dylib') else 0o644)
 
-# 不装原包 PreferenceLoader 入口 / prefs bundle —— 由漂流岛「全局开关」页承载设置
+# 不装原包 PreferenceLoader 入口 —— 由漂流岛「全局开关」页承载设置
 for p in [lib / 'PreferenceLoader/Preferences/SaoqiangSwitchArtPrefs.plist']:
     if p.exists():
         p.unlink()
-print('saoqiang: embedded dylib + filter, no standalone preference entry')
+print('saoqiang: embedded 2 dylibs + 2 filters, no standalone preference entry')
 
 # 重签 (roothide 原样保留 .jbroot 依赖, 仅做 ldid 伪签保证可加载)
 if shutil.which('ldid'):
-    subprocess.run(['ldid', '-S', str(dylib)], check=True)
+    for n in FILES:
+        if n.endswith('.dylib'):
+            subprocess.run(['ldid', '-S', str(tweaks / n)], check=True)
     print('saoqiang: ldid re-signed')
 else:
     print('saoqiang: WARNING no ldid, keep original signature')
 
-print('saoqiang staged: dylib=%dB, scheme=%s' % (dylib.stat().st_size, scheme))
+print('saoqiang staged: 0.5.26 merged, scheme=%s' % scheme)

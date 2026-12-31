@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """将「骚强动态开关」原版设置页 bundle (SaoqiangSwitchArtPrefs.bundle) 嵌入漂流岛 deb。
 
-目的: 让漂流岛设置页里的「全局开关」入口点进去就是图二那个完整设置界面
-  (内容主题 / 启用插件 / LIVE PREVIEW 预览 / 内置主题 / 自定义素材 / 持续动态 /
-   拇指旋转 / 旋转速度), 100% 用作者原版控制器 SaoqiangSwitchArtRootListController。
+目的: 让漂流岛设置页里的「全局开关」入口点进去就是 0.5.26 合并版原版设置界面
+  (LIVE PREVIEW / 31 款内置主题 / 启用插件 / 持续动态 / 拇指旋转 / 旋转速度),
+  100% 用作者原版控制器 SaoqiangSwitchArtRootListController。
 
 做法: 与通知特效 bundle 一致 —— 原样装入 Library/PreferenceBundles, 不装
   PreferenceLoader 独立入口 (系统设置根列表仍不出现「骚强动态开关」)。
