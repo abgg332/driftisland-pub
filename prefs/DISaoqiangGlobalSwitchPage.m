@@ -8,57 +8,45 @@
    保留原来的三块内容：实时预览卡片 / 启用插件 / 内置主题；
    删除顶部「星瞳 · 一触开合，星河始终流动…」文案区与「换上你的宇宙」自定义素材区；
    所有颜色改为浅色，导航标题改为「全局开关」。
-   3.5.3: 界面、浅色背景、语言、卡片布局全部保持原样, 仅接入 0.5.26 合并版的新
-   开关款式素材; 主题名/索引运行时取自原版控制器 themeNames, 缩略图改为小批次串行渲染。 */
+   3.5.4: 界面、浅色背景、语言、卡片布局全部保持原样, 仅接入 0.5.26 合并版的新
+   开关款式素材; 主题名与索引按作者设置页二进制指针表精确还原(不实例化原版控制器),
+   缩略图改为小批次串行渲染, 避免共享素材缓存串图。 */
 
 static NSString *const kDISGPrefsDomain = @"com.saoqiang.switchart";
 static NSString *const kDISGPrefsChanged = @"com.saoqiang.switchart.preferences-changed";
 
 static void DISGEnsurePrefsBundleLoaded(void);
 
-/* 3.5.3: 主题名与索引的唯一权威来源是 0.5.26 原版设置页控制器自身的
-   saoqiang_switchart_themeNames —— 它返回的数组下标即引擎 builtinTheme 索引。
-   绝不按二进制字符串表顺序猜测, 避免出现名字与缩略图/实际效果错乱。 */
-static NSArray<NSString *> *DISGAuthorThemeNames(void) {
-    DISGEnsurePrefsBundleLoaded();
-    Class cls = NSClassFromString(@"SaoqiangSwitchArtRootListController");
-    if (!cls) return nil;
-    SEL sel = NSSelectorFromString(@"saoqiang_switchart_themeNames");
-    NSArray<NSString *> *names = nil;
-    @try {
-        id inst = [[cls alloc] init];
-        if ([inst respondsToSelector:sel]) {
-            id r = ((id (*)(id, SEL))objc_msgSend)(inst, sel);
-            if ([r isKindOfClass:[NSArray class]] && [r count]) names = r;
-        }
-    } @catch (NSException *e) { names = nil; }
-    if (!names && [cls respondsToSelector:sel]) {
-        @try {
-            id r = ((id (*)(id, SEL))objc_msgSend)(cls, sel);
-            if ([r isKindOfClass:[NSArray class]] && [r count]) names = r;
-        } @catch (NSException *e) { names = nil; }
-    }
-    return names;
-}
-
+/* 3.5.4: 0.5.26 原版设置页的 31 款内置主题, 索引从作者二进制 __objc_arrayobj
+   的指针表逐一核对还原:
+   - 0..30: 老主题名数组(空槽为已移除款式), 与引擎 builtinTheme 索引一一对应;
+   - 31..46: 16 个新素材标识(v_ringmorph / ref_pixel / ... / ref_teeth),
+     与随后 16 个显示名逐一对应(其中 12 个有效)。
+   所以这里的 index 就是引擎真实 builtinTheme 值, 名称/缩略图/实际生效严格一致。
+   不在运行时实例化作者控制器, 避免触发其初始化流程导致设置页闪退。 */
 static NSArray<NSDictionary *> *DISGThemeList(void) {
     static NSArray<NSDictionary *> *list = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        NSArray<NSString *> *names = DISGAuthorThemeNames();
-        if (!names.count) {
-            /* 原版控制器未就绪时的兜底: 与 3.5.0 浅色页相同的 13 套索引契约 */
-            names = @[
-                @"鸦群与白鸽", @"", @"彩虹云", @"", @"", @"萤火花园",
-                @"荧光珊瑚", @"樱花", @"星云", @"写轮眼·紫", @"写轮眼·蓝",
-                @"写轮眼·红", @"写轮眼·粉", @"写轮眼·绿", @"果冻", @"昼夜"
-            ];
-        }
-        NSMutableArray<NSDictionary *> *arr = [NSMutableArray arrayWithCapacity:names.count];
-        for (NSUInteger i = 0; i < names.count; i++) {
-            NSString *t = [names[i] isKindOfClass:[NSString class]] ? names[i] : @"";
-            if (t.length == 0) continue;
-            [arr addObject:@{@"title": t, @"index": @(i)}];
+        NSArray<NSNumber *> *indices = @[
+            @0, @1, @2, @10, @11, @12, @14, @15,
+            @19, @20, @21, @22, @23, @25, @26, @27, @28, @29, @30,
+            @31, @32, @35, @36, @37, @38, @39, @40, @41, @42, @44, @46
+        ];
+        NSArray<NSString *> *titles = @[
+            @"鸦群与白鸽", @"须佐与夜凯", @"彩虹云",
+            @"写轮眼 · 蓝", @"写轮眼 · 红", @"写轮眼 · 粉",
+            @"果冻", @"昼夜",
+            @"苔光", @"柔雾粉", @"墨海", @"极简", @"星河旋涡",
+            @"暗黑漩涡", @"彩虹云朵", @"兔子胡萝卜", @"猫咪肉垫",
+            @"半透简约", @"方圆日月",
+            @"双环流转", @"像素表情", @"黑胶唱针", @"猫咪醒了",
+            @"离子涡轮", @"引力透镜", @"仿生视窗", @"草莓小兔",
+            @"双色圆点", @"ON / OFF", @"方形拨片", @"动态牙齿"
+        ];
+        NSMutableArray<NSDictionary *> *arr = [NSMutableArray arrayWithCapacity:indices.count];
+        for (NSUInteger i = 0; i < indices.count; i++) {
+            [arr addObject:@{@"title": titles[i], @"index": indices[i]}];
         }
         list = [arr copy];
     });
@@ -418,6 +406,7 @@ static UIColor *DISGColor(unsigned hex) {
 @property (nonatomic, assign) BOOL previewOn;
 /* 3.2.50: 每个内置主题名后面的开关缩略图 —— 用原版预览控件离屏渲染, 与原版设置页一致 */
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *, UIImage *> *themeThumbs;
+@property (nonatomic, copy) dispatch_block_t thumbStep;
 @end
 
 @implementation DISaoqiangGlobalSwitchPage
@@ -753,8 +742,8 @@ static UIColor *DISGColor(unsigned hex) {
 }
 
 /* 3.2.50/3.2.51: 用原版预览控件(SaoqiangSwitchArtPrefsPreview)离屏渲染开关缩略图。
-   3.5.3: 0.5.26 预览类内部有共享素材缓存, 一次性并发渲染 30 套会互相串图(多个名字
-   显示同一张缩略图)。改为小批次串行渲染: 每批 4 套, 渲染稳定后截图并移除, 再跑下批。 */
+   3.5.4: 0.5.26 预览类内部有共享素材缓存, 多套并发渲染会互相串图(多个名字显示
+   同一张缩略图)。改为逐套串行渲染: 一次只渲染 1 套, 截图并移除后再渲染下一套。 */
 - (void)generateThemeThumbs {
     if (self.themeThumbs) return;
     self.themeThumbs = [NSMutableDictionary dictionary];
@@ -773,7 +762,7 @@ static UIColor *DISGColor(unsigned hex) {
         if (!ss) return;
         NSMutableArray<UIView *> *batch = [NSMutableArray array];
         NSMutableArray<NSNumber *> *batchIdx = [NSMutableArray array];
-        for (int k = 0; k < 4 && queue.count; k++) {
+        for (int k = 0; k < 1 && queue.count; k++) {
             NSNumber *idxObj = queue.firstObject;
             [queue removeObjectAtIndex:0];
             NSInteger idx = idxObj.integerValue;
@@ -797,7 +786,7 @@ static UIColor *DISGColor(unsigned hex) {
             [batch addObject:pv];
             [batchIdx addObject:idxObj];
         }
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             DISaoqiangGlobalSwitchPage *ss2 = weakSelf;
             for (NSUInteger i = 0; i < batch.count; i++) {
@@ -817,10 +806,15 @@ static UIColor *DISGColor(unsigned hex) {
                 if ([ss2.presentedViewController isKindOfClass:[DISGThemePickerController class]]) {
                     [(DISGThemePickerController *)ss2.presentedViewController reloadData];
                 }
-                if (queue.count) weakStep();
+                if (queue.count && weakStep) {
+                    weakStep();
+                } else {
+                    ss2.thumbStep = nil;
+                }
             }
         });
     };
+    self.thumbStep = step;
     weakStep = step;
     step();
 }
