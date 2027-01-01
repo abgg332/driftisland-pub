@@ -8,31 +8,57 @@
    保留原来的三块内容：实时预览卡片 / 启用插件 / 内置主题；
    删除顶部「星瞳 · 一触开合，星河始终流动…」文案区与「换上你的宇宙」自定义素材区；
    所有颜色改为浅色，导航标题改为「全局开关」。
-   3.5.2: 界面、浅色背景、语言、卡片布局全部保持原样, 仅把 0.5.26 合并版的新开关
-   款式素材接入原来的浅色菜单; 索引与 0.5.26 引擎内置目录严格一致。 */
+   3.5.3: 界面、浅色背景、语言、卡片布局全部保持原样, 仅接入 0.5.26 合并版的新
+   开关款式素材; 主题名/索引运行时取自原版控制器 themeNames, 缩略图改为小批次串行渲染。 */
 
 static NSString *const kDISGPrefsDomain = @"com.saoqiang.switchart";
 static NSString *const kDISGPrefsChanged = @"com.saoqiang.switchart.preferences-changed";
-static NSInteger const kDISGDefaultTheme = 7; /* 0.5.26 目录中「昼夜」的索引 */
+
+static void DISGEnsurePrefsBundleLoaded(void);
+
+/* 3.5.3: 主题名与索引的唯一权威来源是 0.5.26 原版设置页控制器自身的
+   saoqiang_switchart_themeNames —— 它返回的数组下标即引擎 builtinTheme 索引。
+   绝不按二进制字符串表顺序猜测, 避免出现名字与缩略图/实际效果错乱。 */
+static NSArray<NSString *> *DISGAuthorThemeNames(void) {
+    DISGEnsurePrefsBundleLoaded();
+    Class cls = NSClassFromString(@"SaoqiangSwitchArtRootListController");
+    if (!cls) return nil;
+    SEL sel = NSSelectorFromString(@"saoqiang_switchart_themeNames");
+    NSArray<NSString *> *names = nil;
+    @try {
+        id inst = [[cls alloc] init];
+        if ([inst respondsToSelector:sel]) {
+            id r = ((id (*)(id, SEL))objc_msgSend)(inst, sel);
+            if ([r isKindOfClass:[NSArray class]] && [r count]) names = r;
+        }
+    } @catch (NSException *e) { names = nil; }
+    if (!names && [cls respondsToSelector:sel]) {
+        @try {
+            id r = ((id (*)(id, SEL))objc_msgSend)(cls, sel);
+            if ([r isKindOfClass:[NSArray class]] && [r count]) names = r;
+        } @catch (NSException *e) { names = nil; }
+    }
+    return names;
+}
 
 static NSArray<NSDictionary *> *DISGThemeList(void) {
     static NSArray<NSDictionary *> *list = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        /* 3.5.2: 0.5.26 合并版开关款式目录(从新版 prefs 二进制的主题表提取)。
-           只换素材清单, 不改浅色页结构/配色/语言; 索引顺序与新版引擎一致。 */
-        NSArray<NSString *> *names = @[
-            @"鸦群与白鸽", @"须佐与夜凯", @"彩虹云", @"写轮眼·蓝", @"写轮眼·红",
-            @"写轮眼·粉", @"果冻", @"昼夜", @"苔光", @"柔雾粉",
-            @"墨海", @"极简", @"星河旋涡", @"暗黑漩涡", @"彩虹云朵",
-            @"兔子胡萝卜", @"猫咪肉垫", @"半透简约", @"方圆日月",
-            @"双环流转", @"像素表情", @"黑胶唱针", @"猫咪醒了", @"离子涡轮",
-            @"引力透镜", @"仿生视窗", @"草莓小兔", @"双色圆点", @"方形拨片",
-            @"动态牙齿"
-        ];
+        NSArray<NSString *> *names = DISGAuthorThemeNames();
+        if (!names.count) {
+            /* 原版控制器未就绪时的兜底: 与 3.5.0 浅色页相同的 13 套索引契约 */
+            names = @[
+                @"鸦群与白鸽", @"", @"彩虹云", @"", @"", @"萤火花园",
+                @"荧光珊瑚", @"樱花", @"星云", @"写轮眼·紫", @"写轮眼·蓝",
+                @"写轮眼·红", @"写轮眼·粉", @"写轮眼·绿", @"果冻", @"昼夜"
+            ];
+        }
         NSMutableArray<NSDictionary *> *arr = [NSMutableArray arrayWithCapacity:names.count];
         for (NSUInteger i = 0; i < names.count; i++) {
-            [arr addObject:@{@"title": names[i], @"index": @(i)}];
+            NSString *t = [names[i] isKindOfClass:[NSString class]] ? names[i] : @"";
+            if (t.length == 0) continue;
+            [arr addObject:@{@"title": t, @"index": @(i)}];
         }
         list = [arr copy];
     });
@@ -51,6 +77,13 @@ static BOOL DISGThemeIndexValid(NSInteger idx) {
         if ([d[@"index"] integerValue] == idx) return YES;
     }
     return NO;
+}
+
+static NSInteger DISGDefaultThemeIndex(void) {
+    for (NSDictionary *d in DISGThemeList()) {
+        if ([d[@"title"] isEqualToString:@"昼夜"]) return [d[@"index"] integerValue];
+    }
+    return 0;
 }
 
 /* 与 3.2.39 相同：由 DriftIslandPrefs.bundle 反推 RootHide 安装根，找到引擎实际读写的 canonical plist */
@@ -398,9 +431,10 @@ static UIColor *DISGColor(unsigned hex) {
     DISGEnsurePrefsBundleLoaded();
 
     NSDictionary *prefs = DISGReadPrefsDict();
+    NSInteger defTheme = DISGDefaultThemeIndex();
     NSInteger theme = [prefs[@"builtinTheme"] respondsToSelector:@selector(integerValue)]
-                        ? [prefs[@"builtinTheme"] integerValue] : kDISGDefaultTheme;
-    if (!DISGThemeIndexValid(theme)) theme = kDISGDefaultTheme;
+                        ? [prefs[@"builtinTheme"] integerValue] : defTheme;
+    if (!DISGThemeIndexValid(theme)) theme = defTheme;
     self.themeIndex = theme;
     self.previewOn = YES;
 
@@ -719,9 +753,8 @@ static UIColor *DISGColor(unsigned hex) {
 }
 
 /* 3.2.50/3.2.51: 用原版预览控件(SaoqiangSwitchArtPrefsPreview)离屏渲染开关缩略图。
-   与主预览是同一套渲染器, 缩略图外观与原版设置页一致(图一)。
-   3.2.51: 全部款式一次性并发渲染, 等一个统一延时后批量截图、一次刷新菜单 ——
-   不再逐个渲染慢慢一个个冒出来。 */
+   3.5.3: 0.5.26 预览类内部有共享素材缓存, 一次性并发渲染 30 套会互相串图(多个名字
+   显示同一张缩略图)。改为小批次串行渲染: 每批 4 套, 渲染稳定后截图并移除, 再跑下批。 */
 - (void)generateThemeThumbs {
     if (self.themeThumbs) return;
     self.themeThumbs = [NSMutableDictionary dictionary];
@@ -729,57 +762,65 @@ static UIColor *DISGColor(unsigned hex) {
     if (!pvCls) return;
 
     NSArray<NSDictionary *> *themes = DISGThemeList();
-    NSMutableArray<UIView *> *views = [NSMutableArray arrayWithCapacity:themes.count];
-    NSMutableArray<NSNumber *> *indices = [NSMutableArray arrayWithCapacity:themes.count];
     NSDictionary *currentPrefs = DISGReadPrefsDict() ?: @{};
-    for (NSDictionary *d in themes) {
-        NSInteger idx = [d[@"index"] integerValue];
-        UIView *pv = [[pvCls alloc] initWithFrame:CGRectMake(-2000, -2000, 120, 60)];
-        pv.backgroundColor = [UIColor clearColor];
-        [self.view addSubview:pv];
+    NSMutableArray<NSNumber *> *queue = [NSMutableArray arrayWithCapacity:themes.count];
+    for (NSDictionary *d in themes) [queue addObject:d[@"index"]];
 
-        NSMutableDictionary *dict = [NSMutableDictionary dictionaryWithDictionary:currentPrefs];
-        dict[@"builtinTheme"] = @(idx);
-        dict[@"animate"] = @NO;
-        dict[@"rotate"] = @NO;
-        SEL applySel = NSSelectorFromString(@"saoqiang_switchart_applyPreferences:");
-        if ([pv respondsToSelector:applySel]) {
-            ((void (*)(id, SEL, id))objc_msgSend)(pv, applySel, dict);
-        }
-        SEL onSel = NSSelectorFromString(@"saoqiang_switchart_setOn:animated:");
-        if ([pv respondsToSelector:onSel]) {
-            ((void (*)(id, SEL, BOOL, BOOL))objc_msgSend)(pv, onSel, YES, NO);
-        }
-        [pv layoutIfNeeded];
-
-        [views addObject:pv];
-        [indices addObject:@(idx)];
-    }
-
-    /* 等原版异步加载素材并渲染到 layer 后, 同一时刻把所有缩略图一起截下来 */
     __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.9 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
+    __block dispatch_block_t step = ^{
         DISaoqiangGlobalSwitchPage *ss = weakSelf;
-        for (NSUInteger i = 0; i < views.count; i++) {
-            UIView *pv = views[i];
-            if (ss) {
-                UIImage *img = nil;
-                UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithBounds:pv.bounds];
-                img = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-                    [pv.layer renderInContext:ctx.CGContext];
-                }];
-                if (img) ss.themeThumbs[indices[i]] = img;
+        if (!ss) return;
+        NSMutableArray<UIView *> *batch = [NSMutableArray array];
+        NSMutableArray<NSNumber *> *batchIdx = [NSMutableArray array];
+        for (int k = 0; k < 4 && queue.count; k++) {
+            NSNumber *idxObj = queue.firstObject;
+            [queue removeObjectAtIndex:0];
+            NSInteger idx = idxObj.integerValue;
+            UIView *pv = [[pvCls alloc] initWithFrame:CGRectMake(-2000, -2000, 120, 60)];
+            pv.backgroundColor = [UIColor clearColor];
+            [ss.view addSubview:pv];
+
+            NSMutableDictionary *dict = [NSMutableDictionary dictionaryWithDictionary:currentPrefs];
+            dict[@"builtinTheme"] = @(idx);
+            dict[@"animate"] = @NO;
+            dict[@"rotate"] = @NO;
+            SEL applySel = NSSelectorFromString(@"saoqiang_switchart_applyPreferences:");
+            if ([pv respondsToSelector:applySel]) {
+                ((void (*)(id, SEL, id))objc_msgSend)(pv, applySel, dict);
             }
-            [pv removeFromSuperview];
-        }
-        if (ss) {
-            [ss updateThemeButton];
-            if ([ss.presentedViewController isKindOfClass:[DISGThemePickerController class]]) {
-                [(DISGThemePickerController *)ss.presentedViewController reloadData];
+            SEL onSel = NSSelectorFromString(@"saoqiang_switchart_setOn:animated:");
+            if ([pv respondsToSelector:onSel]) {
+                ((void (*)(id, SEL, BOOL, BOOL))objc_msgSend)(pv, onSel, YES, NO);
             }
+            [pv layoutIfNeeded];
+            [batch addObject:pv];
+            [batchIdx addObject:idxObj];
         }
-    });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            DISaoqiangGlobalSwitchPage *ss2 = weakSelf;
+            for (NSUInteger i = 0; i < batch.count; i++) {
+                UIView *pv = batch[i];
+                if (ss2) {
+                    UIImage *img = nil;
+                    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithBounds:pv.bounds];
+                    img = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+                        [pv.layer renderInContext:ctx.CGContext];
+                    }];
+                    if (img) ss2.themeThumbs[batchIdx[i]] = img;
+                }
+                [pv removeFromSuperview];
+            }
+            if (ss2) {
+                [ss2 updateThemeButton];
+                if ([ss2.presentedViewController isKindOfClass:[DISGThemePickerController class]]) {
+                    [(DISGThemePickerController *)ss2.presentedViewController reloadData];
+                }
+                if (queue.count) step();
+            }
+        });
+    };
+    step();
 }
 
 - (void)rewriteTheme {

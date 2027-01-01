@@ -77,7 +77,7 @@ after-stage::
 	else echo "警告: 没有 ldid, 清风岛跳过重签"; fi
 	@echo "==> 3.2.27: 内嵌用户原版「骚强动态开关」(SaoqiangSwitchArt.dylib, hook UISwitch 全局动画, 默认启用; 仅 roothide)"
 	@python3 scripts/stage_saoqiang.py "$(THEOS_STAGING_DIR)" "$(THEOS_PACKAGE_SCHEME)"
-	@echo "==> 3.5.2: 内嵌骚强新版预览渲染 bundle(仅给原浅色全局开关页提供预览/缩略图, 不启用深色设置页; 仅 roothide)"
+	@echo "==> 3.5.3: 内嵌骚强新版预览渲染 bundle(仅给原浅色全局开关页提供预览/缩略图, 不启用深色设置页; 仅 roothide)"
 	@python3 scripts/stage_saoqiang_prefs.py "$(THEOS_STAGING_DIR)" "$(THEOS_PACKAGE_SCHEME)"
 	@echo "==> 3.2.91: 内嵌用户原版「全局水印Pro 4.1.7」(blqjsy.dylib + 原版设置页 + 音效), 入口见主页「全局水印」"
 	@python3 scripts/stage_watermark.py "$(THEOS_STAGING_DIR)" "$(THEOS_PACKAGE_SCHEME)"
