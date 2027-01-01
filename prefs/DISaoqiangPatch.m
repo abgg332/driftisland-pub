@@ -156,13 +156,68 @@ static void diQWalk(UIView *v, BOOL isRoot) {
         vc.view.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
     } @catch (NSException *e) { }
 
+    /* 3.5.7: 顶部导航栏/状态栏也改浅色。导航栏属于 UINavigationController 视图树,
+       vc.view.overrideUserInterfaceStyle 管不到它; iOS 15+ 的 UINavigationBarAppearance
+       会盖掉 barTintColor/backgroundColor, 所以必须同时设置 standard/scrollEdge/compact
+       appearance, 并清掉系统深色背景图与 shadowImage。 */
     @try {
-        UINavigationBar *bar = vc.navigationController.navigationBar;
+        UINavigationController *nav = vc.navigationController;
+        UINavigationBar *bar = nav.navigationBar;
+        UIColor *lightBar = diQHex(0xF4F4F8);
+        NSDictionary *titleAttrs = @{NSForegroundColorAttributeName: diQHex(0x1C1C1E)};
+
+        if (@available(iOS 13.0, *)) {
+            nav.view.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
+            bar.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
+        }
+        bar.translucent = NO;
+        [bar setBackgroundImage:nil forBarMetrics:UIBarMetricsDefault];
+        [bar setBackgroundImage:nil forBarMetrics:UIBarMetricsCompact];
+        bar.shadowImage = [UIImage new];
         bar.barStyle = UIBarStyleDefault;
-        bar.backgroundColor = diQHex(0xF4F4F8);
-        bar.barTintColor = diQHex(0xF4F4F8);
+        bar.backgroundColor = lightBar;
+        bar.barTintColor = lightBar;
         bar.tintColor = [UIColor systemBlueColor];
-        bar.titleTextAttributes = @{NSForegroundColorAttributeName: diQHex(0x1C1C1E)};
+        bar.titleTextAttributes = titleAttrs;
+
+        if (@available(iOS 13.0, *)) {
+            UINavigationBarAppearance *app = [[UINavigationBarAppearance alloc] init];
+            [app configureWithOpaqueBackground];
+            app.backgroundColor = lightBar;
+            app.backgroundImage = nil;
+            app.shadowColor = diQHex(0xE5E5EA);
+            app.titleTextAttributes = titleAttrs;
+            app.largeTitleTextAttributes = titleAttrs;
+            bar.standardAppearance = app;
+            bar.scrollEdgeAppearance = app;
+            bar.compactAppearance = app;
+            if (@available(iOS 15.0, *)) bar.compactScrollEdgeAppearance = app;
+        }
+
+        /* 兜底: 若系统仍绘制了深色 _UIBarBackground, 直接把背景视图改浅 */
+        for (UIView *bv in bar.subviews) {
+            NSString *bn = NSStringFromClass([bv class]);
+            if ([bn containsString:@"Background"]) {
+                bv.backgroundColor = lightBar;
+                for (UIView *inner in bv.subviews) {
+                    if ([inner isKindOfClass:[UIImageView class]]) inner.hidden = YES;
+                }
+            }
+        }
+        /* 兜底: 标题 label 若仍是白字, 按标题文本精确改深色, 不动蓝色返回按钮 */
+        NSString *curTitle = vc.navigationItem.title;
+        if (curTitle.length) {
+            NSMutableArray<UIView *> *q = [bar.subviews mutableCopy];
+            while (q.count) {
+                UIView *x = q.firstObject;
+                [q removeObjectAtIndex:0];
+                [q addObjectsFromArray:x.subviews];
+                if ([x isKindOfClass:[UILabel class]]) {
+                    UILabel *lb = (UILabel *)x;
+                    if ([lb.text isEqualToString:curTitle]) lb.textColor = diQHex(0x1C1C1E);
+                }
+            }
+        }
     } @catch (NSException *e) { }
 
     /* 隐藏原版深色渐变光晕背景 */
