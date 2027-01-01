@@ -8,9 +8,9 @@
    保留原来的三块内容：实时预览卡片 / 启用插件 / 内置主题；
    删除顶部「星瞳 · 一触开合，星河始终流动…」文案区与「换上你的宇宙」自定义素材区；
    所有颜色改为浅色，导航标题改为「全局开关」。
-   3.5.4: 界面、浅色背景、语言、卡片布局全部保持原样, 仅接入 0.5.26 合并版的新
+   3.5.5: 界面、浅色背景、语言、卡片布局全部保持原样, 仅接入 0.5.26 合并版的新
    开关款式素材; 主题名与索引按作者设置页二进制指针表精确还原(不实例化原版控制器),
-   缩略图改为小批次串行渲染, 避免共享素材缓存串图。 */
+   缩略图逐套串行且等待素材加载完成后再截图。 */
 
 static NSString *const kDISGPrefsDomain = @"com.saoqiang.switchart";
 static NSString *const kDISGPrefsChanged = @"com.saoqiang.switchart.preferences-changed";
@@ -644,6 +644,7 @@ static UIColor *DISGColor(unsigned hex) {
         if (!dict[@"animate"]) dict[@"animate"] = @YES;
         if (!dict[@"rotate"]) dict[@"rotate"] = @YES;
         if (!dict[@"rotationSeconds"]) dict[@"rotationSeconds"] = @2.4;
+        if (!dict[@"speed"]) dict[@"speed"] = @2.4;
         ((void (*)(id, SEL, id))objc_msgSend)(self.previewView, applySel, dict);
     }
     [self setPreviewOn:self.previewOn animated:NO];
@@ -742,8 +743,9 @@ static UIColor *DISGColor(unsigned hex) {
 }
 
 /* 3.2.50/3.2.51: 用原版预览控件(SaoqiangSwitchArtPrefsPreview)离屏渲染开关缩略图。
-   3.5.4: 0.5.26 预览类内部有共享素材缓存, 多套并发渲染会互相串图(多个名字显示
-   同一张缩略图)。改为逐套串行渲染: 一次只渲染 1 套, 截图并移除后再渲染下一套。 */
+   3.5.5: 0.5.26 预览类内部有共享素材缓存, 多套并发渲染会互相串图(多个名字显示
+   同一张缩略图)。改为逐套串行渲染: 一次只渲染 1 套, 等 1.2 秒让素材异步加载
+   完成后再截图并移除, 避免串图与空白缩略图。 */
 - (void)generateThemeThumbs {
     if (self.themeThumbs) return;
     self.themeThumbs = [NSMutableDictionary dictionary];
@@ -786,7 +788,7 @@ static UIColor *DISGColor(unsigned hex) {
             [batch addObject:pv];
             [batchIdx addObject:idxObj];
         }
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             DISaoqiangGlobalSwitchPage *ss2 = weakSelf;
             for (NSUInteger i = 0; i < batch.count; i++) {
