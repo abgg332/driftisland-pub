@@ -3,191 +3,129 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 
-/* 3.2.32 — 按用户截图删除内置主题款式(3.2.25 之前保留的 11 个里删 8 个)。
-   3.2.31 的菜单过滤没有生效, 原因: 当时用 saoqiang_switchart_theme 取按钮再取 menu,
-   该属性实际不是主题按钮; 且原控制器 updateThemeLabels 可能在主线程异步刷新菜单。
-   修复: 改为遍历页面视图树找到挂了 theme UIMenu 的控件, 按标题剔除主题的 UIAction,
-   并在 updateThemeLabels 之后延迟再审一次, 保证菜单每次重建都被过滤。
-   3.2.32.1: 按图一再追加删除 5 个主题(须佐与夜凯 / 极光 / 荧光珊瑚 / 星云 / 冥龙锁链),
-   共剔除 13 个, 只保留 6 个: 鸦群与白鸽 / 彩虹云 / 写轮眼·蓝 / 写轮眼·绿 / 果冻 / 昼夜。
-   仍然不改 themeNames 的数量/顺序, 保留原索引契约, 不破坏预览与已保存配置。 */
+/* 3.6.0 — 在 3.5.1 (0.5.26 合并版作者原版设置页) 基础上做最小化外观定制:
+   - 标题「骚强动态开关」→「全局开关」 (bundle 二进制里已改, 这里兜底)
+   - 删除右上角「语言」按钮 (划线文案已在打包阶段裁剪, 这里阻止按钮重建)
+   - 界面改为浅色模式背景 (0xF4F4F8 页面 / 白色卡片 / 0xEEF1FF 按钮 / 深色文字)
+   - 不改动 0.5.26 的任何开关款式、预览渲染、主题菜单、动效设置
+   - 跳过所有 SaoqiangSwitchArt* 视图与其子树, 开关素材颜色 100% 原样 */
 
-static BOOL diSQInstalled = NO;
+static BOOL diQInstalled = NO;
 
-static id diSQMsg0(id obj, SEL sel) {
-    if (!obj || !sel || ![obj respondsToSelector:sel]) return nil;
-    return ((id (*)(id, SEL))objc_msgSend)(obj, sel);
+static UIColor *diQHex(unsigned int hex) {
+    return [UIColor colorWithRed:((hex >> 16) & 255) / 255.0
+                           green:((hex >> 8) & 255) / 255.0
+                            blue:(hex & 255) / 255.0
+                           alpha:1.0];
 }
 
-static void diSQDispatchMain(double delay, dispatch_block_t block) {
-    if (!block) return;
-    if (delay <= 0) {
-        if ([NSThread isMainThread]) block();
-        else dispatch_async(dispatch_get_main_queue(), block);
-    } else {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), block);
-    }
-}
-
-/* 3.2.47: 用户要求把之前删除的素材全部加回, 不再过滤任何主题 —— 返回空数组,
-   原版设置页的 19 套内置主题完整保留(与全局开关页一致)。 */
-static NSArray<NSString *> *diSQRemovedThemes(void) {
-    return @[];
-}
-
-/* 去掉空白, 兼容标题里的空格差异 */
-static NSString *diSQNormalize(NSString *s) {
-    if (![s isKindOfClass:[NSString class]]) return @"";
-    NSCharacterSet *ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
-    return [[s componentsSeparatedByCharactersInSet:ws] componentsJoinedByString:@""];
-}
-
-static BOOL diSQIsRemovedTheme(id nameObj) {
-    NSString *name = diSQNormalize((NSString *)nameObj);
-    if (name.length == 0) return NO;
-    for (NSString *r in diSQRemovedThemes()) {
-        if ([name rangeOfString:r].location != NSNotFound) return YES;
-    }
-    return NO;
-}
-
-/* 返回过滤后的 UIMenu; 若无变化返回 nil */
-static UIMenu *diSQFilteredMenu(id menuObj) {
-    if (![menuObj isKindOfClass:[UIMenu class]]) return nil;
-    UIMenu *menu = (UIMenu *)menuObj;
-    NSArray<UIMenuElement *> *children = menu.children;
-    if (children.count == 0) return nil;
-    NSMutableArray<UIMenuElement *> *kept = [NSMutableArray arrayWithCapacity:children.count];
-    BOOL changed = NO;
-    for (UIMenuElement *el in children) {
-        NSString *title = nil;
-        @try { title = diSQMsg0(el, @selector(title)); } @catch (NSException *e) { title = nil; }
-        if (diSQIsRemovedTheme(title)) { changed = YES; continue; }
-        [kept addObject:el];
-    }
-    if (!changed) return nil;
-    UIMenu *newMenu = nil;
+static BOOL diQComponents(UIColor *c, CGFloat *lum, CGFloat *alpha) {
+    if (!c) return NO;
+    CGFloat r = 0, g = 0, b = 0, a = 1;
     @try {
-        if ([UIMenu respondsToSelector:@selector(menuWithTitle:image:identifier:options:children:)]) {
-            newMenu = [UIMenu menuWithTitle:menu.title image:menu.image
-                                 identifier:menu.identifier options:menu.options
-                                   children:kept];
-        } else if ([UIMenu respondsToSelector:@selector(menuWithTitle:children:)]) {
-            newMenu = [UIMenu menuWithTitle:menu.title children:kept];
-        }
-    } @catch (NSException *e) { newMenu = nil; }
-    return newMenu;
+        if (![c getRed:&r green:&g blue:&b alpha:&a]) return NO;
+    } @catch (NSException *e) { return NO; }
+    *lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    *alpha = a;
+    return YES;
 }
 
-/* 递归遍历视图树, 找到带主题菜单的控件并替换为过滤后的菜单 */
-static void diSQFilterMenusInView(id viewObj) {
-    if (![viewObj isKindOfClass:[UIView class]]) return;
-    UIView *view = (UIView *)viewObj;
+static BOOL diQIsAuthorArtView(UIView *v) {
+    NSString *cn = NSStringFromClass([v class]);
+    return [cn hasPrefix:@"SaoqiangSwitchArt"];
+}
+
+static void diQHideGradientLayers(UIView *v) {
     @try {
-        if ([view respondsToSelector:@selector(menu)] && [view respondsToSelector:@selector(setMenu:)]) {
-            id m = diSQMsg0(view, @selector(menu));
-            if ([m isKindOfClass:[UIMenu class]]) {
-                UIMenu *fm = diSQFilteredMenu(m);
-                if (fm) {
-                    SEL setSel = @selector(setMenu:);
-                    ((void (*)(id, SEL, id))objc_msgSend)(view, setSel, fm);
-                }
+        for (CALayer *layer in v.layer.sublayers) {
+            if ([layer isKindOfClass:[CAGradientLayer class]]) {
+                layer.hidden = YES;
             }
         }
     } @catch (NSException *e) { }
-    NSArray<UIView *> *subs = view.subviews;
-    for (UIView *sub in subs) {
-        diSQFilterMenusInView(sub);
-    }
 }
 
-/* 对控制器当前视图外的 window/nav 也做一次(防止控件不在 self.view 内) */
-static void diSQFilterForController(id vcObj) {
-    if (![vcObj isKindOfClass:[UIViewController class]]) return;
-    UIViewController *vc = (UIViewController *)vcObj;
-    @try { diSQFilterMenusInView(vc.view); } @catch (NSException *e) { }
+/* 把深色页面元素映射为浅色; isRoot 用于区分页面底色与卡片底色 */
+static void diQApplyLightToView(UIView *v, BOOL isRoot) {
+    if (!v || diQIsAuthorArtView(v)) return;
+
     @try {
-        UIView *navView = vc.navigationController.view;
-        if (navView) diSQFilterMenusInView(navView);
+        UIColor *bg = v.backgroundColor;
+        CGFloat lum = 0, alpha = 1;
+        if (diQComponents(bg, &lum, &alpha) && alpha > 0.05) {
+            if (isRoot) {
+                v.backgroundColor = diQHex(0xF4F4F8);
+            } else if (lum < 0.45) {
+                v.backgroundColor = [v isKindOfClass:[UIButton class]]
+                                     ? diQHex(0xEEF1FF) : [UIColor whiteColor];
+            } else if (lum < 0.75) {
+                v.backgroundColor = diQHex(0xEEF1FF);
+            }
+        }
     } @catch (NSException *e) { }
+
+    @try {
+        CGColorRef border = v.layer.borderColor;
+        if (border) {
+            const CGFloat *comps = CGColorGetComponents(border);
+            size_t n = CGColorGetNumberOfComponents(border);
+            CGFloat a = CGColorGetAlpha(border);
+            if (n >= 3 && a > 0.05) {
+                CGFloat lum = 0.299 * comps[0] + 0.587 * comps[1] + 0.114 * comps[2];
+                if (lum < 0.65) v.layer.borderColor = diQHex(0xE5E5EA).CGColor;
+            }
+        }
+    } @catch (NSException *e) { }
+
+    if ([v isKindOfClass:[UILabel class]]) {
+        UILabel *lb = (UILabel *)v;
+        if (lb.text.length == 0 && lb.attributedText.length == 0) {
+            lb.hidden = YES;              /* 划线文案已清空, 塌缩空标签 */
+        } else {
+            @try {
+                CGFloat lum = 0, alpha = 1;
+                if (diQComponents(lb.textColor, &lum, &alpha) && lum > 0.5) {
+                    lb.textColor = alpha < 0.9 ? diQHex(0x8E8E93) : diQHex(0x1C1C1E);
+                }
+            } @catch (NSException *e) { }
+        }
+    } else if ([v isKindOfClass:[UIButton class]]) {
+        UIButton *btn = (UIButton *)v;
+        @try {
+            UIColor *tc = [btn titleColorForState:UIControlStateNormal];
+            CGFloat lum = 0, alpha = 1;
+            if (diQComponents(tc, &lum, &alpha) && lum > 0.5) {
+                [btn setTitleColor:diQHex(0x5B6CF0) forState:UIControlStateNormal];
+            }
+        } @catch (NSException *e) { }
+        if (btn.titleLabel) diQApplyLightToView(btn.titleLabel, NO);
+    } else if ([v isKindOfClass:[UISlider class]]) {
+        UISlider *sl = (UISlider *)v;
+        sl.minimumTrackTintColor = diQHex(0x5B6CF0);
+        sl.maximumTrackTintColor = diQHex(0xD1D1D6);
+        sl.thumbTintColor = [UIColor whiteColor];
+    }
+
+    diQHideGradientLayers(v);
+}
+
+static void diQWalk(UIView *v, BOOL isRoot) {
+    if (!v || diQIsAuthorArtView(v)) return;
+    diQApplyLightToView(v, isRoot);
+    /* 复制数组, 防止子视图在遍历中被隐藏/调整 */
+    for (UIView *sub in [v.subviews copy]) {
+        diQWalk(sub, NO);
+    }
 }
 
 @implementation DISaoqiangPatch
 
-/* 删语言按钮 + 浅色背景 + 过滤主题菜单 (在 push 之后由 DI 页面直接调用, 不 hook 生命周期) */
-+ (void)applyAppearance:(id)vcObj {
-    if (![vcObj isKindOfClass:[UIViewController class]]) return;
-    UIViewController *vc = (UIViewController *)vcObj;
-    @try {
-        vc.navigationItem.rightBarButtonItem = nil;
-        SEL viewIfLoadedSel = NSSelectorFromString(@"viewIfLoaded");
-        if ([vc respondsToSelector:viewIfLoadedSel]) {
-            id v = diSQMsg0(vc, viewIfLoadedSel);
-            if ([v isKindOfClass:[UIView class]]) {
-                [(UIView *)v setBackgroundColor:[UIColor systemGroupedBackgroundColor]];
-            }
-        }
-        if ([vc respondsToSelector:@selector(tableView)]) {
-            id tvObj = diSQMsg0(vc, @selector(tableView));
-            if ([tvObj isKindOfClass:[UITableView class]]) {
-                UITableView *tv = (UITableView *)tvObj;
-                tv.backgroundColor = [UIColor systemGroupedBackgroundColor];
-                tv.separatorColor = [UIColor separatorColor];
-            }
-        }
-    } @catch (NSException *e) { /* 外观微调失败不影响原页面 */ }
-    diSQFilterForController(vc);
-}
-
+/* 阻止 0.5.26 控制器重建右上角语言按钮, 其余初始化保持原版 */
 + (void)installIfNeeded {
-    if (diSQInstalled) return;
+    if (diQInstalled) return;
     Class cls = NSClassFromString(@"SaoqiangSwitchArtRootListController");
     if (!cls) return;
 
-    /* 1) 主题标签/菜单刷新后, 延迟过滤菜单 (原方法可能在主线程异步刷新) */
-    SEL utlSel = NSSelectorFromString(@"saoqiang_switchart_updateThemeLabels");
-    Method utl = class_getInstanceMethod(cls, utlSel);
-    if (utl) {
-        IMP origIMP = method_getImplementation(utl);
-        IMP newIMP = imp_implementationWithBlock(^void(id self) {
-            @try {
-                ((void (*)(id, SEL))origIMP)(self, utlSel);
-            } @catch (NSException *e) { }
-            /* 立即一次 + 延迟一次, 覆盖异步重建菜单的情况 */
-            diSQFilterForController(self);
-            __weak id weakSelf = self;
-            diSQDispatchMain(0.05, ^{
-                id s = weakSelf;
-                if (s) diSQFilterForController(s);
-            });
-            diSQDispatchMain(0.25, ^{
-                id s = weakSelf;
-                if (s) diSQFilterForController(s);
-            });
-        });
-        method_setImplementation(utl, newIMP);
-    }
-
-    /* 2) 主题切换后也会重建菜单, 再兜底过滤一次 */
-    SEL tcSel = NSSelectorFromString(@"saoqiang_switchart_themeChanged:");
-    Method tcM = class_getInstanceMethod(cls, tcSel);
-    if (tcM) {
-        IMP origIMP = method_getImplementation(tcM);
-        IMP newIMP = imp_implementationWithBlock(^void(id self, long idx) {
-            @try {
-                ((void (*)(id, SEL, long))origIMP)(self, tcSel, idx);
-            } @catch (NSException *e) { }
-            __weak id weakSelf = self;
-            diSQDispatchMain(0.05, ^{
-                id s = weakSelf;
-                if (s) diSQFilterForController(s);
-            });
-        });
-        method_setImplementation(tcM, newIMP);
-    }
-
-    /* 3) 原控制器若重建右上角语言按钮, 立即清掉 */
     SEL langSel = NSSelectorFromString(@"saoqiang_switchart_updateLanguageMenu");
     Method langM = class_getInstanceMethod(cls, langSel);
     if (langM) {
@@ -204,8 +142,53 @@ static void diSQFilterForController(id vcObj) {
         });
         method_setImplementation(langM, newIMP);
     }
+    diQInstalled = YES;
+}
 
-    diSQInstalled = YES;
+/* push 后调用 (+ 多次延迟兜底), 不 hook 生命周期, 避免 3.2.30 闪退 */
++ (void)applyAppearance:(id)vcObj {
+    if (![vcObj isKindOfClass:[UIViewController class]]) return;
+    UIViewController *vc = (UIViewController *)vcObj;
+
+    @try {
+        vc.navigationItem.title = @"全局开关";
+        vc.navigationItem.rightBarButtonItem = nil;
+        vc.view.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
+    } @catch (NSException *e) { }
+
+    @try {
+        UINavigationBar *bar = vc.navigationController.navigationBar;
+        bar.barStyle = UIBarStyleDefault;
+        bar.backgroundColor = diQHex(0xF4F4F8);
+        bar.barTintColor = diQHex(0xF4F4F8);
+        bar.tintColor = [UIColor systemBlueColor];
+        bar.titleTextAttributes = @{NSForegroundColorAttributeName: diQHex(0x1C1C1E)};
+    } @catch (NSException *e) { }
+
+    /* 隐藏原版深色渐变光晕背景 */
+    @try {
+        Class cls = NSClassFromString(@"SaoqiangSwitchArtRootListController");
+        Ivar iv = class_getInstanceVariable(cls, "saoqiang_switchart_backdrop");
+        id backdrop = iv ? object_getIvar(vc, iv) : nil;
+        if ([backdrop isKindOfClass:[UIView class]]) {
+            ((UIView *)backdrop).hidden = YES;
+        }
+    } @catch (NSException *e) { }
+
+    @try {
+        UIView *root = vc.viewIfLoaded;
+        if (root) diQWalk(root, YES);
+    } @catch (NSException *e) { }
+
+    @try {
+        if ([vc respondsToSelector:@selector(tableView)]) {
+            UITableView *tv = ((id (*)(id, SEL))objc_msgSend)(vc, @selector(tableView));
+            if ([tv isKindOfClass:[UITableView class]]) {
+                tv.backgroundColor = diQHex(0xF4F4F8);
+                tv.separatorColor = diQHex(0xE5E5EA);
+            }
+        }
+    } @catch (NSException *e) { }
 }
 
 @end

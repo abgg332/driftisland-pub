@@ -5070,12 +5070,12 @@ static void diOpenHomeBarPickWindow(void) {
         } else {
             diStep(@"点进页: 已推入 %@", spec.name);
         }
-        /* 3.2.31: 全局开关页外观(浅色背景/删语言按钮/过滤主题菜单)在 push 后直接调用,
+        /* 3.6.0: 全局开关页浅色背景/标题/删语言按钮在 push 后直接调用,
            不再 swizzle 原控制器的 viewDidLoad/viewWillAppear (3.2.30 闪退修复)。 */
         if ([cn isEqualToString:@"SaoqiangSwitchArtRootListController"]) {
             [DISaoqiangPatch applyAppearance:vc];
-            /* 3.2.32: 菜单可能在页面完全布局后才生成, 多点延迟兜底过滤被删主题 */
-            NSArray<NSNumber *> *diDelays = @[@0.08, @0.25, @0.6];
+            /* 页面内容可能在完全布局后才生成, 多点延迟兜底浅色化 */
+            NSArray<NSNumber *> *diDelays = @[@0.08, @0.25, @0.6, @1.2];
             for (NSNumber *dn in diDelays) {
                 double d = dn.doubleValue;
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(d * NSEC_PER_SEC)),
@@ -5184,9 +5184,10 @@ static void diOpenHomeBarPickWindow(void) {
 }
 
 - (PSSpecifier *)saoqiangSwitchSpec:(NSString *)name {
-    /* 3.2.42: 全局开关改用本 bundle 里的浅色页面(删顶部文案/删自定义素材区)。 */
-    PSSpecifier *s = [self pageSpec:name cls:NSClassFromString(@"DISaoqiangGlobalSwitchPage") ?: [NSObject class]];
-    [s setProperty:@"DISaoqiangGlobalSwitchPage" forKey:@"diPageCls"];
+    /* 3.6.0: 以 3.5.1 为基础, 直通 0.5.26 原版控制器 (31 款款式/预览/缩略图全原版),
+       划线文案在 bundle 二进制裁剪, 浅色背景与语言按钮由 DISaoqiangPatch 处理。 */
+    PSSpecifier *s = [self pageSpec:name cls:NSClassFromString(@"SaoqiangSwitchArtRootListController") ?: [NSObject class]];
+    [s setProperty:@"SaoqiangSwitchArtRootListController" forKey:@"diPageCls"];
     return s;
 }
 
@@ -5424,7 +5425,7 @@ static void diInstallWatermarkAuthorFilter(void) {
         @{@"title":@"文字颜色",   @"icon":@"textformat",        @"kind":@"page", @"value":@"DITextStylePage",                  @"color":[UIColor systemPinkColor]},
         @{@"title":@"原生播放",   @"icon":@"play.circle.fill",  @"kind":@"page", @"value":@"DIPlayerEntryPage",                @"color":[UIColor systemPurpleColor]},
         @{@"title":@"控制中心",   @"icon":@"switch.2",          @"kind":@"page", @"value":@"DICCSettings",                     @"color":[UIColor systemBlueColor]},
-        @{@"title":@"全局开关",   @"icon":@"switch.2",          @"kind":@"page", @"value":@"DISaoqiangGlobalSwitchPage",      @"color":[UIColor systemOrangeColor]},
+        @{@"title":@"全局开关",   @"icon":@"switch.2",          @"kind":@"page", @"value":@"SaoqiangSwitchArtRootListController", @"color":[UIColor systemOrangeColor]},
         @{@"title":@"全局水印",   @"icon":@"photo.on.rectangle",@"kind":@"page", @"value":@"BinglanRootListController",        @"color":[UIColor systemCyanColor]},
         @{@"title":@"原生键盘",   @"icon":@"keyboard",          @"kind":@"page", @"value":@"NKSRootListController",            @"color":[UIColor systemIndigoColor]},
         @{@"title":@"微信键盘",   @"icon":@"keyboard",          @"kind":@"page", @"value":@"KBCompactRootController",           @"color":[UIColor systemGreenColor]},
