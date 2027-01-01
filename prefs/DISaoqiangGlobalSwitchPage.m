@@ -767,7 +767,8 @@ static UIColor *DISGColor(unsigned hex) {
     for (NSDictionary *d in themes) [queue addObject:d[@"index"]];
 
     __weak typeof(self) weakSelf = self;
-    __block dispatch_block_t step = ^{
+    __weak dispatch_block_t weakStep = nil;
+    dispatch_block_t step = ^{
         DISaoqiangGlobalSwitchPage *ss = weakSelf;
         if (!ss) return;
         NSMutableArray<UIView *> *batch = [NSMutableArray array];
@@ -816,10 +817,11 @@ static UIColor *DISGColor(unsigned hex) {
                 if ([ss2.presentedViewController isKindOfClass:[DISGThemePickerController class]]) {
                     [(DISGThemePickerController *)ss2.presentedViewController reloadData];
                 }
-                if (queue.count) step();
+                if (queue.count) weakStep();
             }
         });
     };
+    weakStep = step;
     step();
 }
 
