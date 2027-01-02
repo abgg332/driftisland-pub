@@ -85,8 +85,12 @@ static BOOL diQComponents(UIColor *c, CGFloat *lum, CGFloat *alpha) {
     return YES;
 }
 
+/* 只跳过真正绘制开关动效的渲染视图; 作者页面里的卡片容器、预览外壳、
+   滑块等仍需做深浅色自适应, 否则系统浅色时下半页仍是作者写死的黑卡片 */
 static BOOL diQIsAuthorArtView(UIView *v) {
-    return [NSStringFromClass([v class]) hasPrefix:@"SaoqiangSwitchArt"];
+    NSString *cn = NSStringFromClass([v class]);
+    return [cn containsString:@"Scene"] || [cn containsString:@"Renderer"] ||
+           [cn containsString:@"PengPreview"];
 }
 
 static void diQLog(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
@@ -428,6 +432,10 @@ static void diQGuardTick(NSTimer *t) {
             diQGuardVC = nil;
             return;
         }
+        /* 作者会在页面显示后异步重建深色卡片/背景, 整页巡检补上动态色;
+           所有赋值均为幂等动态色, 系统切深浅色时 UIKit 自动重绘 */
+        UIView *root = vc.viewIfLoaded;
+        if (root) diQWalk(vc, root, YES);
         diQFixTop(vc, vc);
     } @catch (NSException *e) { }
 }
@@ -437,7 +445,7 @@ static void diQStartGuard(UIViewController *vc) {
     [diQGuardTimer invalidate];
     diQGuardTimer = nil;
     diQGuardVC = vc;
-    diQGuardTimer = [NSTimer timerWithTimeInterval:0.4 repeats:YES block:^(NSTimer *t) {
+    diQGuardTimer = [NSTimer timerWithTimeInterval:0.3 repeats:YES block:^(NSTimer *t) {
         diQGuardTick(t);
     }];
     [[NSRunLoop mainRunLoop] addTimer:diQGuardTimer forMode:NSRunLoopCommonModes];
