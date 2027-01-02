@@ -37,6 +37,7 @@
 #import <objc/message.h>
 #import <substrate.h>
 #include <math.h>
+#include <initializer_list>
 
 static NSString *const kDINIDomain  = @"com.abgg332.driftisland";
 static NSString *const kDINIReload  = @"com.abgg332.driftisland.reload";
@@ -118,7 +119,8 @@ static UIImage *diNIAppIcon(NSString *bid) {
     if (hit) return hit;
     UIImage *img = nil;
     if (iconSel && [UIImage respondsToSelector:iconSel]) {
-        UIImage *(*fn)(id, SEL, NSString *, int, CGFloat) = (void *)objc_msgSend;
+        UIImage *(*fn)(id, SEL, NSString *, int, CGFloat) =
+            (UIImage *(*)(id, SEL, NSString *, int, CGFloat))(void *)objc_msgSend;
         for (int fmt : {2, 0}) {
             @try { img = fn([UIImage class], iconSel, bid, fmt, [UIScreen mainScreen].scale); }
             @catch (__unused NSException *e) { img = nil; }
