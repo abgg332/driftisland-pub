@@ -6,7 +6,7 @@ include $(THEOS)/makefiles/common.mk
 BUNDLE_NAME = DriftIslandPrefs
 DriftIslandPrefs_FILES = Controllers.m DISpectrumPreview.m DIGlobalSwitch.m DISaoqiangPatch.m DISaoqiangGlobalSwitchPage.m WaveColor/MRWRWaveformSettingsController.m WaveColor/MRWRColorPickerCell.m WaveColor/MRWRTheme.m WaveColor/MRWRPreferences.m
 DriftIslandPrefs_CFLAGS = -fobjc-arc -I..
-DriftIslandPrefs_FRAMEWORKS = UIKit Foundation CoreFoundation QuartzCore
+DriftIslandPrefs_FRAMEWORKS = UIKit Foundation CoreFoundation QuartzCore UserNotifications
 DriftIslandPrefs_PRIVATE_FRAMEWORKS = Preferences
 ifeq ($(THEOS_PACKAGE_SCHEME),roothide)
 DriftIslandPrefs_CFLAGS += -DTHEOS_PACKAGE_SCHEME_ROOTHIDE=1

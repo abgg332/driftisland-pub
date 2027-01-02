@@ -9,6 +9,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <ImageIO/ImageIO.h>
 #import <PhotosUI/PhotosUI.h>
+#import <UserNotifications/UserNotifications.h>
 #import <spawn.h>
 #include <dlfcn.h>
 #include <sys/sysctl.h>
@@ -343,6 +344,7 @@ static void diStepSeedCache(UITableViewCell *cell, NSString *key, NSString *doma
 
 /* 3.0.60: 前置声明 —— diStepCacheSpec 里要按 key 兜底步进, 定义在下面 */
 static double diStepForKeyOverride(NSString *key);
+static UIImage *diwAppIcon(NSString *bid);   /* 3.6.1: 灵动上岛预览/名单用, 定义在组件隐藏段 */
 
 /* 把 specifier 的关键信息缓存到 cell 上(布局时调用一次) */
 static void diStepCacheSpec(UITableViewCell *cell) {
@@ -438,6 +440,13 @@ static double diStepForKeyOverride(NSString *key) {
     if ([key isEqualToString:@"IslandDotStrength"]) return 0.1;
     if ([key isEqualToString:@"IslandBeatScale"]) return 0.1;
     if ([key isEqualToString:@"IslandDotAlpha"]) return 0.1;
+    /* 3.6.1: 灵动上岛小数键(内外圈宽度/阴影) */
+    if ([key isEqualToString:@"notifyIslandShadowOpacity"]) return 0.05;
+    if ([key isEqualToString:@"notifyIslandOuterWidth"] ||
+        [key isEqualToString:@"notifyIslandInnerWidth"] ||
+        [key isEqualToString:@"notifyIslandShadowRadius"] ||
+        [key isEqualToString:@"notifyIslandShadowX"] ||
+        [key isEqualToString:@"notifyIslandShadowY"]) return 0.5;
     return 0.0;
 }
 
@@ -973,14 +982,43 @@ static UIFont *DI3DTitleFont(CGFloat size) {
 - (id)readPreferenceValue:(PSSpecifier *)spec;
 - (PSSpecifier *)buttonSpec:(NSString *)name action:(SEL)sel;
 - (PSSpecifier *)linkSpec:(NSString *)name detail:(Class)cls;
+- (PSSpecifier *)numSliderD:(NSString *)label key:(NSString *)key def:(double)def mn:(double)mn mx:(double)mx;
+- (void)diWrite:(NSString *)key value:(double)v;
+- (NSString *)numFormat:(double)v;
 @end
 /* 2.6.28: 锁屏设置页 —— 完全照歌词岛的做法(DIMiniBaseController + linkSpec),
    这是唯一一个从来没闪退过的二级页形态 */
 @interface DILockScreenPage : DIMiniBaseController @end
 /* 2.6.29: 文字颜色页(原"文字样式"组的内容, 整体搬进来, 键值零改动) */
 @interface DITextStylePage : DIMiniBaseController @end
-/* 3.6.0: 灵动上岛 —— 所有通知上灵动岛显示(入口在录屏轨迹之后) */
-@interface DINotifyIslandPage : DIMiniBaseController @end
+/* 3.6.1: 灵动上岛 —— 通知上岛 + 自定义(入口在录屏轨迹之后) */
+@interface DINotifyIslandBasePage : DIMiniBaseController
+- (BOOL)diNIWantsPreview;
+- (void)diNIRefreshPreview;
+- (PSSpecifier *)diNIColorSpec:(NSString *)title key:(NSString *)key def:(NSString *)def;
+- (void)diNIAddChoiceGroup:(NSMutableArray *)specs title:(NSString *)title
+                       key:(NSString *)key def:(NSInteger)def
+                     names:(NSArray<NSString *> *)names footer:(NSString *)footer;
+- (PSSpecifier *)diNIAppListSpec:(NSString *)title detail:(Class)cls key:(NSString *)key;
+- (void)diNIAlert:(NSString *)title message:(NSString *)message;
+@end
+@interface DINotifyIslandPage : DINotifyIslandBasePage @end
+@interface DINotifyPortraitPage : DINotifyIslandBasePage @end
+@interface DINotifyLandscapePage : DINotifyIslandBasePage @end
+@interface DINotifyAvatarTextPage : DINotifyIslandBasePage @end
+@interface DINotifyTextPositionPage : DINotifyIslandBasePage @end
+@interface DINotifyBorderPage : DINotifyIslandBasePage @end
+@interface DINotifyOuterPage : DINotifyIslandBasePage @end
+@interface DINotifyInnerPage : DINotifyIslandBasePage @end
+@interface DINotifyShadowPage : DINotifyIslandBasePage @end
+@interface DINotifyGesturePage : DINotifyIslandBasePage @end
+@interface DINotifyAppListPage : DINotifyIslandBasePage <UISearchBarDelegate>
+- (NSString *)diNIAppListKey;
+- (NSString *)diNIAppListFooter;
+@end
+@interface DINotifyExcludedAppsPage : DINotifyAppListPage @end
+@interface DINotifyMiniPortraitAppsPage : DINotifyAppListPage @end
+@interface DINotifyMiniLandscapeAppsPage : DINotifyAppListPage @end
 /* 2.8.12: 歌词岛合并页回归(2.8.4/2.8.5 下架后恢复) ——
    上半=左侧专辑帧率, 下半=右侧音频帧率, 下面=专辑遮罩设置(2.2.24 原版形态) */
 @interface DILyricsIslandSettings : DIMiniBaseController <UIColorPickerViewControllerDelegate> @end
@@ -2909,31 +2947,862 @@ static NSCache *diThumbCache(void) {
 }
 @end
 
-/* ===== 3.6.0: 灵动上岛设置页 =====
-   所有通知先在灵动岛展开显示, 点按打开对应 App, 上滑收起。
-   键: notifyIslandOn / notifyIslandDuration / notifyIslandShowIcon /
-       notifyIslandShowBody / notifyIslandHideBanner
-   (与主页总开关 enabled 做 AND; 背景走 DIMiniBaseController 的系统动态色) */
+/* ===== 3.6.1: 灵动上岛设置页(按逐光通知页分组顺序模仿, 自有实现) =====
+   顶部实时预览卡(本页及各子页共用, 改滑杆/开关即时刷新) + 方案槽 +
+   显示 / 头像与文字 / 内外圈与阴影 / 手势 / 应用与测试。
+   背景走 DIMiniBaseController 的系统动态色(浅深自适应), 预览卡为岛的黑底。
+   键前缀 notifyIsland, 与主页总开关 enabled 做 AND。 */
+static id diNIReadPref(NSString *key) {
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
+    return CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key,
+                                                       (__bridge CFStringRef)kDomain));
+}
+static void diNIWritePref(id value, NSString *key) {
+    CFPreferencesSetAppValue((__bridge CFStringRef)key,
+                             (__bridge CFPropertyListRef)value,
+                             (__bridge CFStringRef)kDomain);
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
+}
+static double diNIReadDouble(NSString *key, double def) {
+    id v = diNIReadPref(key);
+    return [v respondsToSelector:@selector(doubleValue)] ? [v doubleValue] : def;
+}
+static BOOL diNIReadBool(NSString *key, BOOL def) {
+    id v = diNIReadPref(key);
+    return [v respondsToSelector:@selector(boolValue)] ? [v boolValue] : def;
+}
+static NSString *diNIReadHex(NSString *key, NSString *def) {
+    id v = diNIReadPref(key);
+    if (![v isKindOfClass:NSString.class]) return def;
+    NSString *s = [[(NSString *)v componentsSeparatedByString:@","].firstObject ?: @""
+        stringByReplacingOccurrencesOfString:@"#" withString:@""].uppercaseString;
+    return s.length == 6 ? s : def;
+}
+static NSArray<NSString *> *diNIReadApps(NSString *key) {
+    id v = diNIReadPref(key);
+    if (![v isKindOfClass:NSArray.class]) return @[];
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    for (id e in (NSArray *)v)
+        if ([e isKindOfClass:NSString.class] && [(NSString *)e length]) [out addObject:e];
+    return out;
+}
+/* 外观快照键与默认值(方案槽保存/应用、重置共用; 与 DINotifyIsland.mm 一致) */
+static NSDictionary<NSString *, id> *diNIDefaults(void) {
+    static NSDictionary *d;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        d = @{
+            @"notifyIslandWidth": @0, @"notifyIslandHeight": @0,
+            @"notifyIslandShowIcon": @YES, @"notifyIslandShowBody": @YES,
+            @"notifyIslandAvatarSize": @44, @"notifyIslandAvatarCircular": @NO,
+            @"notifyIslandShowBadge": @YES,
+            @"notifyIslandTitleColorHex": @"FFFFFF",
+            @"notifyIslandTitleFontSize": @15, @"notifyIslandTitleLines": @1,
+            @"notifyIslandBodyColorHex": @"D9D9D9",
+            @"notifyIslandBodyFontSize": @14, @"notifyIslandBodyLines": @2,
+            @"notifyIslandScrollSpeed": @40,
+            @"notifyIslandShowTime": @YES, @"notifyIslandExactTime": @NO,
+            @"notifyIslandTimeFontSize": @11,
+            @"notifyIslandTimeColorHex": @"ABABAB",
+            @"notifyIslandTitleAdjX": @0, @"notifyIslandTitleAdjY": @0,
+            @"notifyIslandBodyAdjX": @0, @"notifyIslandBodyAdjY": @0,
+            @"notifyIslandTimeAdjX": @0, @"notifyIslandTimeAdjY": @0,
+            @"notifyIslandOuterOn": @NO, @"notifyIslandOuterWidth": @2,
+            @"notifyIslandOuterFollowApp": @YES,
+            @"notifyIslandOuterColorHex": @"0A84FF",
+            @"notifyIslandInnerOn": @NO, @"notifyIslandInnerWidth": @1.5,
+            @"notifyIslandInnerFollowApp": @YES,
+            @"notifyIslandInnerColorHex": @"FFFFFF",
+            @"notifyIslandShadowOn": @YES,
+            @"notifyIslandShadowColorHex": @"000000",
+            @"notifyIslandShadowOpacity": @0.35,
+            @"notifyIslandShadowRadius": @18,
+            @"notifyIslandShadowX": @0, @"notifyIslandShadowY": @6,
+        };
+    });
+    return d;
+}
+/* 全部应用枚举(排除/副岛名单共用, 进程内缓存) */
+static NSArray<NSDictionary *> *diNIAllApps(void) {
+    static NSArray<NSDictionary *> *cache = nil;
+    if (cache) return cache;
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
+    @try {
+        Class wsCls = NSClassFromString(@"LSApplicationWorkspace");
+        id ws = nil;
+        id (*msgId)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+        if ([wsCls respondsToSelector:NSSelectorFromString(@"defaultWorkspace")])
+            ws = msgId((id)wsCls, NSSelectorFromString(@"defaultWorkspace"));
+        NSArray *all = nil;
+        if ([ws respondsToSelector:NSSelectorFromString(@"allInstalledApplications")])
+            all = msgId(ws, NSSelectorFromString(@"allInstalledApplications"));
+        for (id app in all) {
+            NSString *bid = nil, *name = nil;
+            @try {
+                bid = [app valueForKey:@"bundleIdentifier"];
+                name = [app valueForKey:@"localizedName"];
+            } @catch (__unused NSException *e) {}
+            if (![bid isKindOfClass:NSString.class] || !bid.length) continue;
+            if ([bid isEqualToString:@"com.apple.springboard"]) continue;
+            [out addObject:@{@"bid": bid,
+                             @"name": ([name isKindOfClass:NSString.class] && name.length)
+                                      ? name : bid}];
+        }
+    } @catch (__unused NSException *e) {}
+    [out sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [a[@"name"] compare:b[@"name"] options:NSCaseInsensitiveSearch];
+    }];
+    cache = [out copy];
+    return cache;
+}
+
+@implementation DINotifyIslandBasePage {
+    UIView *_diNIHeader;
+    UIView *_diNICard;
+    UIView *_diNIInnerRing;
+    UIImageView *_diNIIcon;
+    UIImageView *_diNIBadge;
+    UILabel *_diNITitle;
+    UILabel *_diNIBody;
+    UILabel *_diNITime;
+    UILabel *_diNICaption;
+}
+- (BOOL)diNIWantsPreview { return YES; }
+- (NSString *)numFormat:(double)v {
+    if (v > 0 && v < 1) return [NSString stringWithFormat:@"%.2f", v];
+    return [super numFormat:v];
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
+    if ([self diNIWantsPreview]) [self diNISetupPreviewHeader];
+}
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    /* 从颜色/名单子页返回时刷新 ✓、色值与已选计数 */
+    [self reloadSpecifiers];
+    [self diNIRefreshPreview];
+}
+- (void)viewWillLayoutSubviews {
+    [super viewWillLayoutSubviews];
+    if (_diNIHeader && self.table.tableHeaderView != _diNIHeader)
+        self.table.tableHeaderView = _diNIHeader;
+}
+- (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)spec {
+    [super setPreferenceValue:value specifier:spec];
+    [self diNIRefreshPreview];
+}
+- (void)diWrite:(NSString *)key value:(double)v {
+    [super diWrite:key value:v];
+    if ([key isEqualToString:@"notifyIslandWidth"] ||
+        [key isEqualToString:@"notifyIslandHeight"]) {
+        /* 手动改尺寸后预设/方案标记失效(下次进页刷新) */
+        diNIWritePref(@0, @"notifyIslandSizePreset");
+        diNIWritePref(@0, @"notifyIslandSchemeCurrent");
+    }
+    [self diNIRefreshPreview];
+}
+
+#pragma mark 预览卡
+- (void)diNISetupPreviewHeader {
+    if (_diNIHeader) return;
+    CGFloat W = self.table.bounds.size.width;
+    if (W < 100) W = [UIScreen mainScreen].bounds.size.width;
+    _diNIHeader = [[UIView alloc] initWithFrame:CGRectMake(0, 0, W, 160)];
+    _diNIHeader.backgroundColor = UIColor.clearColor;
+    _diNIHeader.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    _diNICard = [[UIView alloc] init];
+    _diNICard.backgroundColor = [UIColor colorWithWhite:0.02 alpha:0.98];
+    _diNICard.layer.cornerRadius = 30;
+    _diNICard.layer.cornerCurve = kCACornerCurveContinuous;
+    _diNICard.layer.masksToBounds = NO;
+    [_diNIHeader addSubview:_diNICard];
+    _diNIInnerRing = [[UIView alloc] init];
+    _diNIInnerRing.backgroundColor = UIColor.clearColor;
+    _diNIInnerRing.userInteractionEnabled = NO;
+    [_diNICard addSubview:_diNIInnerRing];
+    _diNIIcon = [[UIImageView alloc] init];
+    _diNIIcon.contentMode = UIViewContentModeScaleAspectFill;
+    _diNIIcon.clipsToBounds = YES;
+    _diNIIcon.layer.cornerCurve = kCACornerCurveContinuous;
+    _diNIIcon.backgroundColor = [UIColor colorWithWhite:1 alpha:0.14];
+    _diNIIcon.tintColor = UIColor.whiteColor;
+    [_diNICard addSubview:_diNIIcon];
+    _diNIBadge = [[UIImageView alloc] init];
+    _diNIBadge.contentMode = UIViewContentModeScaleAspectFill;
+    _diNIBadge.clipsToBounds = YES;
+    _diNIBadge.layer.cornerCurve = kCACornerCurveContinuous;
+    _diNIBadge.layer.borderWidth = 1.5;
+    _diNIBadge.layer.borderColor = [UIColor colorWithWhite:0.02 alpha:1].CGColor;
+    [_diNICard addSubview:_diNIBadge];
+    _diNITitle = [[UILabel alloc] init];
+    _diNITitle.text = @"灵动上岛 · 标题示例";
+    _diNITitle.lineBreakMode = NSLineBreakByTruncatingTail;
+    [_diNICard addSubview:_diNITitle];
+    _diNIBody = [[UILabel alloc] init];
+    _diNIBody.text = @"这是一条预览通知，正文单行超长时会按滚动速度横向滚动。";
+    _diNIBody.lineBreakMode = NSLineBreakByTruncatingTail;
+    [_diNICard addSubview:_diNIBody];
+    _diNITime = [[UILabel alloc] init];
+    _diNITime.textAlignment = NSTextAlignmentRight;
+    [_diNICard addSubview:_diNITime];
+    _diNICaption = [[UILabel alloc] init];
+    _diNICaption.font = [UIFont systemFontOfSize:12];
+    _diNICaption.textColor = [UIColor secondaryLabelColor];
+    _diNICaption.textAlignment = NSTextAlignmentCenter;
+    _diNICaption.numberOfLines = 2;
+    [_diNIHeader addSubview:_diNICaption];
+    self.table.tableHeaderView = _diNIHeader;
+    [self diNIRefreshPreview];
+}
+- (void)diNIRefreshPreview {
+    if (!_diNICard) return;
+    CGFloat W = self.table.bounds.size.width;
+    if (W < 100) W = [UIScreen mainScreen].bounds.size.width;
+    double prefW = diNIReadDouble(@"notifyIslandWidth", 0);
+    double prefH = diNIReadDouble(@"notifyIslandHeight", 0);
+    CGFloat cardW = MIN(prefW > 0 ? prefW : 370.0, W - 32.0);
+    cardW = MAX(220.0, cardW);
+    CGFloat cardH = prefH > 0 ? MIN(prefH, 130.0) : 84.0;
+    cardH = MAX(52.0, cardH);
+    _diNICard.frame = CGRectMake((W - cardW) / 2.0, 16.0, cardW, cardH);
+    _diNICard.layer.cornerRadius = MIN(30.0, cardH / 2.0);
+    /* 内外圈与阴影(跟随软件时预览用系统蓝近似, 真机上岛取图标主色) */
+    if (diNIReadBool(@"notifyIslandOuterOn", NO)) {
+        double ow = diNIReadDouble(@"notifyIslandOuterWidth", 2);
+        _diNICard.layer.borderWidth = ow > 0 ? ow : 1.0;
+        _diNICard.layer.borderColor = diNIReadBool(@"notifyIslandOuterFollowApp", YES)
+            ? [UIColor systemBlueColor].CGColor
+            : diColorFromHexStr(diNIReadHex(@"notifyIslandOuterColorHex", @"0A84FF"),
+                                [UIColor systemBlueColor]).CGColor;
+    } else {
+        _diNICard.layer.borderWidth = 0;
+    }
+    _diNIInnerRing.hidden = !diNIReadBool(@"notifyIslandInnerOn", NO);
+    if (!_diNIInnerRing.hidden) {
+        CGFloat inset = (diNIReadBool(@"notifyIslandOuterOn", NO)
+                         ? MAX(1.0, diNIReadDouble(@"notifyIslandOuterWidth", 2)) : 0) + 3.0;
+        _diNIInnerRing.frame = CGRectInset(_diNICard.bounds, inset, inset);
+        _diNIInnerRing.layer.cornerRadius = MAX(8.0, _diNICard.layer.cornerRadius - inset);
+        _diNIInnerRing.layer.cornerCurve = kCACornerCurveContinuous;
+        _diNIInnerRing.layer.borderWidth = diNIReadDouble(@"notifyIslandInnerWidth", 1.5);
+        _diNIInnerRing.layer.borderColor = diNIReadBool(@"notifyIslandInnerFollowApp", YES)
+            ? [UIColor systemBlueColor].CGColor
+            : diColorFromHexStr(diNIReadHex(@"notifyIslandInnerColorHex", @"FFFFFF"),
+                                UIColor.whiteColor).CGColor;
+    }
+    if (diNIReadBool(@"notifyIslandShadowOn", YES)) {
+        _diNICard.layer.shadowColor =
+            diColorFromHexStr(diNIReadHex(@"notifyIslandShadowColorHex", @"000000"),
+                              UIColor.blackColor).CGColor;
+        _diNICard.layer.shadowOpacity = (float)diNIReadDouble(@"notifyIslandShadowOpacity", 0.35);
+        _diNICard.layer.shadowRadius = diNIReadDouble(@"notifyIslandShadowRadius", 18);
+        _diNICard.layer.shadowOffset = CGSizeMake(diNIReadDouble(@"notifyIslandShadowX", 0),
+                                                 diNIReadDouble(@"notifyIslandShadowY", 6));
+    } else {
+        _diNICard.layer.shadowOpacity = 0;
+    }
+    BOOL showIcon = diNIReadBool(@"notifyIslandShowIcon", YES);
+    BOOL circular = diNIReadBool(@"notifyIslandAvatarCircular", NO);
+    CGFloat pad = 14.0, textX = pad;
+    UIImage *icon = diwAppIcon(@"com.apple.Preferences");
+    if (showIcon) {
+        CGFloat side = MIN(diNIReadDouble(@"notifyIslandAvatarSize", 44),
+                           MAX(24.0, cardH - 16.0));
+        _diNIIcon.hidden = NO;
+        _diNIIcon.image = icon ?: [UIImage systemImageNamed:@"bell.fill"];
+        _diNIIcon.frame = CGRectMake(pad, (cardH - side) / 2.0, side, side);
+        _diNIIcon.layer.cornerRadius = circular ? side / 2.0 : side * 0.25;
+        textX = pad + side + 11.0;
+        if (diNIReadBool(@"notifyIslandShowBadge", YES) && icon) {
+            CGFloat bs = MAX(15.0, side * 0.42);
+            _diNIBadge.hidden = NO;
+            _diNIBadge.image = icon;
+            _diNIBadge.frame = CGRectMake(pad + side - bs + 3.0,
+                                          (cardH + side) / 2.0 - bs + 3.0, bs, bs);
+            _diNIBadge.layer.cornerRadius = circular ? bs / 2.0 : bs * 0.28;
+        } else {
+            _diNIBadge.hidden = YES;
+        }
+    } else {
+        _diNIIcon.hidden = YES;
+        _diNIBadge.hidden = YES;
+    }
+    BOOL showTime = diNIReadBool(@"notifyIslandShowTime", YES);
+    double timeFont = diNIReadDouble(@"notifyIslandTimeFontSize", 11);
+    _diNITime.hidden = !showTime;
+    _diNITime.text = diNIReadBool(@"notifyIslandExactTime", NO) ? @"17:00" : @"现在";
+    _diNITime.font = [UIFont systemFontOfSize:timeFont];
+    _diNITime.textColor = diColorFromHexStr(diNIReadHex(@"notifyIslandTimeColorHex", @"ABABAB"),
+                                            [UIColor colorWithWhite:0.67 alpha:1]);
+    CGFloat timeW = 0;
+    if (showTime) {
+        timeW = ceil([_diNITime sizeThatFits:CGSizeMake(120, 30)].width) + 2.0;
+        CGFloat tx = cardW - 14.0 - timeW + diNIReadDouble(@"notifyIslandTimeAdjX", 0);
+        CGFloat ty = 9.0 + diNIReadDouble(@"notifyIslandTimeAdjY", 0);
+        _diNITime.frame = CGRectMake(MAX(textX, MIN(tx, cardW - timeW - 4.0)),
+                                     MAX(2.0, MIN(ty, cardH - timeFont - 8.0)),
+                                     timeW, timeFont + 6.0);
+    }
+    double titleFont = diNIReadDouble(@"notifyIslandTitleFontSize", 15);
+    double bodyFont = diNIReadDouble(@"notifyIslandBodyFontSize", 14);
+    NSInteger titleLines = (NSInteger)diNIReadDouble(@"notifyIslandTitleLines", 1);
+    NSInteger bodyLines = (NSInteger)diNIReadDouble(@"notifyIslandBodyLines", 2);
+    BOOL hasBody = diNIReadBool(@"notifyIslandShowBody", YES);
+    _diNITitle.font = [UIFont systemFontOfSize:titleFont weight:UIFontWeightSemibold];
+    _diNITitle.textColor = diColorFromHexStr(diNIReadHex(@"notifyIslandTitleColorHex", @"FFFFFF"),
+                                             UIColor.whiteColor);
+    _diNITitle.numberOfLines = titleLines;
+    _diNIBody.hidden = !hasBody;
+    _diNIBody.font = [UIFont systemFontOfSize:bodyFont];
+    _diNIBody.textColor = diColorFromHexStr(diNIReadHex(@"notifyIslandBodyColorHex", @"D9D9D9"),
+                                            [UIColor colorWithWhite:1 alpha:0.85]);
+    _diNIBody.numberOfLines = bodyLines;
+    CGFloat textW = MAX(40.0, cardW - textX - 14.0 - (timeW ? timeW + 6.0 : 0));
+    CGFloat titleH = ceil(titleFont * 1.3) * titleLines;
+    CGFloat bodyH = hasBody ? ceil(bodyFont * 1.3) * bodyLines : 0;
+    CGFloat startY = MAX(8.0, (cardH - (titleH + (hasBody ? 3.0 + bodyH : 0))) / 2.0);
+    _diNITitle.frame = CGRectMake(
+        MAX(4.0, MIN(textX + diNIReadDouble(@"notifyIslandTitleAdjX", 0), cardW - 44.0)),
+        MAX(2.0, MIN(startY + diNIReadDouble(@"notifyIslandTitleAdjY", 0), cardH - titleH - 2.0)),
+        textW, titleH);
+    _diNIBody.frame = CGRectMake(
+        MAX(4.0, MIN(textX + diNIReadDouble(@"notifyIslandBodyAdjX", 0), cardW - 44.0)),
+        MAX(2.0, MIN(startY + titleH + 3.0 + diNIReadDouble(@"notifyIslandBodyAdjY", 0),
+                     cardH - bodyH - 2.0)),
+        textW, bodyH);
+    _diNICaption.frame = CGRectMake(16.0, 16.0 + cardH + 10.0, W - 32.0, 34.0);
+    _diNICaption.text = [NSString stringWithFormat:
+        @"预览 · 宽 %@ × 高 %@ · 头像 %.0f · 标题 %.0f/正文 %.0f\n改动即时刷新预览与正在上岛的卡；点「预览一条」在灵动岛上看真实效果",
+        prefW > 0 ? [NSString stringWithFormat:@"%.0f", prefW] : @"自动",
+        prefH > 0 ? [NSString stringWithFormat:@"%.0f", prefH] : @"自动",
+        diNIReadDouble(@"notifyIslandAvatarSize", 44), titleFont, bodyFont];
+    CGFloat headerH = 16.0 + cardH + 10.0 + 34.0 + 8.0;
+    if (fabs(_diNIHeader.frame.size.height - headerH) > 1.0 ||
+        fabs(_diNIHeader.frame.size.width - W) > 1.0) {
+        _diNIHeader.frame = CGRectMake(0, 0, W, headerH);
+        self.table.tableHeaderView = _diNIHeader;
+    }
+}
+
+#pragma mark 通用行
+- (PSSpecifier *)diNIColorSpec:(NSString *)title key:(NSString *)key def:(NSString *)def {
+    NSString *hex = diNIReadHex(key, def);
+    PSSpecifier *sp = [self buttonSpec:[NSString stringWithFormat:@"%@（%@）", title, hex]
+                                action:@selector(diNIOpenColor:)];
+    [sp setProperty:key forKey:@"diNIColorKey"];
+    [sp setProperty:title forKey:@"diNIColorTitle"];
+    return sp;
+}
+- (void)diNIOpenColor:(PSSpecifier *)sp {
+    NSString *key = [sp propertyForKey:@"diNIColorKey"];
+    NSString *title = [sp propertyForKey:@"diNIColorTitle"] ?: @"颜色";
+    @try {
+        Class cls = NSClassFromString(@"DIColorPick");
+        if (!cls) { diStep(@"灵动上岛配色: 类缺失"); return; }
+        UIViewController *vc = [[cls alloc] initWithNibName:nil bundle:nil];
+        [vc setValue:key forKey:@"prefKey"];
+        diPushPanel(vc, title, nil);
+    } @catch (NSException *e) {
+        diStep(@"灵动上岛配色: 打开失败 %@", e.reason ?: @"(未知)");
+    }
+}
+- (void)diNIAddChoiceGroup:(NSMutableArray *)specs title:(NSString *)title
+                       key:(NSString *)key def:(NSInteger)def
+                     names:(NSArray<NSString *> *)names footer:(NSString *)footer {
+    [specs addObject:[self groupSpec:title footer:footer]];
+    NSInteger cur = (NSInteger)diNIReadDouble(key, def);
+    for (NSUInteger i = 0; i < names.count; i++) {
+        PSSpecifier *sp = [self buttonSpec:((NSInteger)i == cur
+                            ? [@"✓ " stringByAppendingString:names[i]] : names[i])
+                                    action:@selector(diNIChoice:)];
+        [sp setProperty:key forKey:@"diNIChoiceKey"];
+        [sp setProperty:@((NSInteger)i) forKey:@"diNIChoiceValue"];
+        [specs addObject:sp];
+    }
+}
+- (void)diNIChoice:(PSSpecifier *)sp {
+    NSString *key = [sp propertyForKey:@"diNIChoiceKey"];
+    NSNumber *v = [sp propertyForKey:@"diNIChoiceValue"];
+    if (!key.length || !v) return;
+    diNIWritePref(v, key);
+    postReload();
+    [self reloadSpecifiers];
+    [self diNIRefreshPreview];
+}
+- (PSSpecifier *)diNIAppListSpec:(NSString *)title detail:(Class)cls key:(NSString *)key {
+    PSSpecifier *sp = [PSSpecifier preferenceSpecifierNamed:title target:self
+        set:NULL get:@selector(diNIReadAppCount:) detail:cls cell:PSLinkCell edit:nil];
+    [sp setProperty:key forKey:@"diNIAppKey"];
+    return sp;
+}
+- (id)diNIReadAppCount:(PSSpecifier *)sp {
+    NSString *key = [sp propertyForKey:@"diNIAppKey"];
+    return [NSString stringWithFormat:@"已选 %lu 个",
+            (unsigned long)diNIReadApps(key).count];
+}
+- (void)diNIAlert:(NSString *)title message:(NSString *)message {
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:title
+        message:message preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"好"
+        style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+@end
+
 @implementation DINotifyIslandPage
 - (NSArray *)buildSpecifiers {
     NSMutableArray *specs = [NSMutableArray array];
-    [specs addObject:[self groupSpec:@"灵动上岛"
-        footer:@"开启后，新通知会先在灵动岛展开显示；点按通知打开对应 App，上滑或点 ✕ 收起。多条通知连续到达时直接替换并显示计数。锁屏与勿扰时不触发，仍按系统方式显示。需同时开启主页总开关。"]];
+    [specs addObject:[self groupSpec:@"预览与方案"
+        footer:@"开启后新通知先在灵动岛展开显示；锁屏与勿扰时不触发。需同时开启主页总开关。宽度/高度为 0 表示自动。"]];
     [specs addObject:[self switchSpec:@"启用灵动上岛" key:@"notifyIslandOn" def:@NO]];
-    [specs addObject:[self numSlider:@"显示时长（秒）" key:@"notifyIslandDuration" def:4 mn:1 mx:10]];
-    [specs addObject:[self switchSpec:@"显示 App 图标" key:@"notifyIslandShowIcon" def:@YES]];
-    [specs addObject:[self switchSpec:@"显示通知正文" key:@"notifyIslandShowBody" def:@YES]];
-    [specs addObject:[self switchSpec:@"隐藏系统横幅" key:@"notifyIslandHideBanner" def:@YES]];
-    [specs addObject:[self groupSpec:nil
-        footer:@"预览会用一条示例通知演示上岛效果（按上面的时长/图标/正文设置），不影响真实通知。"]];
     [specs addObject:[self buttonSpec:@"预览一条" action:@selector(diNotifyIslandPreview:)]];
+    [specs addObject:[self numSlider:@"宽度" key:@"notifyIslandWidth" def:0 mn:0 mx:430]];
+    [specs addObject:[self numSlider:@"高度" key:@"notifyIslandHeight" def:0 mn:0 mx:180]];
+    NSInteger preset = (NSInteger)diNIReadDouble(@"notifyIslandSizePreset", 0);
+    PSSpecifier *compact = [self buttonSpec:(preset == 1 ? @"✓ 紧凑尺寸" : @"紧凑尺寸")
+                                     action:@selector(diNIPresetCompact:)];
+    [specs addObject:compact];
+    PSSpecifier *wide = [self buttonSpec:(preset == 2 ? @"✓ 宽幅尺寸" : @"宽幅尺寸")
+                                  action:@selector(diNIPresetWide:)];
+    [specs addObject:wide];
+    [specs addObject:[self linkSpec:@"文本位置" detail:[DINotifyTextPositionPage class]]];
+    NSInteger curScheme = (NSInteger)diNIReadDouble(@"notifyIslandSchemeCurrent", 0);
+    for (NSInteger slot = 1; slot <= 3; slot++) {
+        id saved = diNIReadPref([NSString stringWithFormat:@"notifyIslandScheme%ld", (long)slot]);
+        BOOL has = [saved isKindOfClass:NSDictionary.class];
+        NSString *applyTitle = [NSString stringWithFormat:@"%@应用方案 %ld%@",
+            curScheme == slot ? @"✓ " : @"", (long)slot, has ? @"" : @"（未保存）"];
+        PSSpecifier *apply = [self buttonSpec:applyTitle action:@selector(diNIApplyScheme:)];
+        [apply setProperty:@(slot) forKey:@"diNISlot"];
+        [specs addObject:apply];
+        PSSpecifier *save = [self buttonSpec:
+            [NSString stringWithFormat:@"保存当前外观到方案 %ld", (long)slot]
+                                      action:@selector(diNISaveScheme:)];
+        [save setProperty:@(slot) forKey:@"diNISlot"];
+        [specs addObject:save];
+    }
+
+    [specs addObject:[self groupSpec:@"显示"
+        footer:@"通知优先开启时，新通知会立即展开大岛；关闭时副岛常驻期间新通知只更新小胶囊计数。系统事件（录屏/充电/面容解锁）不经通知横幅，本功能不会拦截它们。"]];
+    [specs addObject:[self switchSpec:@"通知优先" key:@"notifyIslandPriority" def:@NO]];
+    [specs addObject:[self linkSpec:@"竖屏设置" detail:[DINotifyPortraitPage class]]];
+    [specs addObject:[self linkSpec:@"横屏设置" detail:[DINotifyLandscapePage class]]];
+    [specs addObject:[self numSlider:@"显示时长（秒）" key:@"notifyIslandDuration" def:4 mn:1 mx:10]];
+    [specs addObject:[self switchSpec:@"隐藏系统横幅" key:@"notifyIslandHideBanner" def:@YES]];
+    [specs addObject:[self linkSpec:@"头像与文字" detail:[DINotifyAvatarTextPage class]]];
+    [specs addObject:[self linkSpec:@"内外圈与阴影" detail:[DINotifyBorderPage class]]];
+
+    [specs addObject:[self groupSpec:@"手势"
+        footer:@"上滑固定收起；点按副岛小胶囊展开。分屏动作依赖第三方插件，本版未做。"]];
+    [specs addObject:[self linkSpec:@"手势动作" detail:[DINotifyGesturePage class]]];
+
+    [specs addObject:[self groupSpec:@"应用与测试"
+        footer:@"测试通知会真实发送一条系统通知（5 秒后），请退回桌面等待它上岛。重置只清灵动上岛的自定义，不关总开关。"]];
+    [specs addObject:[self diNIAppListSpec:@"应用排除"
+                                    detail:[DINotifyExcludedAppsPage class]
+                                       key:@"notifyIslandExcludedApps"]];
+    [specs addObject:[self buttonSpec:@"测试通知" action:@selector(diNITestNotification:)]];
+    [specs addObject:[self buttonSpec:@"重置灵动上岛设置" action:@selector(diNIReset:)]];
     return specs;
 }
-/* 预览: Darwin 通知让 SpringBoard 用假数据演示上岛(照文字颜色页预览的模式) */
 - (void)diNotifyIslandPreview:(PSSpecifier *)spec {
     CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
         CFSTR("com.abgg332.driftisland.notifyisland.preview"), NULL, NULL, true);
+}
+- (void)diNIApplyPreset:(NSInteger)preset width:(double)w height:(double)h
+                 avatar:(double)avatar titleFont:(double)tf bodyFont:(double)bf {
+    diNIWritePref(@(w), @"notifyIslandWidth");
+    diNIWritePref(@(h), @"notifyIslandHeight");
+    diNIWritePref(@(avatar), @"notifyIslandAvatarSize");
+    diNIWritePref(@(tf), @"notifyIslandTitleFontSize");
+    diNIWritePref(@(bf), @"notifyIslandBodyFontSize");
+    diNIWritePref(@(preset), @"notifyIslandSizePreset");
+    diNIWritePref(@0, @"notifyIslandSchemeCurrent");
+    postReload();
+    [self reloadSpecifiers];
+    [self diNIRefreshPreview];
+}
+- (void)diNIPresetCompact:(PSSpecifier *)sp {
+    [self diNIApplyPreset:1 width:320 height:64 avatar:36 titleFont:14 bodyFont:13];
+}
+- (void)diNIPresetWide:(PSSpecifier *)sp {
+    [self diNIApplyPreset:2 width:396 height:92 avatar:44 titleFont:15 bodyFont:14];
+}
+- (void)diNISaveScheme:(PSSpecifier *)sp {
+    NSInteger slot = [[sp propertyForKey:@"diNISlot"] integerValue];
+    if (slot < 1 || slot > 3) return;
+    NSMutableDictionary *snap = [NSMutableDictionary dictionary];
+    for (NSString *key in diNIDefaults()) {
+        id v = diNIReadPref(key);
+        snap[key] = v ?: diNIDefaults()[key];
+    }
+    diNIWritePref(snap, [NSString stringWithFormat:@"notifyIslandScheme%ld", (long)slot]);
+    diNIWritePref(@(slot), @"notifyIslandSchemeCurrent");
+    diNIWritePref(@0, @"notifyIslandSizePreset");
+    postReload();
+    [self reloadSpecifiers];
+    [self diNIAlert:@"方案已保存"
+            message:[NSString stringWithFormat:@"当前外观已保存到方案 %ld。", (long)slot]];
+}
+- (void)diNIApplyScheme:(PSSpecifier *)sp {
+    NSInteger slot = [[sp propertyForKey:@"diNISlot"] integerValue];
+    if (slot < 1 || slot > 3) return;
+    id saved = diNIReadPref([NSString stringWithFormat:@"notifyIslandScheme%ld", (long)slot]);
+    if (![saved isKindOfClass:NSDictionary.class]) {
+        [self diNIAlert:@"方案未保存"
+                message:[NSString stringWithFormat:@"方案 %ld 还没有保存过，先调好外观再点保存。", (long)slot]];
+        return;
+    }
+    for (NSString *key in diNIDefaults()) {
+        id v = [(NSDictionary *)saved objectForKey:key];
+        diNIWritePref(v ?: diNIDefaults()[key], key);
+    }
+    diNIWritePref(@(slot), @"notifyIslandSchemeCurrent");
+    diNIWritePref(@0, @"notifyIslandSizePreset");
+    postReload();
+    [self reloadSpecifiers];
+    [self diNIRefreshPreview];
+}
+- (void)diNITestNotification:(PSSpecifier *)sp {
+    UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
+    __weak __typeof(self) weakSelf = self;
+    [center requestAuthorizationWithOptions:
+        UNAuthorizationOptionAlert | UNAuthorizationOptionSound
+                          completionHandler:^(BOOL granted, NSError *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __typeof(self) strongSelf = weakSelf;
+            if (!strongSelf) return;
+            if (!granted) {
+                [strongSelf diNIAlert:@"通知权限未开启"
+                              message:@"请在系统设置里允许「设置」发送通知，或直接用「预览一条」演示。"];
+                return;
+            }
+            UNMutableNotificationContent *content = [UNMutableNotificationContent new];
+            content.title = @"灵动上岛测试";
+            content.body = @"这是一条真实的测试通知，应该已经上岛显示。";
+            content.sound = [UNNotificationSound defaultSound];
+            UNTimeIntervalNotificationTrigger *trigger =
+                [UNTimeIntervalNotificationTrigger triggerWithTimeInterval:5 repeats:NO];
+            UNNotificationRequest *req = [UNNotificationRequest
+                requestWithIdentifier:@"com.abgg332.driftisland.test"
+                              content:content trigger:trigger];
+            [center addNotificationRequest:req withCompletionHandler:^(NSError *err) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (err) {
+                        [strongSelf diNIAlert:@"发送失败" message:err.localizedDescription];
+                    } else {
+                        [strongSelf diNIAlert:@"测试通知已安排"
+                                      message:@"5 秒后发送，请退回桌面等待它上岛。"];
+                    }
+                });
+            }];
+        });
+    }];
+}
+- (void)diNIReset:(PSSpecifier *)sp {
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"重置灵动上岛设置？"
+        message:@"宽高、文字、内外圈、阴影、手势、名单和方案槽都会恢复默认（启用状态保留）。"
+        preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"取消"
+        style:UIAlertActionStyleCancel handler:nil]];
+    __weak __typeof(self) weakSelf = self;
+    [a addAction:[UIAlertAction actionWithTitle:@"重置"
+        style:UIAlertActionStyleDestructive handler:^(UIAlertAction *act) {
+        NSMutableArray<NSString *> *keys = [NSMutableArray arrayWithArray:diNIDefaults().allKeys];
+        [keys addObjectsFromArray:@[
+            @"notifyIslandDuration", @"notifyIslandHideBanner",
+            @"notifyIslandPriority", @"notifyIslandPortraitOn",
+            @"notifyIslandLandscapeOn", @"notifyIslandPortraitPersistent",
+            @"notifyIslandLandscapePersistent", @"notifyIslandTapAction",
+            @"notifyIslandLongPressAction", @"notifyIslandPullDownAction",
+            @"notifyIslandExcludedApps", @"notifyIslandMiniPortraitApps",
+            @"notifyIslandMiniLandscapeApps", @"notifyIslandSizePreset",
+            @"notifyIslandSchemeCurrent", @"notifyIslandScheme1",
+            @"notifyIslandScheme2", @"notifyIslandScheme3"]];
+        for (NSString *key in keys) diNIWritePref(nil, key);
+        postReload();
+        __typeof(self) strongSelf = weakSelf;
+        [strongSelf reloadSpecifiers];
+        [strongSelf diNIRefreshPreview];
+    }]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+@end
+
+@implementation DINotifyPortraitPage
+- (NSArray *)buildSpecifiers {
+    NSMutableArray *specs = [NSMutableArray array];
+    [specs addObject:[self groupSpec:@"竖屏"
+        footer:@"通知常驻开启时，显示时长结束后收成副岛小胶囊，点按展开、上滑关闭。副岛提醒名单中的应用在前台（或通知来自名单应用）时，通知直接进小胶囊不弹大岛。"]];
+    [specs addObject:[self switchSpec:@"竖屏通知" key:@"notifyIslandPortraitOn" def:@YES]];
+    [specs addObject:[self switchSpec:@"通知常驻（副岛）" key:@"notifyIslandPortraitPersistent" def:@YES]];
+    [specs addObject:[self diNIAppListSpec:@"副岛提醒名单"
+                                    detail:[DINotifyMiniPortraitAppsPage class]
+                                       key:@"notifyIslandMiniPortraitApps"]];
+    return specs;
+}
+@end
+
+@implementation DINotifyLandscapePage
+- (NSArray *)buildSpecifiers {
+    NSMutableArray *specs = [NSMutableArray array];
+    [specs addObject:[self groupSpec:@"横屏"
+        footer:@"横屏外观与竖屏共用同一套。通知常驻开启时，显示时长结束后收成副岛小胶囊，点按展开、上滑关闭。"]];
+    [specs addObject:[self switchSpec:@"横屏通知" key:@"notifyIslandLandscapeOn" def:@YES]];
+    [specs addObject:[self switchSpec:@"通知常驻（副岛）" key:@"notifyIslandLandscapePersistent" def:@NO]];
+    [specs addObject:[self diNIAppListSpec:@"副岛提醒名单"
+                                    detail:[DINotifyMiniLandscapeAppsPage class]
+                                       key:@"notifyIslandMiniLandscapeApps"]];
+    return specs;
+}
+@end
+
+@implementation DINotifyAvatarTextPage
+- (NSArray *)buildSpecifiers {
+    NSMutableArray *specs = [NSMutableArray array];
+    [specs addObject:[self groupSpec:@"头像" footer:nil]];
+    [specs addObject:[self switchSpec:@"显示 App 图标" key:@"notifyIslandShowIcon" def:@YES]];
+    [specs addObject:[self numSlider:@"头像大小" key:@"notifyIslandAvatarSize" def:44 mn:24 mx:48]];
+    [specs addObject:[self switchSpec:@"圆形头像" key:@"notifyIslandAvatarCircular" def:@NO]];
+    [specs addObject:[self switchSpec:@"应用角标" key:@"notifyIslandShowBadge" def:@YES]];
+    [specs addObject:[self groupSpec:@"标题" footer:nil]];
+    [specs addObject:[self diNIColorSpec:@"标题颜色" key:@"notifyIslandTitleColorHex" def:@"FFFFFF"]];
+    [specs addObject:[self numSlider:@"标题字号" key:@"notifyIslandTitleFontSize" def:15 mn:10 mx:24]];
+    [specs addObject:[self numSlider:@"标题行数" key:@"notifyIslandTitleLines" def:1 mn:1 mx:2]];
+    [specs addObject:[self groupSpec:@"正文"
+        footer:@"正文单行且超长时按滚动速度横向滚动；多行时换行显示（多行需要足够高度）。"]];
+    [specs addObject:[self switchSpec:@"显示通知正文" key:@"notifyIslandShowBody" def:@YES]];
+    [specs addObject:[self diNIColorSpec:@"正文颜色" key:@"notifyIslandBodyColorHex" def:@"D9D9D9"]];
+    [specs addObject:[self numSlider:@"正文字号" key:@"notifyIslandBodyFontSize" def:14 mn:10 mx:24]];
+    [specs addObject:[self numSlider:@"滚动速度" key:@"notifyIslandScrollSpeed" def:40 mn:10 mx:120]];
+    [specs addObject:[self numSlider:@"正文行数" key:@"notifyIslandBodyLines" def:2 mn:1 mx:3]];
+    [specs addObject:[self groupSpec:@"时间"
+        footer:@"显示时间开启时，确切时间关=相对时间（现在/分钟前），开=确切时刻（HH:mm）。"]];
+    [specs addObject:[self switchSpec:@"显示时间" key:@"notifyIslandShowTime" def:@YES]];
+    [specs addObject:[self switchSpec:@"确切时间" key:@"notifyIslandExactTime" def:@NO]];
+    [specs addObject:[self numSlider:@"时间字号" key:@"notifyIslandTimeFontSize" def:11 mn:10 mx:24]];
+    [specs addObject:[self diNIColorSpec:@"时间颜色" key:@"notifyIslandTimeColorHex" def:@"ABABAB"]];
+    return specs;
+}
+@end
+
+@implementation DINotifyTextPositionPage
+- (NSArray *)buildSpecifiers {
+    NSMutableArray *specs = [NSMutableArray array];
+    [specs addObject:[self groupSpec:@"标题位置"
+        footer:@"X/Y 微调滑杆（拖拽吸附简化为滑杆+复位），预览卡即时跟随。"]];
+    [specs addObject:[self numSlider:@"标题 X 轴" key:@"notifyIslandTitleAdjX" def:0 mn:-60 mx:60]];
+    [specs addObject:[self numSlider:@"标题 Y 轴" key:@"notifyIslandTitleAdjY" def:0 mn:-40 mx:40]];
+    [specs addObject:[self groupSpec:@"正文位置" footer:nil]];
+    [specs addObject:[self numSlider:@"正文 X 轴" key:@"notifyIslandBodyAdjX" def:0 mn:-60 mx:60]];
+    [specs addObject:[self numSlider:@"正文 Y 轴" key:@"notifyIslandBodyAdjY" def:0 mn:-40 mx:40]];
+    [specs addObject:[self groupSpec:@"时间位置" footer:nil]];
+    [specs addObject:[self numSlider:@"时间 X 轴" key:@"notifyIslandTimeAdjX" def:0 mn:-60 mx:60]];
+    [specs addObject:[self numSlider:@"时间 Y 轴" key:@"notifyIslandTimeAdjY" def:0 mn:-40 mx:40]];
+    [specs addObject:[self groupSpec:nil footer:nil]];
+    [specs addObject:[self buttonSpec:@"复位全部文字位置" action:@selector(diNIResetPositions:)]];
+    return specs;
+}
+- (void)diNIResetPositions:(PSSpecifier *)sp {
+    for (NSString *key in @[@"notifyIslandTitleAdjX", @"notifyIslandTitleAdjY",
+                            @"notifyIslandBodyAdjX", @"notifyIslandBodyAdjY",
+                            @"notifyIslandTimeAdjX", @"notifyIslandTimeAdjY"])
+        diNIWritePref(@0, key);
+    postReload();
+    [self reloadSpecifiers];
+    [self diNIRefreshPreview];
+}
+@end
+
+@implementation DINotifyBorderPage
+- (NSArray *)buildSpecifiers {
+    NSMutableArray *specs = [NSMutableArray array];
+    [specs addObject:[self groupSpec:@"内外圈与阴影"
+        footer:@"作用于通知岛卡片；跟随软件取通知来源 App 图标主色。"]];
+    [specs addObject:[self linkSpec:@"外圈设置" detail:[DINotifyOuterPage class]]];
+    [specs addObject:[self linkSpec:@"内圈设置" detail:[DINotifyInnerPage class]]];
+    [specs addObject:[self linkSpec:@"阴影设置" detail:[DINotifyShadowPage class]]];
+    return specs;
+}
+@end
+
+@implementation DINotifyOuterPage
+- (NSArray *)buildSpecifiers {
+    NSMutableArray *specs = [NSMutableArray array];
+    [specs addObject:[self groupSpec:@"外圈" footer:@"宽度 0 表示保留细线粗细。"]];
+    [specs addObject:[self switchSpec:@"显示外圈" key:@"notifyIslandOuterOn" def:@NO]];
+    [specs addObject:[self numSliderD:@"外圈宽度" key:@"notifyIslandOuterWidth" def:2 mn:0 mx:6]];
+    [specs addObject:[self switchSpec:@"跟随软件" key:@"notifyIslandOuterFollowApp" def:@YES]];
+    [specs addObject:[self diNIColorSpec:@"自定义颜色" key:@"notifyIslandOuterColorHex" def:@"0A84FF"]];
+    return specs;
+}
+@end
+
+@implementation DINotifyInnerPage
+- (NSArray *)buildSpecifiers {
+    NSMutableArray *specs = [NSMutableArray array];
+    [specs addObject:[self groupSpec:@"内圈" footer:nil]];
+    [specs addObject:[self switchSpec:@"显示内圈" key:@"notifyIslandInnerOn" def:@NO]];
+    [specs addObject:[self numSliderD:@"内圈宽度" key:@"notifyIslandInnerWidth" def:1.5 mn:0.5 mx:6]];
+    [specs addObject:[self switchSpec:@"跟随软件" key:@"notifyIslandInnerFollowApp" def:@YES]];
+    [specs addObject:[self diNIColorSpec:@"自定义颜色" key:@"notifyIslandInnerColorHex" def:@"FFFFFF"]];
+    return specs;
+}
+@end
+
+@implementation DINotifyShadowPage
+- (NSArray *)buildSpecifiers {
+    NSMutableArray *specs = [NSMutableArray array];
+    [specs addObject:[self groupSpec:@"阴影" footer:nil]];
+    [specs addObject:[self switchSpec:@"显示阴影" key:@"notifyIslandShadowOn" def:@YES]];
+    [specs addObject:[self diNIColorSpec:@"阴影颜色" key:@"notifyIslandShadowColorHex" def:@"000000"]];
+    [specs addObject:[self numSliderD:@"不透明度" key:@"notifyIslandShadowOpacity" def:0.35 mn:0 mx:1]];
+    [specs addObject:[self numSliderD:@"模糊半径" key:@"notifyIslandShadowRadius" def:18 mn:0 mx:20]];
+    [specs addObject:[self numSliderD:@"X 偏移" key:@"notifyIslandShadowX" def:0 mn:-12 mx:12]];
+    [specs addObject:[self numSliderD:@"Y 偏移" key:@"notifyIslandShadowY" def:6 mn:-12 mx:12]];
+    return specs;
+}
+@end
+
+@implementation DINotifyGesturePage
+- (NSArray *)buildSpecifiers {
+    NSMutableArray *specs = [NSMutableArray array];
+    NSArray<NSString *> *names = @[@"打开应用", @"回复消息", @"无操作"];
+    [self diNIAddChoiceGroup:specs title:@"点击" key:@"notifyIslandTapAction"
+                         def:0 names:names footer:nil];
+    [self diNIAddChoiceGroup:specs title:@"长按" key:@"notifyIslandLongPressAction"
+                         def:1 names:names
+                      footer:@"回复走通知的原生回复动作，找不到时展开系统 LongLook 回复界面。"];
+    [self diNIAddChoiceGroup:specs title:@"下拉" key:@"notifyIslandPullDownAction"
+                         def:2 names:names
+                      footer:@"上滑固定收起，不可改。分屏动作依赖第三方插件，本版未做。"];
+    return specs;
+}
+@end
+
+@implementation DINotifyAppListPage {
+    UISearchBar *_diNISearchBar;
+    NSString *_diNIQuery;
+}
+- (BOOL)diNIWantsPreview { return NO; }
+- (NSString *)diNIAppListKey { return @"notifyIslandExcludedApps"; }
+- (NSString *)diNIAppListFooter { return nil; }
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    if (!_diNISearchBar) {
+        _diNISearchBar = [[UISearchBar alloc]
+            initWithFrame:CGRectMake(0, 0, self.table.bounds.size.width, 52.0)];
+        _diNISearchBar.placeholder = @"搜索应用";
+        _diNISearchBar.delegate = self;
+        _diNISearchBar.searchBarStyle = UISearchBarStyleMinimal;
+        _diNISearchBar.autocorrectionType = UITextAutocorrectionTypeNo;
+        _diNISearchBar.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        _diNISearchBar.returnKeyType = UIReturnKeySearch;
+    }
+    self.table.tableHeaderView = _diNISearchBar;
+    self.table.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+}
+- (void)viewWillLayoutSubviews {
+    [super viewWillLayoutSubviews];
+    if (!_diNISearchBar) return;
+    if (self.table.tableHeaderView != _diNISearchBar)
+        self.table.tableHeaderView = _diNISearchBar;
+    CGRect f = _diNISearchBar.frame;
+    f.size.width = self.table.bounds.size.width;
+    f.size.height = 52.0;
+    _diNISearchBar.frame = f;
+}
+- (void)searchBar:(UISearchBar *)searchBar textDidChange:(NSString *)searchText {
+    _diNIQuery = [searchText copy];
+    _specifiers = [[self buildSpecifiers] mutableCopy];
+    [self reloadSpecifiers];
+}
+- (void)searchBarSearchButtonClicked:(UISearchBar *)searchBar {
+    [searchBar resignFirstResponder];
+}
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    [self.view endEditing:YES];
+    PSSpecifier *sp = [self specifierAtIndexPath:indexPath];
+    if (!sp) return;
+    SEL act = sp.buttonAction;
+    id tgt = sp.target;
+    if (act && tgt) ((void (*)(id, SEL, id))objc_msgSend)(tgt, act, sp);
+}
+- (NSArray *)buildSpecifiers {
+    NSMutableArray *specs = [NSMutableArray array];
+    NSString *key = [self diNIAppListKey];
+    NSArray<NSString *> *selected = diNIReadApps(key);
+    [specs addObject:[self groupSpec:nil footer:[self diNIAppListFooter]]];
+    if (selected.count)
+        [specs addObject:[self buttonSpec:@"清空名单" action:@selector(diNIClearApps:)]];
+    NSSet *sel = [NSSet setWithArray:selected];
+    NSString *q = [_diNIQuery stringByTrimmingCharactersInSet:
+                   [NSCharacterSet whitespaceCharacterSet]];
+    NSUInteger shown = 0;
+    for (NSDictionary *a in diNIAllApps()) {
+        NSString *name = a[@"name"], *bid = a[@"bid"];
+        if (q.length) {
+            BOOL hit = [name rangeOfString:q options:NSCaseInsensitiveSearch].location != NSNotFound
+                    || [bid rangeOfString:q options:NSCaseInsensitiveSearch].location != NSNotFound;
+            if (!hit) continue;
+        }
+        PSSpecifier *sp = [PSSpecifier preferenceSpecifierNamed:name target:self
+            set:NULL get:NULL detail:nil cell:PSButtonCell edit:nil];
+        [sp setButtonAction:@selector(diNIToggleApp:)];
+        [sp setProperty:bid forKey:@"diwBid"];
+        [sp setProperty:@([sel containsObject:bid]) forKey:@"diwSelected"];
+        UIImage *icon = diwAppIcon(bid);
+        if (icon) [sp setProperty:icon forKey:@"diwIcon"];
+        [sp setProperty:NSClassFromString(@"DIWAppCell") forKey:@"cellClass"];
+        [specs addObject:sp];
+        shown++;
+    }
+    if (!shown)
+        [specs addObject:[self groupSpec:(q.length ? @"没有匹配的应用" : @"没有检测到应用")
+                                  footer:nil]];
+    return specs;
+}
+- (void)diNIToggleApp:(PSSpecifier *)sp {
+    NSString *bid = [sp propertyForKey:@"diwBid"];
+    if (!bid.length) return;
+    NSString *key = [self diNIAppListKey];
+    BOOL was = [[sp propertyForKey:@"diwSelected"] boolValue];
+    NSMutableArray *cur = [diNIReadApps(key) mutableCopy];
+    if (was) [cur removeObject:bid];
+    else if (![cur containsObject:bid]) [cur addObject:bid];
+    diNIWritePref(cur, key);
+    postReload();
+    [sp setProperty:@(!was) forKey:@"diwSelected"];
+    [self reloadSpecifier:sp animated:NO];
+}
+- (void)diNIClearApps:(PSSpecifier *)sp {
+    diNIWritePref(@[], [self diNIAppListKey]);
+    postReload();
+    [self reloadSpecifiers];
+}
+@end
+
+@implementation DINotifyExcludedAppsPage
+- (NSString *)diNIAppListKey { return @"notifyIslandExcludedApps"; }
+- (NSString *)diNIAppListFooter {
+    return @"勾选的应用发来的通知不上岛，按系统横幅显示。";
+}
+@end
+
+@implementation DINotifyMiniPortraitAppsPage
+- (NSString *)diNIAppListKey { return @"notifyIslandMiniPortraitApps"; }
+- (NSString *)diNIAppListFooter {
+    return @"勾选应用在前台时收到的通知直接显示在副岛小胶囊，不弹大岛，避免打扰操作。";
+}
+@end
+
+@implementation DINotifyMiniLandscapeAppsPage
+- (NSString *)diNIAppListKey { return @"notifyIslandMiniLandscapeApps"; }
+- (NSString *)diNIAppListFooter {
+    return @"勾选应用在前台时收到的通知直接显示在副岛小胶囊，不弹大岛（横屏游戏时尤其有用）。";
 }
 @end
 
@@ -6225,8 +7094,11 @@ static UIWindow *gColorIslandWin = nil;
     if ([key isEqualToString:@"IslandBeatScale"]) return 0.1;
     /* 计数类给 1，避免出现 30.5 根频谱条 */
     if ([key containsString:@"Count"] || [key isEqualToString:@"AlbumBarsCount"]) return 1.0;
-    /* 3.6.0: 灵动上岛显示时长按整秒调 */
-    if ([key isEqualToString:@"notifyIslandDuration"]) return 1.0;
+    /* 3.6.1: 灵动上岛 —— 整数键步进1, 小数键(圈宽/阴影)按 diStepForKeyOverride */
+    if ([key hasPrefix:@"notifyIsland"]) {
+        double ov = diStepForKeyOverride(key);
+        return ov > 0.0 ? ov : 1.0;
+    }
     return 0.5;
 }
 - (id)readSmallAnimName:(PSSpecifier *)sp { return [self folderNameForKey:@"smallAnimFolder"]; }
