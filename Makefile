@@ -4,7 +4,7 @@ ARCHS = arm64 arm64e
 include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = DriftIsland DIWidgetHide DIAudio DIMasterGate
-DriftIsland_FILES = Tweak.mm DIAlbumMask.mm DIRecordingFrames364.mm DIWaveColor370.mm particles/ParticleEffect.mm
+DriftIsland_FILES = Tweak.mm DIAlbumMask.mm DIRecordingFrames364.mm DIWaveColor370.mm DINotifyIsland.mm particles/ParticleEffect.mm
 DriftIsland_CFLAGS = -fobjc-arc -std=c++17 -I$(THEOS_PROJECT_DIR)/particles
 
 DriftIsland_FRAMEWORKS = UIKit Foundation AVFoundation CoreMedia CoreFoundation MediaPlayer QuartzCore ImageIO

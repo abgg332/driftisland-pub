@@ -979,6 +979,8 @@ static UIFont *DI3DTitleFont(CGFloat size) {
 @interface DILockScreenPage : DIMiniBaseController @end
 /* 2.6.29: 文字颜色页(原"文字样式"组的内容, 整体搬进来, 键值零改动) */
 @interface DITextStylePage : DIMiniBaseController @end
+/* 3.6.0: 灵动上岛 —— 所有通知上灵动岛显示(入口在录屏轨迹之后) */
+@interface DINotifyIslandPage : DIMiniBaseController @end
 /* 2.8.12: 歌词岛合并页回归(2.8.4/2.8.5 下架后恢复) ——
    上半=左侧专辑帧率, 下半=右侧音频帧率, 下面=专辑遮罩设置(2.2.24 原版形态) */
 @interface DILyricsIslandSettings : DIMiniBaseController <UIColorPickerViewControllerDelegate> @end
@@ -1069,7 +1071,7 @@ static UIFont *DI3DTitleFont(CGFloat size) {
 - (PSSpecifier *)linkSpec:(NSString *)name detail:(Class)cls;
 - (PSSpecifier *)pageSpec:(NSString *)name cls:(Class)cls;   /* 3.1.88: 灵动背景入口 */
 - (void)diOpenPage:(PSSpecifier *)spec;
-/* 3.4: 灵动上岛(通知特效) —— 内嵌原版 bundle, load 后 push 原控制器 */
+/* 3.4: 灵动通知(通知特效) —— 内嵌原版 bundle, load 后 push 原控制器 */
 - (BOOL)diLoadNotifyFXBundle;
 - (PSSpecifier *)notifyFXSpec:(NSString *)name;
 /* 3.2.29: 全局开关 —— 内嵌骚强开关原版设置页 bundle, load 后 push 原控制器(完整界面) */
@@ -1881,7 +1883,7 @@ static void diWriteColors(NSArray<NSString *> *colors) {
         DI_ADD([self groupSpec:@"附加功能" footer:nil]);
         /* 3.2.53: 功能入口按下述顺序重排(功能本身/子页/键值均未改动):
            灵动背景 → 灵动通知 → 锁屏通知 → 专辑遮罩 → 频谱颜色 → 文字颜色 →
-           原生播放 → 控制中心 → 全局开关 → 全局水印 → 组件隐藏 → 录屏功能 → 录屏轨迹 */
+           原生播放 → 控制中心 → 全局开关 → 全局水印 → 组件隐藏 → 录屏功能 → 录屏轨迹 → 灵动上岛 */
         DI_ADD([self pageSpec:@"灵动背景" cls:[DILingdongBackgroundPage class]]);   /* 3.1.88: DIPrefsController 子类走手动 push, 避免 linkSpec 自动实例化闪退 */
         DI_ADD([self notifyFXSpec:@"灵动通知"]);   /* 3.4: 通知特效 —— 内嵌原版 bundle, 气泡/倒计时/火焰/写轮眼 */
         DI_ADD([self linkSpec:@"锁屏通知" detail:[DILockScreenPage class]]);
@@ -1906,6 +1908,8 @@ static void diWriteColors(NSArray<NSString *> *colors) {
         DI_ADD([self linkSpec:@"录屏功能" detail:[DIRecordEyeXPage class]]);
         /* 3.2.48: 删除原「歌词位置」独立入口 —— 其功能已整段搬到「专辑遮罩」页下面 */
         DI_ADD([self linkSpec:@"录屏轨迹" detail:[DIRecordingTrailEmbeddedPage314 class]]);
+        /* 3.6.0: 灵动上岛(所有通知上灵动岛) */
+        DI_ADD([self linkSpec:@"灵动上岛" detail:[DINotifyIslandPage class]]);
 
         DI_ADD([self groupSpec:@"工具" footer:@"视频素材目录: /var/mobile/灵动岛\n频谱帧率素材目录: /var/mobile/灵动岛/帧率素材"]);
         DI_ADD([self buttonSpec:@"跳转素材目录" action:@selector(openMaterialDir)]);
@@ -1967,15 +1971,15 @@ static NSDictionary *diHomeRowIconInfo(NSString *name) {
            title/icon/color 三者下标仍一一对应 */
         titles = @[@"总开关", @"灵动背景", @"灵动通知", @"锁屏通知", @"专辑遮罩",
                    @"频谱颜色", @"文字颜色", @"原生播放", @"控制中心", @"全局开关",
-                   @"全局水印", @"原生键盘", @"微信键盘", @"组件隐藏", @"录屏功能", @"录屏轨迹", @"跳转素材目录", @"跳转帧率目录", @"日志开关"];
+                   @"全局水印", @"原生键盘", @"微信键盘", @"组件隐藏", @"录屏功能", @"录屏轨迹", @"灵动上岛", @"跳转素材目录", @"跳转帧率目录", @"日志开关"];
         icons  = @[@"power", @"sparkles", @"bell.badge.fill", @"bell.fill", @"music.note",
                    @"waveform", @"textformat", @"play.circle.fill", @"switch.2", @"switch.2",
-                   @"photo.on.rectangle", @"keyboard", @"keyboard", @"square.grid.2x2", @"record.circle", @"scribble.variable", @"folder.fill",
+                   @"photo.on.rectangle", @"keyboard", @"keyboard", @"square.grid.2x2", @"record.circle", @"scribble.variable", @"sparkles.rectangle.stack", @"folder.fill",
                    @"folder.badge.gearshape", @"doc.text.fill"];
         colors = @[[UIColor systemBlueColor], [UIColor systemBlueColor], [UIColor systemPinkColor], [UIColor systemPinkColor],
                    [UIColor systemPurpleColor], [UIColor systemOrangeColor], [UIColor systemIndigoColor],
                    [UIColor systemPurpleColor], [UIColor systemBlueColor], [UIColor systemYellowColor],
-                   [UIColor systemCyanColor], [UIColor systemIndigoColor], [UIColor systemGreenColor], [UIColor systemPinkColor], [UIColor systemGreenColor], [UIColor systemOrangeColor],
+                   [UIColor systemCyanColor], [UIColor systemIndigoColor], [UIColor systemGreenColor], [UIColor systemPinkColor], [UIColor systemGreenColor], [UIColor systemOrangeColor], [UIColor systemMintColor],
                    [UIColor systemGreenColor], [UIColor systemOrangeColor], [UIColor systemTealColor]];
     });
     if (![name isKindOfClass:NSString.class]) return nil;
@@ -2902,6 +2906,34 @@ static NSCache *diThumbCache(void) {
 - (void)diPreviewTapped:(PSSpecifier *)spec {
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
         CFSTR("com.abgg332.driftisland.preview"), NULL, NULL, true);
+}
+@end
+
+/* ===== 3.6.0: 灵动上岛设置页 =====
+   所有通知先在灵动岛展开显示, 点按打开对应 App, 上滑收起。
+   键: notifyIslandOn / notifyIslandDuration / notifyIslandShowIcon /
+       notifyIslandShowBody / notifyIslandHideBanner
+   (与主页总开关 enabled 做 AND; 背景走 DIMiniBaseController 的系统动态色) */
+@implementation DINotifyIslandPage
+- (NSArray *)buildSpecifiers {
+    NSMutableArray *specs = [NSMutableArray array];
+    [specs addObject:[self groupSpec:@"灵动上岛"
+        footer:@"开启后，新通知会先在灵动岛展开显示；点按通知打开对应 App，上滑或点 ✕ 收起。多条通知连续到达时直接替换并显示计数。锁屏与勿扰时不触发，仍按系统方式显示。需同时开启主页总开关。"]];
+    [specs addObject:[self switchSpec:@"启用灵动上岛" key:@"notifyIslandOn" def:@NO]];
+    [specs addObject:[self numSlider:@"显示时长（秒）" key:@"notifyIslandDuration" def:4 mn:1 mx:10]];
+    [specs addObject:[self switchSpec:@"显示 App 图标" key:@"notifyIslandShowIcon" def:@YES]];
+    [specs addObject:[self switchSpec:@"显示通知正文" key:@"notifyIslandShowBody" def:@YES]];
+    [specs addObject:[self switchSpec:@"隐藏系统横幅" key:@"notifyIslandHideBanner" def:@YES]];
+    [specs addObject:[self groupSpec:nil
+        footer:@"预览会用一条示例通知演示上岛效果（按上面的时长/图标/正文设置），不影响真实通知。"]];
+    [specs addObject:[self buttonSpec:@"预览一条" action:@selector(diNotifyIslandPreview:)]];
+    return specs;
+}
+/* 预览: Darwin 通知让 SpringBoard 用假数据演示上岛(照文字颜色页预览的模式) */
+- (void)diNotifyIslandPreview:(PSSpecifier *)spec {
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+        CFSTR("com.abgg332.driftisland.notifyisland.preview"), NULL, NULL, true);
 }
 @end
 
@@ -5017,7 +5049,7 @@ static void diOpenHomeBarPickWindow(void) {
     @try {
         NSString *cn = [spec propertyForKey:@"diPageCls"];
         Class cls = cn.length ? NSClassFromString(cn) : Nil;
-        /* 3.4: 灵动上岛走内嵌原版 bundle —— 类在外部 bundle 里, 先 load 再找 */
+        /* 3.4: 灵动通知走内嵌原版 bundle —— 类在外部 bundle 里, 先 load 再找 */
         if (!cls && [cn isEqualToString:@"o2DynamicRootListController"]) {
             if ([self diLoadNotifyFXBundle]) cls = NSClassFromString(cn);
         }
@@ -5073,16 +5105,10 @@ static void diOpenHomeBarPickWindow(void) {
         /* 3.6.0: 全局开关页浅色背景/标题/删语言按钮在 push 后直接调用,
            不再 swizzle 原控制器的 viewDidLoad/viewWillAppear (3.2.30 闪退修复)。 */
         if ([cn isEqualToString:@"SaoqiangSwitchArtRootListController"]) {
+            /* 3.5.17: 背景适配已改为 installIfNeeded 里的同步 swizzle
+               (viewDidLoad/viewWillAppear 内完成, 第一帧即正确),
+               删除旧的 0.08/0.25/0.6/1.2s 延迟兜底 —— 那正是横跳/重影来源。 */
             [DISaoqiangPatch applyAppearance:vc];
-            /* 页面内容可能在完全布局后才生成, 多点延迟兜底浅色化 */
-            NSArray<NSNumber *> *diDelays = @[@0.08, @0.25, @0.6, @1.2];
-            for (NSNumber *dn in diDelays) {
-                double d = dn.doubleValue;
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(d * NSEC_PER_SEC)),
-                               dispatch_get_main_queue(), ^{
-                    [DISaoqiangPatch applyAppearance:vc];
-                });
-            }
         }
     } @catch (NSException *e) {
         diStep(@"点进页异常: %@ — %@\n%@", e.name, e.reason, e.callStackSymbols);
@@ -5090,7 +5116,7 @@ static void diOpenHomeBarPickWindow(void) {
     }
 }
 
-/* ===== 3.4: 灵动上岛(通知特效) —— 内嵌原版 xc.lzsxcl.dynamic =====
+/* ===== 3.4: 灵动通知(通知特效) —— 内嵌原版 xc.lzsxcl.dynamic =====
    用户上传的是作者编译好的二进制 tweak(非源码)。为 100% 保真生效逻辑与设置项:
    - 特效 dylib 由 after-stage 直接装入 DynamicLibraries 注入 SpringBoard, 读它自己的
      偏好域 xc.lzsxcl.dynamic.prefs, hook 逻辑原封不动。
@@ -5415,7 +5441,7 @@ static void diInstallWatermarkAuthorFilter(void) {
 - (NSArray *)diGridItems {
     /* 3.2.53: 按用户指定顺序重排(功能/图标/配色均原样跟着各自功能走):
        灵动背景 → 灵动通知 → 锁屏通知 → 专辑遮罩 → 频谱颜色 → 文字颜色 →
-       原生播放 → 控制中心 → 全局开关 → 全局水印 → 原生键盘 → 组件隐藏 → 录屏功能 → 录屏轨迹 */
+       原生播放 → 控制中心 → 全局开关 → 全局水印 → 原生键盘 → 组件隐藏 → 录屏功能 → 录屏轨迹 → 灵动上岛 */
     NSArray *raw = @[
         @{@"title":@"灵动背景",   @"icon":@"sparkles",          @"kind":@"page", @"value":@"DILingdongBackgroundPage",        @"color":[UIColor systemBlueColor]},
         @{@"title":@"灵动通知",   @"icon":@"bell.badge.fill",    @"kind":@"page", @"value":@"o2DynamicRootListController",      @"color":[UIColor systemIndigoColor]},
@@ -5432,6 +5458,7 @@ static void diInstallWatermarkAuthorFilter(void) {
         @{@"title":@"组件隐藏",   @"icon":@"square.grid.2x2",   @"kind":@"page", @"value":@"DIWidgetHidePage",                 @"color":[UIColor systemPinkColor]},
         @{@"title":@"录屏功能",   @"icon":@"record.circle",     @"kind":@"page", @"value":@"DIRecordEyeXPage",                 @"color":[UIColor systemTealColor]},
         @{@"title":@"录屏轨迹",   @"icon":@"scribble.variable", @"kind":@"page", @"value":@"DIRecordingTrailEmbeddedPage314",  @"color":[UIColor systemGreenColor]},
+        @{@"title":@"灵动上岛",   @"icon":@"sparkles.rectangle.stack", @"kind":@"page", @"value":@"DINotifyIslandPage",          @"color":[UIColor systemMintColor]},
     ];
     return raw;
 }
@@ -6198,6 +6225,8 @@ static UIWindow *gColorIslandWin = nil;
     if ([key isEqualToString:@"IslandBeatScale"]) return 0.1;
     /* 计数类给 1，避免出现 30.5 根频谱条 */
     if ([key containsString:@"Count"] || [key isEqualToString:@"AlbumBarsCount"]) return 1.0;
+    /* 3.6.0: 灵动上岛显示时长按整秒调 */
+    if ([key isEqualToString:@"notifyIslandDuration"]) return 1.0;
     return 0.5;
 }
 - (id)readSmallAnimName:(PSSpecifier *)sp { return [self folderNameForKey:@"smallAnimFolder"]; }
