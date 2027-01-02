@@ -3,20 +3,29 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 
-/* 3.5.11 — 在 3.5.1 (0.5.26 合并版作者原版设置页) 基础上做最小化外观定制:
+/* 3.5.12 — 在 3.5.1 (0.5.26 合并版作者原版设置页) 基础上做最小化外观定制:
    - 标题「骚强动态开关」→「全局开关」 (bundle 二进制里已改, 这里兜底)
    - 删除右上角「语言」按钮 (划线文案已在打包阶段裁剪, 这里阻止按钮重建)
    - 界面改为浅色模式背景 (0xF4F4F8 页面 / 白色卡片 / 0xEEF1FF 按钮 / 深色文字)
-   - 3.5.10: 顶上黑块来自窗口层深色覆盖视图, 进入本页仅「隐藏」它, 离开恢复
-   - 3.5.11: 隐藏后露出的导航栏底部分隔线(hairline)去掉; 顶部「全局开关」标题
-     文字改为黑色。全部改动逐项记录, 离开本页完整还原, 不修改共享导航栏
-     appearance / barTintColor / shadowImage, 保证其他页面完全不受影响。 */
+   - 3.5.10: 顶上黑块来自窗口层深色覆盖视图, 进入本页时隐藏它
+   - 3.5.11: 去掉导航栏底部分隔线(hairline), 顶部「全局开关」标题改黑色
+   - 3.5.12: 作者会在本页停留期间异步把深色顶栏重新显示回来(视频里 1~2 秒后
+     又变黑), 固定次数延迟兜底会失守。改为:
+       1) 对识别到的顶部深色层「既隐藏又改浅色并关掉渐变」双保险, 即使作者
+          把它 setHidden:NO 也不会再变黑;
+       2) 本页停留期间 0.12s 巡检一次, 只做增量修正, 重建出来的新深色层也会
+          被立刻压住;
+       3) 只在 viewDidDisappear(转场结束后)统一还原, 避免转场瞬间闪黑;
+       4) 所有改动按对象去重记录, 仅作用于本页涉及的具体视图, 不改共享
+          appearance / barTintColor / overrideUserInterfaceStyle。 */
 
 static BOOL diQInstalled = NO;
-static IMP diQOrigViewWillDisappear = NULL;
-static IMP diQSuperViewWillDisappear = NULL;
-static NSString *const diQRestoreKey = @"di_sq_page_restore_records";
+static IMP diQOrigViewDidDisappear = NULL;
+static IMP diQSuperViewDidDisappear = NULL;
+static NSString *const diQRestoreKey = @"di_sq_page_restore_map";
 static NSString *const diQHiddenKey = @"di_sq_hidden_top_views";   /* 3.5.10 兼容 */
+static NSTimer *diQGuardTimer = nil;
+static __weak UIViewController *diQGuardVC = nil;
 
 static UIColor *diQHex(unsigned int hex) {
     return [UIColor colorWithRed:((hex >> 16) & 255) / 255.0
@@ -64,23 +73,55 @@ static void diQLog(NSString *fmt, ...) {
     } @catch (NSException *e) { }
 }
 
-/* 记录一条「离开本页时还原」的操作, 全程只作用于本页涉及的具体视图对象 */
-static void diQRecord(id vcObj, NSDictionary *rec) {
+/* 按 key 去重记录, 首次记录保留最初状态, 离开页面时精确还原 */
+static void diQRecord(id vcObj, NSString *key, NSDictionary *rec) {
     @try {
-        NSMutableArray *list = objc_getAssociatedObject(vcObj, (__bridge const void *)diQRestoreKey);
-        if (!list) {
-            list = [NSMutableArray array];
-            objc_setAssociatedObject(vcObj, (__bridge const void *)diQRestoreKey, list,
+        NSMutableDictionary *map = objc_getAssociatedObject(vcObj, (__bridge const void *)diQRestoreKey);
+        if (!map) {
+            map = [NSMutableDictionary dictionary];
+            objc_setAssociatedObject(vcObj, (__bridge const void *)diQRestoreKey, map,
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        [list addObject:rec];
+        if (!map[key]) map[key] = rec;
     } @catch (NSException *e) { }
 }
 
 static void diQRecordHidden(id vcObj, UIView *v) {
     if (!v || v.hidden) return;
     v.hidden = YES;
-    diQRecord(vcObj, @{@"kind": @"hidden", @"view": v});
+    diQRecord(vcObj, [NSString stringWithFormat:@"hidden:%p", v],
+              @{@"kind": @"hidden", @"view": v});
+}
+
+/* 3.5.12: 顶部深色覆盖层双保险 —— 隐藏 + 改浅背景 + 关渐变。
+   即使作者随后 setHidden:NO 或重新 bringSubviewToFront, 也只会显示浅色。 */
+static void diQRecordTopOverlay(id vcObj, UIView *v, NSString *cn) {
+    if (!v) return;
+    UIColor *origBG = v.backgroundColor;
+    BOOL origHidden = v.hidden;
+    NSMutableArray<CALayer *> *visibleGrads = [NSMutableArray array];
+    @try {
+        for (CALayer *ly in v.layer.sublayers) {
+            if ([ly isKindOfClass:[CAGradientLayer class]] && !ly.hidden) {
+                [visibleGrads addObject:ly];
+            }
+        }
+    } @catch (NSException *e) { }
+
+    CGFloat lum = 0, alpha = 1;
+    BOOL alreadyLight = diQComponents(origBG, &lum, &alpha) && alpha > 0.5 && lum > 0.85;
+    if (origHidden && alreadyLight && visibleGrads.count == 0) return;
+
+    diQRecord(vcObj, [NSString stringWithFormat:@"overlay:%p", v],
+              @{@"kind": @"overlay", @"view": v,
+                @"hidden": @(origHidden),
+                @"color": origBG ?: [NSNull null],
+                @"grads": visibleGrads});
+    if (visibleGrads.count) diQHideGradientLayers(v);
+    if (!alreadyLight) v.backgroundColor = diQHex(0xF4F4F8);
+    v.hidden = YES;
+    diQLog(@"压制顶部深色层 %@ -> 隐藏+浅色, 原hidden=%d grads=%lu",
+           cn, origHidden, (unsigned long)visibleGrads.count);
 }
 
 static void diQRecordBackground(id vcObj, UIView *v, UIColor *newColor) {
@@ -97,8 +138,25 @@ static void diQRecordBackground(id vcObj, UIView *v, UIColor *newColor) {
         }
     } @catch (NSException *e) { }
     v.backgroundColor = newColor;
-    diQRecord(vcObj, @{@"kind": @"bg", @"view": v,
-                       @"color": old ?: [NSNull null], @"grads": grads});
+    diQRecord(vcObj, [NSString stringWithFormat:@"bg:%p", v],
+              @{@"kind": @"bg", @"view": v,
+                @"color": old ?: [NSNull null], @"grads": grads});
+}
+
+static BOOL diQAttrIsBlack(NSAttributedString *attr) {
+    if (!attr || attr.length == 0) return NO;
+    __block BOOL allBlack = YES;
+    [attr enumerateAttribute:NSForegroundColorAttributeName
+                     inRange:NSMakeRange(0, attr.length)
+                     options:0
+                  usingBlock:^(id value, NSRange range, BOOL *stop) {
+        UIColor *c = [value isKindOfClass:[UIColor class]] ? value : nil;
+        CGFloat lum = 0, alpha = 1;
+        if (!c || !diQComponents(c, &lum, &alpha) || lum > 0.05) {
+            allBlack = NO; *stop = YES;
+        }
+    }];
+    return allBlack;
 }
 
 /* 把标题 label 的文字颜色设为黑色; 支持 plain text 与 attributedText, 并保存原状态 */
@@ -108,9 +166,13 @@ static void diQRecordBlackTitle(id vcObj, UILabel *lb) {
     if (txt.length == 0) return;
     if (![txt containsString:@"全局开关"] && ![txt containsString:@"骚强动态开关"]) return;
 
+    NSAttributedString *oldAttr = lb.attributedText;
+    UIColor *oldColor = lb.textColor;
+    CGFloat lum = 0, alpha = 1;
+    BOOL plainBlack = diQComponents(oldColor, &lum, &alpha) && lum < 0.05;
+    if ((oldAttr.length && diQAttrIsBlack(oldAttr)) || (!oldAttr.length && plainBlack)) return;
+
     @try {
-        NSAttributedString *oldAttr = lb.attributedText;
-        UIColor *oldColor = lb.textColor;
         NSString *oldText = lb.text;
         if (oldAttr.length) {
             NSMutableAttributedString *m = [[NSMutableAttributedString alloc] initWithAttributedString:oldAttr];
@@ -121,10 +183,11 @@ static void diQRecordBlackTitle(id vcObj, UILabel *lb) {
         } else {
             lb.textColor = [UIColor blackColor];
         }
-        diQRecord(vcObj, @{@"kind": @"title", @"label": lb,
-                           @"color": oldColor ?: [NSNull null],
-                           @"attr": oldAttr ?: [NSNull null],
-                           @"text": oldText ?: [NSNull null]});
+        diQRecord(vcObj, [NSString stringWithFormat:@"title:%p", lb],
+                  @{@"kind": @"title", @"label": lb,
+                    @"color": oldColor ?: [NSNull null],
+                    @"attr": oldAttr ?: [NSNull null],
+                    @"text": oldText ?: [NSNull null]});
         diQLog(@"标题改黑: text=%@ frame=%@ old=%@", txt, NSStringFromCGRect(lb.frame), oldColor);
     } @catch (NSException *e) { }
 }
@@ -201,15 +264,21 @@ static void diQWalk(UIView *v, BOOL isRoot) {
     }
 }
 
-/* 离开本页时, 按记录的逆序把所有改动精确还原 */
+/* 离开本页时, 按记录把所有改动精确还原 */
 static void diQRestorePageState(id vcObj) {
     @try {
-        NSArray *recs = objc_getAssociatedObject(vcObj, (__bridge const void *)diQRestoreKey);
-        for (NSDictionary *rec in [recs reverseObjectEnumerator]) {
+        NSDictionary *map = objc_getAssociatedObject(vcObj, (__bridge const void *)diQRestoreKey);
+        for (NSDictionary *rec in [map allValues]) {
             NSString *kind = rec[@"kind"];
             if ([kind isEqualToString:@"hidden"]) {
                 UIView *v = rec[@"view"];
                 v.hidden = NO;
+            } else if ([kind isEqualToString:@"overlay"]) {
+                UIView *v = rec[@"view"];
+                id c = rec[@"color"];
+                v.backgroundColor = [c isKindOfClass:[UIColor class]] ? c : nil;
+                for (CALayer *ly in rec[@"grads"]) ly.hidden = NO;
+                v.hidden = [rec[@"hidden"] boolValue];
             } else if ([kind isEqualToString:@"bg"]) {
                 UIView *v = rec[@"view"];
                 id c = rec[@"color"];
@@ -231,7 +300,6 @@ static void diQRestorePageState(id vcObj) {
                 UINavigationBar *b = rec[@"bar"];
                 id at = rec[@"attrs"];
                 b.titleTextAttributes = [at isKindOfClass:[NSDictionary class]] ? at : nil;
-            }
         }
         objc_setAssociatedObject(vcObj, (__bridge const void *)diQRestoreKey, nil,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -248,30 +316,46 @@ static void diQRestorePageState(id vcObj) {
     } @catch (NSException *e) { }
 }
 
-/* 3.5.11: 去掉导航栏底部的细线(hairline)并把标题「全局开关」改黑。
-   只改导航栏内部的具体视图对象并记录, 不碰 bar 的 appearance/tint/background 属性。 */
+/* 去掉导航栏底部的细线(hairline)并把标题「全局开关」改黑。
+   只改导航栏内部的具体视图对象并记录, 不碰共享 appearance/barTintColor。 */
 static void diQFixNavBarLineAndTitle(id vcObj, UIViewController *vc) {
     @try {
-        UINavigationBar *bar = vc.navigationController.navigationBar;
+        UINavigationController *nav = vc.navigationController;
+        UINavigationBar *bar = nav.navigationBar;
         if (!bar) return;
-        /* 系统 hairline 由 shadowImage 绘制: 置空图并保存原值, 离开时还原 */
+        /* 作者异步切深色时可能同时把 nav/bar 的 interfaceStyle、barStyle 改成深色,
+           这会让状态栏文字变白且 _UIBarBackground 变黑; 这里只把「深色」纠正回浅色,
+           其余情况不动, 也不记录还原(避免把深色状态带回其他页面)。 */
+        if (@available(iOS 13.0, *)) {
+            if (nav.view.overrideUserInterfaceStyle == UIUserInterfaceStyleDark) {
+                nav.view.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
+                diQLog(@"修正 nav.view 深色样式 -> 浅色");
+            }
+            if (bar.overrideUserInterfaceStyle == UIUserInterfaceStyleDark) {
+                bar.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
+                diQLog(@"修正 bar 深色样式 -> 浅色");
+            }
+        }
+        if (bar.barStyle == UIBarStyleBlack) {
+            bar.barStyle = UIBarStyleDefault;
+            diQLog(@"修正 barStyle 深色 -> Default");
+        }
         @try {
             UIImage *oldShadow = bar.shadowImage;
             if (!oldShadow || oldShadow.size.width > 0) {
                 bar.shadowImage = [UIImage new];
-                diQRecord(vcObj, @{@"kind": @"shadow", @"bar": bar,
-                                   @"image": oldShadow ?: [NSNull null]});
+                diQRecord(vcObj, @"shadow:bar", @{@"kind": @"shadow", @"bar": bar,
+                                                  @"image": oldShadow ?: [NSNull null]});
             }
         } @catch (NSException *e) { }
 
-        /* 标题文字颜色兜底: 保存原 titleTextAttributes, 本页期间强制黑色, 离开还原 */
         @try {
             NSDictionary *oldAttrs = bar.titleTextAttributes;
             NSDictionary *blackAttrs = @{NSForegroundColorAttributeName: [UIColor blackColor]};
             if (![oldAttrs isEqualToDictionary:blackAttrs]) {
                 bar.titleTextAttributes = blackAttrs;
-                diQRecord(vcObj, @{@"kind": @"titleAttrs", @"bar": bar,
-                                   @"attrs": oldAttrs ?: [NSNull null]});
+                diQRecord(vcObj, @"titleAttrs:bar", @{@"kind": @"titleAttrs", @"bar": bar,
+                                                      @"attrs": oldAttrs ?: [NSNull null]});
             }
         } @catch (NSException *e) { }
 
@@ -288,7 +372,6 @@ static void diQFixNavBarLineAndTitle(id vcObj, UIViewController *vc) {
             }
             if ([v isKindOfClass:[UIButton class]]) continue;
 
-            /* hairline: 高度 <= 2pt、几乎横跨整条导航栏的视图(含 _UIBarBackground 内的细线) */
             CGRect f = [v convertRect:v.bounds toView:bar];
             if (!v.hidden && f.size.height > 0 && f.size.height <= 2.0 &&
                 f.size.width >= bar.bounds.size.width * 0.8 &&
@@ -302,8 +385,7 @@ static void diQFixNavBarLineAndTitle(id vcObj, UIViewController *vc) {
     }
 }
 
-/* 3.5.10: 只隐藏窗口顶部覆盖状态栏+导航栏的深色背景层, 不改任何颜色/外观;
-   记录到恢复列表, 离开页面时还原。 */
+/* 窗口顶部深色覆盖层 + 细线 + 标题, 巡检/首次进入共用, 全程幂等 */
 static void diQHideWindowTopDarkLayer(id vcObj, UIViewController *vc) {
     @try {
         UINavigationController *nav = vc.navigationController;
@@ -331,7 +413,6 @@ static void diQHideWindowTopDarkLayer(id vcObj, UIViewController *vc) {
             CGRect f = [v convertRect:v.bounds toView:win];
             if (f.size.width < win.bounds.size.width * 0.8 || f.origin.y > 140.0) continue;
 
-            /* 3.5.11: 顶部区域横跨全屏、高度 <= 2pt 的细分隔线(导航栏 hairline)一并隐藏 */
             if (!v.hidden && f.size.height > 0 && f.size.height <= 2.0 && f.origin.y >= 40.0) {
                 diQRecordHidden(vcObj, v);
                 diQLog(@"隐藏窗口顶部细线 %@ frame=%@", cn, NSStringFromCGRect(f));
@@ -347,19 +428,14 @@ static void diQHideWindowTopDarkLayer(id vcObj, UIViewController *vc) {
             }
             if (!dark && !hasGradient) continue;
 
-            diQLog(@"候选顶部深色层 %@ frame=%@ bg=%@ hidden=%d grad=%d",
-                   cn, NSStringFromCGRect(f), v.backgroundColor, v.hidden, hasGradient);
-
             BOOL hasControl = NO;
             for (UIView *sv in v.subviews) {
                 if ([sv isKindOfClass:[UIButton class]] || [sv isKindOfClass:[UILabel class]]) { hasControl = YES; break; }
             }
             if (!hasControl) {
-                diQRecordHidden(vcObj, v);
-                diQLog(@"  -> 已隐藏 %@", cn);
+                diQRecordTopOverlay(vcObj, v, cn);
             } else {
                 diQRecordBackground(vcObj, v, diQHex(0xF4F4F8));
-                diQLog(@"  -> 仅浅色化 %@", cn);
             }
         }
     } @catch (NSException *e) {
@@ -367,26 +443,66 @@ static void diQHideWindowTopDarkLayer(id vcObj, UIViewController *vc) {
     }
 }
 
-static void diQViewWillDisappearHook(id self, SEL _cmd, BOOL animated) {
-    IMP orig = diQOrigViewWillDisappear ?: diQSuperViewWillDisappear;
+/* 3.5.12: 页面停留期间持续巡检, 作者异步重建/重显深色顶栏也能立刻压住 */
+static void diQGuardTick(NSTimer *t) {
+    UIViewController *vc = diQGuardVC;
+    if (!vc) {
+        [t invalidate];
+        if (diQGuardTimer == t) diQGuardTimer = nil;
+        return;
+    }
+    @try {
+        UINavigationController *nav = vc.navigationController;
+        if (!vc.view.window || (nav && nav.topViewController != vc)) {
+            [t invalidate];
+            if (diQGuardTimer == t) diQGuardTimer = nil;
+            diQGuardVC = nil;
+            return;
+        }
+        diQHideWindowTopDarkLayer(vc, vc);
+        diQFixNavBarLineAndTitle(vc, vc);
+    } @catch (NSException *e) { }
+}
+
+static void diQStartGuard(UIViewController *vc) {
+    if (diQGuardTimer && diQGuardTimer.valid && diQGuardVC == vc) return;
+    [diQGuardTimer invalidate];
+    diQGuardTimer = nil;
+    diQGuardVC = vc;
+    diQGuardTimer = [NSTimer timerWithTimeInterval:0.12 repeats:YES block:^(NSTimer *t) {
+        diQGuardTick(t);
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:diQGuardTimer forMode:NSRunLoopCommonModes];
+}
+
+static void diQStopGuard(void) {
+    [diQGuardTimer invalidate];
+    diQGuardTimer = nil;
+    diQGuardVC = nil;
+}
+
+/* 转场结束后统一还原, 避免 viewWillDisappear 还原导致转场瞬间闪黑 */
+static void diQViewDidDisappearHook(id self, SEL _cmd, BOOL animated) {
+    IMP orig = diQOrigViewDidDisappear ?: diQSuperViewDidDisappear;
     if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, animated);
+    diQStopGuard();
     diQRestorePageState(self);
 }
 
 /* 只在作者控制器自身类上加/改方法, 绝不修改父类(UIViewController/PSListController) */
 static void diQInstallDisappearHook(id vcObj) {
-    if (diQOrigViewWillDisappear || diQSuperViewWillDisappear) return;
+    if (diQOrigViewDidDisappear || diQSuperViewDidDisappear) return;
     @try {
         Class cls = [vcObj class];
-        SEL sel = @selector(viewWillDisappear:);
-        if (class_addMethod(cls, sel, (IMP)diQViewWillDisappearHook, "v@:B")) {
+        SEL sel = @selector(viewDidDisappear:);
+        if (class_addMethod(cls, sel, (IMP)diQViewDidDisappearHook, "v@:B")) {
             Class sup = class_getSuperclass(cls);
-            diQSuperViewWillDisappear = class_getMethodImplementation(sup, sel);
+            diQSuperViewDidDisappear = class_getMethodImplementation(sup, sel);
         } else {
             Method m = class_getInstanceMethod(cls, sel);
             if (m) {
-                diQOrigViewWillDisappear = method_getImplementation(m);
-                method_setImplementation(m, (IMP)diQViewWillDisappearHook);
+                diQOrigViewDidDisappear = method_getImplementation(m);
+                method_setImplementation(m, (IMP)diQViewDidDisappearHook);
             }
         }
     } @catch (NSException *e) { }
@@ -424,7 +540,6 @@ static void diQInstallDisappearHook(id vcObj) {
     if (![vcObj isKindOfClass:[UIViewController class]]) return;
     UIViewController *vc = (UIViewController *)vcObj;
     diQInstallDisappearHook(vc);
-    diQRestorePageState(vc);
 
     @try {
         vc.navigationItem.title = @"全局开关";
@@ -442,7 +557,9 @@ static void diQInstallDisappearHook(id vcObj) {
             NSString *sn = [NSString stringWithUTF8String:nm];
             if ([sn containsString:@"backdrop"] || [sn containsString:@"background"]) {
                 id obj = object_getIvar(vc, ivs[i]);
-                if ([obj isKindOfClass:[UIView class]]) diQRecordHidden(vc, (UIView *)obj);
+                if ([obj isKindOfClass:[UIView class]]) {
+                    diQRecordTopOverlay(vc, (UIView *)obj, sn);
+                }
             }
         }
         if (ivs) free(ivs);
@@ -463,13 +580,13 @@ static void diQInstallDisappearHook(id vcObj) {
         }
     } @catch (NSException *e) { }
 
-    /* 3.5.10: 隐藏窗口层深色覆盖(离开本页时自动恢复) */
     diQHideWindowTopDarkLayer(vc, vc);
-    /* 3.5.11: 去掉导航栏底部分隔线 + 标题「全局开关」改黑色 */
     diQFixNavBarLineAndTitle(vc, vc);
+    diQStartGuard(vc);
 }
 
 + (void)restoreAppearance:(id)vcObj {
+    diQStopGuard();
     diQRestorePageState(vcObj);
 }
 
