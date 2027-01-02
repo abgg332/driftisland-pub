@@ -3,7 +3,9 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 
-/* 3.6.0 — 在 3.5.1 (0.5.26 合并版作者原版设置页) 基础上做最小化外观定制:
+/* 3.5.9 — 在 3.5.1 (0.5.26 合并版作者原版设置页) 基础上做最小化外观定制:
+   3.5.9: 撤销 3.5.7/3.5.8 对共享导航栏与 UIWindow 的全局修改(会带灰其他页面),
+   只在本页 vc.view 范围内处理溢出到顶部的深色背景层, 并修正作者 backdrop ivar 名。
    - 标题「骚强动态开关」→「全局开关」 (bundle 二进制里已改, 这里兜底)
    - 删除右上角「语言」按钮 (划线文案已在打包阶段裁剪, 这里阻止按钮重建)
    - 界面改为浅色模式背景 (0xF4F4F8 页面 / 白色卡片 / 0xEEF1FF 按钮 / 深色文字)
@@ -118,6 +120,38 @@ static void diQWalk(UIView *v, BOOL isRoot) {
     }
 }
 
+/* 3.5.9: 只处理本页 vc.view 内部向上溢出/全屏的通栏深色背景层。
+   作者原版深色背景是 vc.view 的子视图, 配合透明导航栏会在「全局开关」标题后透出黑色;
+   仅当子视图宽度接近整屏且覆盖了顶部区域时才改浅, 不影响任何卡片与开关素材。 */
+static void diQLightenTopOverflow(UIView *root) {
+    if (!root) return;
+    NSMutableArray<UIView *> *q = [root.subviews mutableCopy];
+    while (q.count) {
+        UIView *v = q.firstObject;
+        [q removeObjectAtIndex:0];
+        [q addObjectsFromArray:v.subviews];
+        if ([v isKindOfClass:[UILabel class]] || [v isKindOfClass:[UIButton class]]) continue;
+        CGRect f = [v convertRect:v.bounds toView:root];
+        BOOL wide = f.size.width >= root.bounds.size.width * 0.85;
+        BOOL reachesTop = f.origin.y <= 8.0 || f.size.height >= root.bounds.size.height * 0.9;
+        if (!wide || !reachesTop) continue;
+
+        BOOL dark = NO;
+        CGFloat lum = 0, alpha = 1;
+        if (diQComponents(v.backgroundColor, &lum, &alpha) && alpha > 0.3 && lum < 0.45) dark = YES;
+        for (CALayer *ly in v.layer.sublayers) {
+            if ([ly isKindOfClass:[CAGradientLayer class]]) dark = YES;
+        }
+        if (dark) {
+            v.backgroundColor = diQHex(0xF4F4F8);
+            diQHideGradientLayers(v);
+            for (UIView *sv in v.subviews) {
+                if ([sv isKindOfClass:[UIImageView class]]) sv.hidden = YES;
+            }
+        }
+    }
+}
+
 @implementation DISaoqiangPatch
 
 /* 阻止 0.5.26 控制器重建右上角语言按钮, 其余初始化保持原版 */
@@ -156,76 +190,20 @@ static void diQWalk(UIView *v, BOOL isRoot) {
         vc.view.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
     } @catch (NSException *e) { }
 
-    /* 3.5.7: 顶部导航栏/状态栏也改浅色。导航栏属于 UINavigationController 视图树,
-       vc.view.overrideUserInterfaceStyle 管不到它; iOS 15+ 的 UINavigationBarAppearance
-       会盖掉 barTintColor/backgroundColor, 所以必须同时设置 standard/scrollEdge/compact
-       appearance, 并清掉系统深色背景图与 shadowImage。 */
     @try {
-        UINavigationController *nav = vc.navigationController;
-        UINavigationBar *bar = nav.navigationBar;
-        UIColor *lightBar = diQHex(0xF4F4F8);
-        NSDictionary *titleAttrs = @{NSForegroundColorAttributeName: diQHex(0x1C1C1E)};
-
-        if (@available(iOS 13.0, *)) {
-            nav.view.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
-            bar.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
-        }
-        bar.translucent = NO;
-        [bar setBackgroundImage:nil forBarMetrics:UIBarMetricsDefault];
-        [bar setBackgroundImage:nil forBarMetrics:UIBarMetricsCompact];
-        bar.shadowImage = [UIImage new];
+        UINavigationBar *bar = vc.navigationController.navigationBar;
         bar.barStyle = UIBarStyleDefault;
-        bar.backgroundColor = lightBar;
-        bar.barTintColor = lightBar;
+        bar.backgroundColor = diQHex(0xF4F4F8);
+        bar.barTintColor = diQHex(0xF4F4F8);
         bar.tintColor = [UIColor systemBlueColor];
-        bar.titleTextAttributes = titleAttrs;
-
-        if (@available(iOS 13.0, *)) {
-            UINavigationBarAppearance *app = [[UINavigationBarAppearance alloc] init];
-            [app configureWithOpaqueBackground];
-            app.backgroundColor = lightBar;
-            app.backgroundImage = nil;
-            app.shadowColor = diQHex(0xE5E5EA);
-            app.titleTextAttributes = titleAttrs;
-            app.largeTitleTextAttributes = titleAttrs;
-            bar.standardAppearance = app;
-            bar.scrollEdgeAppearance = app;
-            bar.compactAppearance = app;
-            if (@available(iOS 15.0, *)) bar.compactScrollEdgeAppearance = app;
-        }
-
-        /* 兜底: 若系统仍绘制了深色 _UIBarBackground, 直接把背景视图改浅 */
-        for (UIView *bv in bar.subviews) {
-            NSString *bn = NSStringFromClass([bv class]);
-            if ([bn containsString:@"Background"]) {
-                bv.backgroundColor = lightBar;
-                for (UIView *inner in bv.subviews) {
-                    if ([inner isKindOfClass:[UIImageView class]]) inner.hidden = YES;
-                }
-            }
-        }
-        /* 兜底: 标题 label 若仍是白字, 按标题文本精确改深色, 不动蓝色返回按钮 */
-        NSString *curTitle = vc.navigationItem.title;
-        if (curTitle.length) {
-            NSMutableArray<UIView *> *q = [bar.subviews mutableCopy];
-            while (q.count) {
-                UIView *x = q.firstObject;
-                [q removeObjectAtIndex:0];
-                [q addObjectsFromArray:x.subviews];
-                if ([x isKindOfClass:[UILabel class]]) {
-                    UILabel *lb = (UILabel *)x;
-                    if ([lb.text isEqualToString:curTitle]) lb.textColor = diQHex(0x1C1C1E);
-                }
-            }
-        }
+        bar.titleTextAttributes = @{NSForegroundColorAttributeName: diQHex(0x1C1C1E)};
     } @catch (NSException *e) { }
 
-    /* 3.5.8: 隐藏原版深色背景层。作者 ivar 名带下划线 _saoqiang_switchart_backdrop,
-       之前漏写下划线导致一直没隐藏成功; 同时遍历所有 backdrop/background ivar 兜底。 */
+    /* 3.5.9: 隐藏原版深色背景层(作者 ivar 带下划线 _saoqiang_switchart_backdrop),
+       遍历所有含 backdrop/background 的 ivar 兜底; 仅作用于本控制器实例。 */
     @try {
-        Class cls = [vc class];
         unsigned int ivCount = 0;
-        Ivar *ivs = class_copyIvarList(cls, &ivCount);
+        Ivar *ivs = class_copyIvarList([vc class], &ivCount);
         for (unsigned int i = 0; i < ivCount; i++) {
             const char *nm = ivar_getName(ivs[i]);
             if (!nm) continue;
@@ -240,42 +218,12 @@ static void diQWalk(UIView *v, BOOL isRoot) {
         if (ivs) free(ivs);
     } @catch (NSException *e) { }
 
-    /* 3.5.8: 顶部黑色也可能由挂在 window / 导航控制器视图上的深色覆盖层绘制,
-       直接把覆盖状态栏+导航栏区域的通栏深色视图改为浅色并隐藏深色渐变/背景图。 */
-    @try {
-        UIWindow *win = vc.view.window ?: vc.navigationController.view.window;
-        if (win) {
-            if (@available(iOS 13.0, *)) win.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
-            NSMutableArray<UIView *> *q = [win.subviews mutableCopy];
-            while (q.count) {
-                UIView *v = q.firstObject;
-                [q removeObjectAtIndex:0];
-                [q addObjectsFromArray:v.subviews];
-                if ([v isKindOfClass:[UILabel class]] || [v isKindOfClass:[UIButton class]]) continue;
-                CGRect f = [v convertRect:v.bounds toView:win];
-                /* 只处理覆盖状态栏+导航栏(顶部约 91pt)的通栏深色层, 不碰下方开关素材 */
-                if (f.size.width < win.bounds.size.width * 0.6 || f.origin.y > 140.0) continue;
-                BOOL dark = NO;
-                CGFloat lum = 0, alpha = 1;
-                if (diQComponents(v.backgroundColor, &lum, &alpha) && alpha > 0.3 && lum < 0.38) dark = YES;
-                for (CALayer *ly in v.layer.sublayers) {
-                    if ([ly isKindOfClass:[CAGradientLayer class]]) dark = YES;
-                }
-                if (dark) {
-                    v.backgroundColor = diQHex(0xF4F4F8);
-                    diQHideGradientLayers(v);
-                    for (UIView *sv in v.subviews) {
-                        if ([sv isKindOfClass:[UIImageView class]]) sv.hidden = YES;
-                    }
-                    NSLog(@"[DI] 浅色化顶部覆盖层: %@", NSStringFromClass([v class]));
-                }
-            }
-        }
-    } @catch (NSException *e) { }
-
     @try {
         UIView *root = vc.viewIfLoaded;
-        if (root) diQWalk(root, YES);
+        if (root) {
+            diQWalk(root, YES);
+            diQLightenTopOverflow(root);
+        }
     } @catch (NSException *e) { }
 
     @try {
