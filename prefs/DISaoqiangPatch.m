@@ -220,13 +220,56 @@ static void diQWalk(UIView *v, BOOL isRoot) {
         }
     } @catch (NSException *e) { }
 
-    /* 隐藏原版深色渐变光晕背景 */
+    /* 3.5.8: 隐藏原版深色背景层。作者 ivar 名带下划线 _saoqiang_switchart_backdrop,
+       之前漏写下划线导致一直没隐藏成功; 同时遍历所有 backdrop/background ivar 兜底。 */
     @try {
-        Class cls = NSClassFromString(@"SaoqiangSwitchArtRootListController");
-        Ivar iv = class_getInstanceVariable(cls, "saoqiang_switchart_backdrop");
-        id backdrop = iv ? object_getIvar(vc, iv) : nil;
-        if ([backdrop isKindOfClass:[UIView class]]) {
-            ((UIView *)backdrop).hidden = YES;
+        Class cls = [vc class];
+        unsigned int ivCount = 0;
+        Ivar *ivs = class_copyIvarList(cls, &ivCount);
+        for (unsigned int i = 0; i < ivCount; i++) {
+            const char *nm = ivar_getName(ivs[i]);
+            if (!nm) continue;
+            NSString *sn = [NSString stringWithUTF8String:nm];
+            if ([sn containsString:@"backdrop"] || [sn containsString:@"background"]) {
+                id obj = object_getIvar(vc, ivs[i]);
+                if ([obj isKindOfClass:[UIView class]]) {
+                    ((UIView *)obj).hidden = YES;
+                }
+            }
+        }
+        if (ivs) free(ivs);
+    } @catch (NSException *e) { }
+
+    /* 3.5.8: 顶部黑色也可能由挂在 window / 导航控制器视图上的深色覆盖层绘制,
+       直接把覆盖状态栏+导航栏区域的通栏深色视图改为浅色并隐藏深色渐变/背景图。 */
+    @try {
+        UIWindow *win = vc.view.window ?: vc.navigationController.view.window;
+        if (win) {
+            if (@available(iOS 13.0, *)) win.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
+            NSMutableArray<UIView *> *q = [win.subviews mutableCopy];
+            while (q.count) {
+                UIView *v = q.firstObject;
+                [q removeObjectAtIndex:0];
+                [q addObjectsFromArray:v.subviews];
+                if ([v isKindOfClass:[UILabel class]] || [v isKindOfClass:[UIButton class]]) continue;
+                CGRect f = [v convertRect:v.bounds toView:win];
+                /* 只处理覆盖状态栏+导航栏(顶部约 91pt)的通栏深色层, 不碰下方开关素材 */
+                if (f.size.width < win.bounds.size.width * 0.6 || f.origin.y > 140.0) continue;
+                BOOL dark = NO;
+                CGFloat lum = 0, alpha = 1;
+                if (diQComponents(v.backgroundColor, &lum, &alpha) && alpha > 0.3 && lum < 0.38) dark = YES;
+                for (CALayer *ly in v.layer.sublayers) {
+                    if ([ly isKindOfClass:[CAGradientLayer class]]) dark = YES;
+                }
+                if (dark) {
+                    v.backgroundColor = diQHex(0xF4F4F8);
+                    diQHideGradientLayers(v);
+                    for (UIView *sv in v.subviews) {
+                        if ([sv isKindOfClass:[UIImageView class]]) sv.hidden = YES;
+                    }
+                    NSLog(@"[DI] 浅色化顶部覆盖层: %@", NSStringFromClass([v class]));
+                }
+            }
         }
     } @catch (NSException *e) { }
 
