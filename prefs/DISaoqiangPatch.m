@@ -300,6 +300,7 @@ static void diQRestorePageState(id vcObj) {
                 UINavigationBar *b = rec[@"bar"];
                 id at = rec[@"attrs"];
                 b.titleTextAttributes = [at isKindOfClass:[NSDictionary class]] ? at : nil;
+            }
         }
         objc_setAssociatedObject(vcObj, (__bridge const void *)diQRestoreKey, nil,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
